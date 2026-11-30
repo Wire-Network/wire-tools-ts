@@ -112,7 +112,7 @@ test("the producer's pay is recorded, claimed and verified, in that order, for t
 test("the first withdrawal is requested as an economic epoch opens and held by its economic wait", () => {
   const { build, config } = planned(),
     phase = child(child(build, "WithdrawalWaitsOnBothClocks"), "ConsensusGuardPassesFirst"),
-    [epoch, withdraw, eligibility, guard, held, matures, flushed] = phase.steps
+    [epoch, withdraw, eligibility, guard, flush, held, matures, flushed] = phase.steps
   Assert.equal(epoch.input.observationName, Constants.ConsensusFirstObservation)
   Assert.equal(withdraw.runner, WireCollateralTool.runWithdrawal)
   Assert.equal(withdraw.input.operatorLabel, Constants.WithdrawerLabel)
@@ -124,10 +124,25 @@ test("the first withdrawal is requested as an economic epoch opens and held by i
     guard.options.timeoutMs,
     EconomicClockSteps.withdrawalWaitStepTimeoutMs(config, WithdrawalWait.consensus)
   )
+  Assert.equal(flush.runner, WireEconomicClockTool.runAwaitEconomicEpochsOpened)
+  Assert.deepEqual(flush.input, {
+    kind: "WireEconomicClockTool.AwaitEconomicEpochsOpenedInput",
+    count: Constants.NextEconomicEpoch,
+    observationName: Constants.ConsensusFirstFlushObservation
+  })
+  Assert.equal(
+    flush.options.timeoutMs,
+    WireEconomicClockTool.awaitEconomicEpochsStepTimeoutMs(
+      config.economicEpochDurationSec,
+      Constants.NextEconomicEpoch
+    )
+  )
+  Assert.equal(held.runner, EconomicClockSteps.runVerifyFlushHeldByEconomicWait)
   Assert.deepEqual(held.input, {
-    kind: "EconomicClockSteps.WithdrawalHeldInput",
+    kind: "EconomicClockSteps.FlushHeldByEconomicWaitInput",
+    label: Constants.WithdrawerLabel,
     withdrawalName: Constants.ConsensusFirstWithdrawal,
-    passed: WithdrawalWait.consensus,
+    observationName: Constants.ConsensusFirstFlushObservation,
     remitClaim: 0n
   })
   Assert.equal(matures.runner, WireCollateralTool.runVerifyRemitClaim)

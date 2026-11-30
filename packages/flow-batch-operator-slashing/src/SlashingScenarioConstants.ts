@@ -27,6 +27,11 @@ export namespace SlashingScenarioConstants {
   export const EconomicEpochsPerObservation = 1
   /** The economic-clock observation taken while the dispute pauses consensus. */
   export const DisputePauseObservation = "dispute-pause"
+  /**
+   * The economic-clock reading taken with every batch-operator relay stopped, once an economic
+   * boundary has passed unopened.
+   */
+  export const RelaysOfflineObservation = "relays-offline"
   /** The economic-clock observation taken after every batch-operator relay restarted. */
   export const RelayRestartObservation = "relay-restart"
   /** Ceiling on stopping one relay: its graceful stop window plus the step margin (ms). */

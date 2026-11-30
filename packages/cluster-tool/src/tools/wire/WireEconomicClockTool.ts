@@ -6,7 +6,9 @@
  * every active outpost has reached consensus, and stops while paused.
  *
  * {@link WireEconomicClockTool.planAwaitEconomicEpochsOpened} observes economic epochs open,
- * recording a {@link WireEconomicClockTool.Reading} of both clocks at each one, and
+ * recording a {@link WireEconomicClockTool.Reading} of both clocks at each one,
+ * {@link WireEconomicClockTool.planAwaitEconomicClockBehind} records the reading at which an
+ * economic boundary has passed unopened, and
  * {@link WireEconomicClockTool.planRecordClockReading} records a single reading. The verify Steps
  * assert over what was observed: {@link WireEconomicClockTool.planVerifyEconomicGrid} (each
  * economic epoch opened on its own grid) and {@link WireEconomicClockTool.planVerifyConsensusHeld}
@@ -53,7 +55,10 @@ export namespace WireEconomicClockTool {
     readonly consensusEpochIndex: number
     /** `epochstate.is_paused` — a pause stops the consensus epoch only. */
     readonly consensusPaused: boolean
-    /** The chain's `head_block_time` when the reading was taken. */
+    /**
+     * The chain's `head_block_time`, read after both clocks, so it is never older than the block
+     * they reflect.
+     */
     readonly headBlockTimeMs: number
   }
 
@@ -88,8 +93,10 @@ export namespace WireEconomicClockTool {
   }
 
   /**
-   * READ both clocks and the chain head. Before the first economic epoch opens, the next
-   * boundary is the grid's start (`economycfg.start_time`).
+   * READ both clocks, then the chain head. The head is read once both table reads have resolved,
+   * so it is never older than the block they reflect: an economic epoch the tables show open was
+   * ticked at or after its boundary, so the head is too. Before the first economic epoch opens,
+   * the next boundary is the grid's start (`economycfg.start_time`).
    *
    * @param ctx - The build context.
    * @returns The reading.
@@ -98,11 +105,11 @@ export namespace WireEconomicClockTool {
   export async function readReading<C extends ClusterBuildContext>(
     ctx: C
   ): Promise<Reading> {
-    const [economy, consensus, info] = await Promise.all([
-      EpochContractSteps.readEconomyState(ctx),
-      EpochContractSteps.readEpochState(ctx),
-      ctx.wire.getInfo()
-    ])
+    const [economy, consensus] = await Promise.all([
+        EpochContractSteps.readEconomyState(ctx),
+        EpochContractSteps.readEpochState(ctx)
+      ]),
+      info = await ctx.wire.getInfo()
     Assert.ok(
       consensus != null,
       "WireEconomicClockTool: sysio.epoch::epochstate has no row"
@@ -350,6 +357,89 @@ export namespace WireEconomicClockTool {
       PollIntervalMs
     )
     ctx.outputs.set(observationKey(input.observationName), { start, ticks })
+  }
+
+  // ── Step: await an economic boundary passing unopened ────────────────────
+
+  /** Input for {@link planAwaitEconomicClockBehind}. */
+  export interface AwaitEconomicClockBehindInput extends StepInput {
+    readonly kind: "WireEconomicClockTool.AwaitEconomicClockBehindInput"
+    /** The name the reading is stored under ({@link observationKey}). */
+    readonly observationName: string
+  }
+
+  /**
+   * Wait for an economic boundary to pass unopened — the clock behind its grid, so not
+   * {@link isCaughtUp} — and record that reading as an observation with no ticks. Place it while
+   * nothing cranks `tickeconomy` (every batch-operator relay stopped): the next boundary then
+   * passes within one economic epoch. Pair it with {@link awaitEconomicClockBehindStepTimeoutMs}.
+   */
+  export function planAwaitEconomicClockBehind<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    observationName: string
+  ): ClusterBuildStep<C, AwaitEconomicClockBehindInput> {
+    return ClusterBuildStep.create<C, AwaitEconomicClockBehindInput>(
+      actor,
+      name,
+      description,
+      options,
+      {
+        kind: "WireEconomicClockTool.AwaitEconomicClockBehindInput",
+        observationName
+      },
+      runAwaitEconomicClockBehind
+    )
+  }
+
+  /** Named runner — poll until a reading is behind the grid, then store it under {@link observationKey}. */
+  export async function runAwaitEconomicClockBehind<
+    C extends ClusterBuildContext
+  >(
+    ctx: C,
+    input: AwaitEconomicClockBehindInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const behind = await pollFor(
+      "an economic boundary passes unopened",
+      async () => {
+        const reading = await readReading(ctx)
+        return isCaughtUp(reading) ? null : reading
+      },
+      economicEpochWaitMs(ctx.config.economicEpochDurationSec),
+      PollIntervalMs
+    )
+    log.info(
+      `[economic-clock] the boundary of economic epoch ${behind.economicEpochIndex + 1} ` +
+        `(${new Date(behind.economicNextEpochStartMs).toISOString()}) passed unopened; consensus epoch ` +
+        `${behind.consensusEpochIndex}${behind.consensusPaused ? " (paused)" : ""}`
+    )
+    ctx.outputs.set(observationKey(input.observationName), {
+      start: behind,
+      ticks: []
+    })
+  }
+
+  /**
+   * The Step ceiling of {@link planAwaitEconomicClockBehind} (ms): one economic epoch for the next
+   * boundary to pass, and the poll deadline margin.
+   *
+   * @param economicEpochDurationSec - The cluster's economic epoch duration (s) — pass the value
+   *   the runner reads as `ctx.config.economicEpochDurationSec`.
+   * @returns The Step's `timeoutMs`.
+   */
+  export function awaitEconomicClockBehindStepTimeoutMs(
+    economicEpochDurationSec: number
+  ): number {
+    return (
+      economicEpochWaitMs(economicEpochDurationSec) +
+      ProtocolTiming.PollDeadlineBufferMs
+    )
   }
 
   // ── Verify: the economic grid ─────────────────────────────────────────────

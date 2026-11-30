@@ -9,10 +9,11 @@ deliverer is not slashed.
 
 While the dispute is open, the **EconomicClockDuringDispute** group checks that the pause holds
 consensus only. An economic epoch opens on the bootstrapped relays' `tickeconomy` crank while
-consensus stays paused at the contested epoch. Every relay is then stopped and restarted against
-its retained data. The restarted relays catch the economic clock up with its grid and open another
-economic epoch, and consensus is still paused at the same epoch. The relays restart before the vote,
-so their crank still resolves the dispute.
+consensus stays paused at the contested epoch. Every relay is then stopped, and the flow waits until
+an economic boundary passes unopened, which leaves the clock behind its grid. The relays then restart
+against their retained data. They catch the economic clock up with its grid and open another economic
+epoch. Every reading, the one taken while the relays were offline included, shows consensus paused at
+the same epoch. The relays restart before the vote, so their crank still resolves the dispute.
 
 ## Running
 
