@@ -62,10 +62,12 @@ function preHandoffChain(): Map<string, API.v1.AccountObject> {
       account("sysio.andon", [
         ...governed("sysio.andon").permissions,
         permission("pull", "active", 1, [], ["andon.panic@active", "sysio@active"], [
-          link("sysio.andon", "pull")
+          link("sysio.andon", "pull"),
+          link("sysio.andon", "pullacct")
         ]),
         permission("clear", "active", 1, [], ["andon.panic@active", "sysio@active"], [
-          link("sysio.andon", "clear")
+          link("sysio.andon", "clear"),
+          link("sysio.andon", "clearacct")
         ])
       ])
     ],
@@ -203,6 +205,16 @@ function withAccount(
 ): Map<string, API.v1.AccountObject> {
   chain.set(String(replacement.account_name), replacement)
   return chain
+}
+
+/** The account-creation cord's action linked to `permission` of `contract`: sysio.andon's pull and clear only. */
+const AccountCreationLinks: Readonly<Record<string, string>> = { pull: "pullacct", clear: "clearacct" }
+
+/** The account-creation cord's link riding `permission` on `contract`, or none. */
+function sharedLinks(contract: string, permission: string) {
+  return contract === "sysio.andon" && AccountCreationLinks[permission] != null
+    ? [link(contract, AccountCreationLinks[permission])]
+    : []
 }
 
 describe("WireAuthorityAuditTool.audit", () => {
@@ -751,9 +763,13 @@ describe("WireAuthorityAuditTool.audit", () => {
           preHandoffChain(),
           account("sysio.andon", [
             ...governed("sysio.andon").permissions,
-            permission("pull", "active", 1, [], ["andon.panic@active", "sysio@active"], [wrong]),
+            permission("pull", "active", 1, [], ["andon.panic@active", "sysio@active"], [
+              wrong,
+              link("sysio.andon", "pullacct")
+            ]),
             permission("clear", "active", 1, [], ["andon.panic@active", "sysio@active"], [
-              link("sysio.andon", "clear")
+              link("sysio.andon", "clear"),
+              link("sysio.andon", "clearacct")
             ])
           ])
         )
@@ -764,6 +780,60 @@ describe("WireAuthorityAuditTool.audit", () => {
       expect(result.missingLinks).toEqual([
         { account: "sysio.andon", permission: "pull", action: "sysio.andon::pull" }
       ])
+    })
+
+    it("fails an account-creation action linked to the other andon permission", async () => {
+      const result = await auditBefore(
+        withAccount(
+          preHandoffChain(),
+          account("sysio.andon", [
+            ...governed("sysio.andon").permissions,
+            permission("pull", "active", 1, [], ["andon.panic@active", "sysio@active"], [
+              link("sysio.andon", "pull"),
+              link("sysio.andon", "clearacct")
+            ]),
+            permission("clear", "active", 1, [], ["andon.panic@active", "sysio@active"], [
+              link("sysio.andon", "clear"),
+              link("sysio.andon", "pullacct")
+            ])
+          ])
+        )
+      )
+      expect(result.unexpectedLinks).toEqual([
+        { account: "sysio.andon", permission: "pull", action: "sysio.andon::clearacct" },
+        { account: "sysio.andon", permission: "clear", action: "sysio.andon::pullacct" }
+      ])
+      expect(result.missingLinks).toEqual([
+        { account: "sysio.andon", permission: "pull", action: "sysio.andon::pullacct" },
+        { account: "sysio.andon", permission: "clear", action: "sysio.andon::clearacct" }
+      ])
+    })
+
+    it.each([
+      ["pull", "pullacct"],
+      ["clear", "clearacct"]
+    ])("fails sysio.andon@%s without the account-creation %s link", async (unlinkedPermission, action) => {
+      const result = await auditBefore(
+        withAccount(
+          preHandoffChain(),
+          account("sysio.andon", [
+            ...governed("sysio.andon").permissions,
+            ...["pull", "clear"].map(name =>
+              permission(name, "active", 1, [], ["andon.panic@active", "sysio@active"], [
+                link("sysio.andon", name),
+                ...(name === unlinkedPermission ? [] : sharedLinks("sysio.andon", name))
+              ])
+            )
+          ])
+        )
+      )
+      expect(result.unexpectedLinks).toEqual([])
+      expect(result.missingLinks).toEqual([
+        { account: "sysio.andon", permission: unlinkedPermission, action: `sysio.andon::${action}` }
+      ])
+      expect(() => WireAuthorityAuditTool.assertClean(result)).toThrow(
+        new RegExp(`missing link of sysio.andon::${action} to sysio.andon@${unlinkedPermission}`)
+      )
     })
 
     it.each([
@@ -816,9 +886,10 @@ describe("WireAuthorityAuditTool.audit", () => {
           preHandoffChain(),
           account(contract, [
             ...governed(contract, contract === "sysio.bond").permissions,
-            permission(unlinked, "active", 1, [], [`${delegate}@active`, "sysio@active"]),
+            permission(unlinked, "active", 1, [], [`${delegate}@active`, "sysio@active"], sharedLinks(contract, unlinked)),
             permission(linked, "active", 1, [], [`${delegate}@active`, "sysio@active"], [
-              link(contract, linked)
+              link(contract, linked),
+              ...sharedLinks(contract, linked)
             ])
           ])
         )
@@ -907,7 +978,8 @@ describe("WireAuthorityAuditTool.audit", () => {
           account(contract, [
             ...held.permissions.filter(candidate => String(candidate.perm_name) !== name),
             permission(name, "owner", 1, [], [`${delegate}@active`, "sysio@active"], [
-              link(contract, name)
+              link(contract, name),
+              ...sharedLinks(contract, name)
             ])
           ])
         )
