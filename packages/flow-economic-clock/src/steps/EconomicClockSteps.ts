@@ -297,7 +297,7 @@ export namespace EconomicClockSteps {
     return paid
   }
 
-  // ── Verify: consensus advances about twice per economic epoch ────────────
+  // ── Verify: consensus advances about three times per economic epoch ──────
 
   /**
    * Assert consensus advanced, between the observation's first and last economic epoch, at least
@@ -1872,7 +1872,7 @@ export namespace EconomicClockSteps {
   }
 
   /**
-   * Assert the economic epoch that paid the held period paid all of it
+   * Assert the economic epoch that paid the held period spent all of it at the configured splits
    * ({@link assertEmissionsReleased}).
    */
   export function planVerifyEmissionsReleased<
@@ -1895,30 +1895,35 @@ export namespace EconomicClockSteps {
     )
   }
 
-  /** Named runner — assert the stored release against the stored hold. */
+  /** Named runner — read `emitcfg` and assert the stored release against the stored hold. */
   export async function runVerifyEmissionsReleased<
     C extends ClusterBuildContext
   >(ctx: C, input: ReleaseInput, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     assertEmissionsReleased(
       ctx.outputs.assert(holdKey(input.holdName)),
-      ctx.outputs.assert(releaseKey(input.releaseName))
+      ctx.outputs.assert(releaseKey(input.releaseName)),
+      await Steps.contracts.sysio.system.readEmissionConfig(ctx)
     )
   }
 
   /**
    * Assert one economic epoch paid the whole held period and closed the episode: the epoch before
    * it was the last held one, of the same episode, which had held every epoch since the first;
-   * the payout's total is everything accrued while held plus the paying epoch's own share; and
+   * the payout's total is everything accrued while held plus the paying epoch's own share, and it
+   * spent that total at the configured splits (`floor(total × bps / 10000)` for compute, capex and
+   * governance, as `sysio.system` `split_bps` does), so a payout that spent nothing fails; and
    * afterwards nothing is pending, no episode is open and the next period starts after it.
    *
    * @param hold - The hold as first observed.
    * @param release - The payout and the ledger around it.
-   * @throws When the payout left part of the held period unpaid, or the episode open.
+   * @param emissionConfig - The `sysio::emitcfg` row, whose splits the payout must carry.
+   * @throws When the payout left part of the held period unpaid or unspent, or the episode open.
    */
   export function assertEmissionsReleased(
     hold: EconomicClockHoldSnapshot,
-    release: EconomicClockReleaseSnapshot
+    release: EconomicClockReleaseSnapshot,
+    emissionConfig: SysioContracts.SysioSystemEmissionConfigType
   ): void {
     const { payout, heldBefore, paidAt } = release,
       paidEpoch = payout.economic_epoch_index,
@@ -1958,6 +1963,24 @@ export namespace EconomicClockSteps {
     Assert.ok(
       BigInt(payout.total_emission) > BigInt(hold.blockLog.attempted_emission),
       "the payout covers no more than the first held epoch"
+    )
+    const total = BigInt(payout.total_emission),
+      configuredSplit = (bps: number): bigint =>
+        (total * BigInt(bps)) / WireSyndicationTool.BasisPoints
+    Assert.strictEqual(
+      BigInt(payout.compute_amount),
+      configuredSplit(emissionConfig.compute_bps),
+      `the payout's compute_amount ${payout.compute_amount} is not compute_bps of total_emission ${total}`
+    )
+    Assert.strictEqual(
+      BigInt(payout.capex_amount),
+      configuredSplit(emissionConfig.capex_bps),
+      `the payout's capex_amount ${payout.capex_amount} is not capex_bps of total_emission ${total}`
+    )
+    Assert.strictEqual(
+      BigInt(payout.governance_amount),
+      configuredSplit(emissionConfig.governance_bps),
+      `the payout's governance_amount ${payout.governance_amount} is not governance_bps of total_emission ${total}`
     )
     Assert.deepStrictEqual(
       paidAt.blockLog,

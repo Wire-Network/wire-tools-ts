@@ -46,12 +46,27 @@ function step(node, name) {
   return found
 }
 
-test("runs the consensus epoch at its floor and the economic clock at twice that", () => {
+test("runs the consensus epoch at its floor and the economic clock at three times that", () => {
   const { defaults } = new EconomicClockScenario()
   Assert.equal(defaults.epochDurationSec, Constants.EpochDurationSec)
   Assert.equal(defaults.economicEpochDurationSec, Constants.EconomicEpochDurationSec)
-  Assert.equal(defaults.economicEpochDurationSec, 2 * defaults.epochDurationSec)
+  Assert.equal(defaults.economicEpochDurationSec, 3 * defaults.epochDurationSec)
   Assert.equal(defaults.producerCount, Constants.ProducerCount)
+})
+
+test("a request right after an economic tick passes its consensus guard at least one consensus epoch before the next tick", () => {
+  const { defaults } = new EconomicClockScenario(),
+    // The request lands as the tick opens its economic epoch. At the latest, consensus advanced
+    // just as it landed, so the guard passes once its whole count of consensus epochs has closed.
+    guardPassedSec = Constants.WithdrawWaitConsensusEpochs * defaults.epochDurationSec,
+    // Seconds between the guard passing and the tick one economic epoch after the request's.
+    guardMarginSec = economicEpochDurationSec => economicEpochDurationSec - guardPassedSec
+  Assert.ok(
+    guardMarginSec(defaults.economicEpochDurationSec) >= defaults.epochDurationSec,
+    `the guard passes ${guardMarginSec(defaults.economicEpochDurationSec)} s before the next economic tick`
+  )
+  // At twice the consensus epoch the guard passes only as the next tick opens: the two race.
+  Assert.equal(guardMarginSec(2 * defaults.epochDurationSec), 0)
 })
 
 test("plans one phase group per phase, so a failure names its phase", () => {

@@ -3,21 +3,22 @@ import { outputKey, ProtocolTiming, producerName } from "@wireio/cluster-tool"
 
 /**
  * Constants for the economic-clock flow. The cluster runs the consensus epoch at its 60 s floor
- * and the economic clock at twice that, so the two clocks tick on visibly different grids while
- * every phase stays a few economic epochs long. Every wait derives from the two durations through
- * `ProtocolTiming`.
+ * and the economic clock at three times that, so the two clocks tick on visibly different grids
+ * while every phase stays a few economic epochs long. Every wait derives from the two durations
+ * through `ProtocolTiming`.
  */
 export namespace EconomicClockScenarioConstants {
   /** Consensus epoch duration (s) — the `sysio.epoch::setconfig` floor. */
   export const EpochDurationSec = 60
 
   /**
-   * Economic epoch duration (s): twice the consensus epoch. The shortest whole multiple of the
-   * consensus floor that is longer than it, so consensus advances about twice per economic epoch
-   * and a withdrawal's two-epoch economic wait (240 s) outlasts its two-epoch consensus guard
-   * (120 s) by a full economic epoch. Raising it lengthens every phase by the same factor.
+   * Economic epoch duration (s): three times the consensus epoch, so consensus advances about
+   * three times per economic epoch. A withdrawal requested as an economic epoch opens passes its
+   * two-epoch consensus guard within 120 s, about one consensus epoch before the next economic
+   * tick at 180 s, so that tick's flush runs with only the guard passed. At twice the consensus
+   * epoch the guard and that tick race. Raising it lengthens every phase by the same factor.
    */
-  export const EconomicEpochDurationSec = 120
+  export const EconomicEpochDurationSec = 180
 
   /** Producers in the bootstrap roster: one, the producer whose pay the flow claims. */
   export const ProducerCount = 1
@@ -27,8 +28,8 @@ export namespace EconomicClockScenarioConstants {
 
   /**
    * Economic epochs the clock-independence phase observes. Its window spans the four economic
-   * epochs between the first and the last, 480 s, in which the consensus envelope (a consensus
-   * epoch closes within 90 s) guarantees at least five consensus advances even with 30 s of
+   * epochs between the first and the last, 720 s, in which the consensus envelope (a consensus
+   * epoch closes within 90 s) guarantees at least seven consensus advances even with 30 s of
    * crank lag between the two readings — so "consensus advances more often" follows from the
    * envelope, not from a fast run.
    */
