@@ -239,7 +239,7 @@ export namespace EconomicClockSteps {
   }
 
   /**
-   * Assert every economic epoch the observation saw open paid its period
+   * Assert every economic epoch the observation saw open spent its period
    * ({@link assertEmissionsPaidPerEconomicEpoch}) and no emissions block is open.
    */
   export function planVerifyEmissionsPaidPerEconomicEpoch<
@@ -284,13 +284,15 @@ export namespace EconomicClockSteps {
 
   /**
    * Assert one `epochlog` payment per economic epoch the observation saw open: a row keyed by
-   * each tick's economic epoch index, with a positive total, and consecutive payment counts —
-   * every economic epoch paid exactly one period.
+   * each tick's economic epoch index that spent its period, and consecutive payment counts —
+   * every economic epoch paid exactly one period. `total_emission` is the period's budget even
+   * for a payout that spends nothing, so the row must carry a positive `compute_amount`.
    *
    * @param observation - The economic epochs that opened.
    * @param epochLog - Every `sysio::epochlog` row.
    * @returns The payment rows, one per tick, in order.
-   * @throws When an economic epoch paid nothing, or the payments are not one per epoch.
+   * @throws When an economic epoch wrote no row or spent nothing, or the payments are not one per
+   *   epoch.
    */
   export function assertEmissionsPaidPerEconomicEpoch(
     observation: WireEconomicClockTool.Observation,
@@ -306,8 +308,8 @@ export namespace EconomicClockSteps {
         `economic epoch ${tick.economicEpochIndex} paid no period`
       )
       Assert.ok(
-        BigInt(row.total_emission) > 0n,
-        `economic epoch ${tick.economicEpochIndex} paid an empty period`
+        BigInt(row.compute_amount) > 0n,
+        `economic epoch ${tick.economicEpochIndex} spent nothing: its epochlog row has no compute share`
       )
       return row
     })
@@ -323,7 +325,7 @@ export namespace EconomicClockSteps {
     return paid
   }
 
-  // ── Verify: each chain kept due advances about twice per economic epoch ───
+  // ── Verify: each chain kept due advances about three times per economic epoch
 
   /**
    * Assert every outpost chain's consensus, kept due through the observation, advanced between its
@@ -880,64 +882,6 @@ export namespace EconomicClockSteps {
     )
   }
 
-  /** Input of {@link planVerifyWithdrawalHeld}. */
-  export interface WithdrawalHeldInput extends StepInput {
-    readonly kind: "EconomicClockSteps.WithdrawalHeldInput"
-    /** The verified request ({@link withdrawalKey}). */
-    readonly withdrawalName: string
-    /** The wait the snapshot was taken at — the wait that passed. */
-    readonly passed: WithdrawalWait
-    /** The operator's WIRE remit claim the snapshot must show (base units). */
-    readonly remitClaim: bigint
-  }
-
-  /**
-   * Assert that when the `passed` wait passed, the OTHER clock still held the withdrawal: it was
-   * still queued and the remit claim unchanged ({@link assertWithdrawalHeld}).
-   */
-  export function planVerifyWithdrawalHeld<
-    C extends ClusterBuildContext = ClusterBuildContext
-  >(
-    actor: Report.Actor,
-    name: string,
-    description: string,
-    options: ClusterBuildStepOptions,
-    withdrawalName: string,
-    passed: WithdrawalWait,
-    remitClaim: bigint
-  ): ClusterBuildStep<C, WithdrawalHeldInput> {
-    return ClusterBuildStep.create<C, WithdrawalHeldInput>(
-      actor,
-      name,
-      description,
-      options,
-      {
-        kind: "EconomicClockSteps.WithdrawalHeldInput",
-        withdrawalName,
-        passed,
-        remitClaim
-      },
-      runVerifyWithdrawalHeld
-    )
-  }
-
-  /** Named runner — assert the stored snapshot with {@link assertWithdrawalHeld}. */
-  export async function runVerifyWithdrawalHeld<C extends ClusterBuildContext>(
-    ctx: C,
-    input: WithdrawalHeldInput,
-    signal: AbortSignal
-  ): Promise<void> {
-    signal.throwIfAborted()
-    assertWithdrawalHeld(
-      ctx.outputs.assert(withdrawalKey(input.withdrawalName)),
-      ctx.outputs.assert(
-        withdrawalSnapshotKey(input.withdrawalName, input.passed)
-      ),
-      input.passed,
-      input.remitClaim
-    )
-  }
-
   /**
    * Assert a withdrawal did not mature on one wait alone: at the snapshot the `passed` wait had
    * passed, the other had not, the request was still queued and the remit claim was unchanged.
@@ -974,6 +918,142 @@ export namespace EconomicClockSteps {
       snapshot.remitClaim,
       remitClaim,
       `the remit claim moved while the ${other} clock held the withdrawal`
+    )
+  }
+
+  /** Input of {@link planVerifyFlushHeldByEconomicWait}. */
+  export interface FlushHeldByEconomicWaitInput extends StepInput {
+    readonly kind: "EconomicClockSteps.FlushHeldByEconomicWaitInput"
+    /** The withdrawing operator's durable label. */
+    readonly label: string
+    /** The verified request ({@link withdrawalKey}). */
+    readonly withdrawalName: string
+    /**
+     * The economic epoch that opened after the consensus guard passed
+     * ({@link WireEconomicClockTool.observationKey}).
+     */
+    readonly observationName: string
+    /** The operator's WIRE remit claim the queue read must show (base units). */
+    readonly remitClaim: bigint
+  }
+
+  /**
+   * Assert the economic wait alone held the withdrawal through a flush. The queue is flushed only
+   * on economic ticks, so place this after an await of the economic epoch that opens once the
+   * consensus guard has passed: its tick flushed the queue with only that guard passed. Reads the
+   * queue and remit claim, then asserts with {@link assertFlushHeldByEconomicWait}.
+   */
+  export function planVerifyFlushHeldByEconomicWait<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    label: string,
+    withdrawalName: string,
+    observationName: string,
+    remitClaim: bigint
+  ): ClusterBuildStep<C, FlushHeldByEconomicWaitInput> {
+    return ClusterBuildStep.create<C, FlushHeldByEconomicWaitInput>(
+      actor,
+      name,
+      description,
+      options,
+      {
+        kind: "EconomicClockSteps.FlushHeldByEconomicWaitInput",
+        label,
+        withdrawalName,
+        observationName,
+        remitClaim
+      },
+      runVerifyFlushHeldByEconomicWait
+    )
+  }
+
+  /**
+   * Named runner — poll for a consistent withdrawal snapshot, then assert it against the stored
+   * economic epoch. Each chain's consensus moves at most once per effective epoch of its own, so
+   * a read no clock moved under comes within one effective epoch of the slowest chain.
+   */
+  export async function runVerifyFlushHeldByEconomicWait<
+    C extends ClusterBuildContext
+  >(
+    ctx: C,
+    input: FlushHeldByEconomicWaitInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const request = ctx.outputs.assert(withdrawalKey(input.withdrawalName)),
+      observation = ctx.outputs.assert(
+        WireEconomicClockTool.observationKey(input.observationName)
+      ),
+      account = ctx.keyStore.assertOperator(input.label).account,
+      snapshot = await pollFor(
+        `a consistent read of withdrawal ${request.request_id}`,
+        () => readWithdrawalSnapshot(ctx, account, request),
+        ProtocolTiming.effectiveEpochSec(
+          ProtocolTiming.slowestOutpostEpochSec(
+            ctx.config.outpostEpochDurationSec
+          )
+        ) * ProtocolTiming.MsPerSecond,
+        WireEconomicClockTool.PollIntervalMs
+      )
+    assertFlushHeldByEconomicWait(
+      request,
+      observation,
+      snapshot,
+      input.remitClaim
+    )
+  }
+
+  /**
+   * Assert the economic wait alone held a withdrawal through a flush: the observed economic epoch,
+   * awaited once the consensus guard had passed, opened with that guard passed and the economic
+   * wait not, so its tick flushed the queue with only the consensus guard passed. A read taken
+   * after it, with no later economic epoch open, finds the request still queued and the remit
+   * claim unchanged ({@link assertWithdrawalHeld}).
+   *
+   * @param request - The `wtdwqueue` row.
+   * @param observation - The economic epoch that opened after the consensus guard passed.
+   * @param snapshot - The queue and remit claim read after that economic epoch opened.
+   * @param remitClaim - The remit claim the operator held before the request matured.
+   * @throws When no economic epoch opened, it opened outside the window in which only the
+   *   consensus guard had passed, a later one opened before the read, or the withdrawal matured.
+   */
+  export function assertFlushHeldByEconomicWait(
+    request: SysioContracts.SysioOpregWithdrawRequestType,
+    observation: WireEconomicClockTool.Observation,
+    snapshot: EconomicClockWithdrawalSnapshot,
+    remitClaim: bigint
+  ): void {
+    Assert.ok(
+      observation.ticks.length >= 1,
+      "no economic epoch opened after the consensus guard passed"
+    )
+    const tick = WireEconomicClockTool.latestReading(observation)
+    Assert.ok(
+      waitPassed(request, tick, WithdrawalWait.consensus),
+      `economic epoch ${tick.economicEpochIndex} opened at consensus ` +
+        `${describeOutpostChains(tick.consensus, WireEconomicClockTool.describeConsensusReading)}, ` +
+        "before every consensus guard in consensus_waits passed"
+    )
+    Assert.ok(
+      !waitPassed(request, tick, WithdrawalWait.economic),
+      `economic epoch ${tick.economicEpochIndex}, the first seen to open after the consensus guard passed, ` +
+        `is at or past eligible_at_economic_epoch ${request.eligible_at_economic_epoch}: no observed tick ` +
+        "flushed the queue with only that guard passed, so the economic wait was not exercised"
+    )
+    Assert.strictEqual(
+      snapshot.reading.economicEpochIndex,
+      tick.economicEpochIndex,
+      `economic epoch ${snapshot.reading.economicEpochIndex} opened before the queue was read`
+    )
+    assertWithdrawalHeld(
+      request,
+      snapshot,
+      WithdrawalWait.consensus,
+      remitClaim
     )
   }
 
@@ -1988,7 +2068,7 @@ export namespace EconomicClockSteps {
   }
 
   /**
-   * Assert the economic epoch that paid the held period paid all of it
+   * Assert the economic epoch that paid the held period spent all of it at the configured splits
    * ({@link assertEmissionsReleased}).
    */
   export function planVerifyEmissionsReleased<
@@ -2011,30 +2091,35 @@ export namespace EconomicClockSteps {
     )
   }
 
-  /** Named runner — assert the stored release against the stored hold. */
+  /** Named runner — read `emitcfg` and assert the stored release against the stored hold. */
   export async function runVerifyEmissionsReleased<
     C extends ClusterBuildContext
   >(ctx: C, input: ReleaseInput, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     assertEmissionsReleased(
       ctx.outputs.assert(holdKey(input.holdName)),
-      ctx.outputs.assert(releaseKey(input.releaseName))
+      ctx.outputs.assert(releaseKey(input.releaseName)),
+      await Steps.contracts.sysio.system.readEmissionConfig(ctx)
     )
   }
 
   /**
    * Assert one economic epoch paid the whole held period and closed the episode: the epoch before
    * it was the last held one, of the same episode, which had held every epoch since the first;
-   * the payout's total is everything accrued while held plus the paying epoch's own share; and
+   * the payout's total is everything accrued while held plus the paying epoch's own share, and it
+   * spent that total at the configured splits (`floor(total × bps / 10000)` for compute, capex and
+   * governance, as `sysio.system` `split_bps` does), so a payout that spent nothing fails; and
    * afterwards nothing is pending, no episode is open and the next period starts after it.
    *
    * @param hold - The hold as first observed.
    * @param release - The payout and the ledger around it.
-   * @throws When the payout left part of the held period unpaid, or the episode open.
+   * @param emissionConfig - The `sysio::emitcfg` row, whose splits the payout must carry.
+   * @throws When the payout left part of the held period unpaid or unspent, or the episode open.
    */
   export function assertEmissionsReleased(
     hold: EconomicClockHoldSnapshot,
-    release: EconomicClockReleaseSnapshot
+    release: EconomicClockReleaseSnapshot,
+    emissionConfig: SysioContracts.SysioSystemEmissionConfigType
   ): void {
     const { payout, heldBefore, paidAt } = release,
       paidEpoch = payout.economic_epoch_index,
@@ -2074,6 +2159,24 @@ export namespace EconomicClockSteps {
     Assert.ok(
       BigInt(payout.total_emission) > BigInt(hold.blockLog.attempted_emission),
       "the payout covers no more than the first held epoch"
+    )
+    const total = BigInt(payout.total_emission),
+      configuredSplit = (bps: number): bigint =>
+        (total * BigInt(bps)) / WireSyndicationTool.BasisPoints
+    Assert.strictEqual(
+      BigInt(payout.compute_amount),
+      configuredSplit(emissionConfig.compute_bps),
+      `the payout's compute_amount ${payout.compute_amount} is not compute_bps of total_emission ${total}`
+    )
+    Assert.strictEqual(
+      BigInt(payout.capex_amount),
+      configuredSplit(emissionConfig.capex_bps),
+      `the payout's capex_amount ${payout.capex_amount} is not capex_bps of total_emission ${total}`
+    )
+    Assert.strictEqual(
+      BigInt(payout.governance_amount),
+      configuredSplit(emissionConfig.governance_bps),
+      `the payout's governance_amount ${payout.governance_amount} is not governance_bps of total_emission ${total}`
     )
     Assert.deepStrictEqual(
       paidAt.blockLog,

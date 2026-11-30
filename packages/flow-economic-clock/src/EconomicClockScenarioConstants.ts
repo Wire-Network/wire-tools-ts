@@ -5,21 +5,23 @@ import { Constants, outputKey, ProtocolTiming, producerName } from "@wireio/clus
 
 /**
  * Constants for the economic-clock flow. The cluster runs every outpost chain's consensus epoch at
- * 60 s and the economic clock at twice that, so the two clocks tick on visibly different grids while
- * every phase stays a few economic epochs long. Every wait derives from the two durations through
- * `ProtocolTiming`.
+ * 60 s and the economic clock at three times that, so the two clocks tick on visibly different
+ * grids while every phase stays a few economic epochs long. Every wait derives from the two
+ * durations through `ProtocolTiming`.
  */
 export namespace EconomicClockScenarioConstants {
   /** Consensus epoch duration (s) of every outpost chain. */
   export const EpochDurationSec = 60
 
   /**
-   * Economic epoch duration (s): twice the consensus epoch. The shortest whole multiple of the
-   * consensus epoch that is longer than it, so consensus advances about twice per economic epoch
-   * and a withdrawal's two-epoch economic wait (240 s) outlasts its two-epoch consensus guard
-   * (120 s) by a full economic epoch. Raising it lengthens every phase by the same factor.
+   * Economic epoch duration (s): three times the consensus epoch, so each chain's consensus
+   * advances about three times per economic epoch. A withdrawal requested as an economic epoch
+   * opens passes its two-epoch consensus guard on every chain within 120 s, about one consensus
+   * epoch before the next economic tick at 180 s, so that tick's flush runs with only the guards
+   * passed. At twice the consensus epoch the guards and that tick race. Raising it lengthens every
+   * phase by the same factor.
    */
-  export const EconomicEpochDurationSec = 120
+  export const EconomicEpochDurationSec = 180
 
   /** Producers in the bootstrap roster: one, the producer whose pay the flow claims. */
   export const ProducerCount = 1
@@ -28,17 +30,17 @@ export namespace EconomicClockScenarioConstants {
   export const Producer = producerName(0)
 
   /**
-   * Economic epochs the clock-independence phase observes. Its window spans the seven economic
-   * epochs between the first and the last, 840 s, in which the consensus envelope (a kept-due
+   * Economic epochs the clock-independence phase observes. Its window spans the five economic
+   * epochs between the first and the last, 900 s, in which the consensus envelope (a kept-due
    * consensus epoch closes within 90 s, `ProtocolTiming.EpochExtensionMaxSec`) guarantees at least
    * nine consensus advances even with 30 s of crank lag between the two readings — more than the
-   * seven economic epochs, so "consensus advances more often" follows from the envelope, not
-   * from a fast run. Sized for slack: a kept-due cycle really runs ≤ 73 s (60 s, plus ≤ 10 s of
-   * keep-due pump latency, ≤ 2.5 s of relay `chkcons` poll and a block), so a chain closes at
-   * least `floor(810 / 73)` = 11 — 2 epochs above the bound (`810 × (1/73 − 1/90)` ≈ 2.1), where
-   * the earlier five epochs (480 s) left ≈ 1.3. Fewer than eight leaves under 2 epochs of slack.
+   * five economic epochs, so "consensus advances more often" follows from the envelope, not from a
+   * fast run. Sized for slack: a kept-due cycle really runs ≤ 73 s (60 s, plus ≤ 10 s of keep-due
+   * pump latency, ≤ 2.5 s of relay `chkcons` poll and a block), so a chain closes at least
+   * `floor(870 / 73)` = 11 — 2 epochs above the bound (`870 × (1/73 − 1/90)` ≈ 2.3). Fewer than six
+   * leaves under 2 epochs of slack.
    */
-  export const ClockObservationEpochs = 8
+  export const ClockObservationEpochs = 6
 
   /** Economic epochs each later await observes: the next one to open. */
   export const NextEconomicEpoch = 1
@@ -134,6 +136,11 @@ export namespace EconomicClockScenarioConstants {
   export const ClockObservation = "clock-independence"
   /** The reading before the withdrawal whose consensus guard passes first. */
   export const ConsensusFirstObservation = "consensus-first-request"
+  /**
+   * The economic epoch that opens once that withdrawal's consensus guard has passed: its tick
+   * flushes the queue with only the consensus guard passed.
+   */
+  export const ConsensusFirstFlushObservation = "consensus-first-flush"
   /** The reading before the withdrawal made while {@link PausedChain} is paused on a decided epoch. */
   export const PausedDecidedObservation = "paused-decided-request"
   /** The epoch the treasury drain lands in. */

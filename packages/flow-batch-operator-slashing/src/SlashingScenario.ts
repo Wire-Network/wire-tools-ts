@@ -183,8 +183,9 @@ async function verifyCanonicalNotSlashed(
  *    able to win, so its inline `sysio.msgch::evalcons` calls
  *    `sysio.chalg::opendispute`, which pauses that chain's epoch only.
  *    While the dispute is open the economic clock keeps opening epochs — before
- *    and after every batch-operator relay is stopped and restarted — and the
- *    contested chain's consensus stays paused at the contested epoch.
+ *    and after every batch-operator relay is stopped (until an economic
+ *    boundary passes unopened) and restarted — and the contested chain's
+ *    consensus stays paused at the contested epoch.
  * 2. Tier-1 node owners vote (`sysio.chalg::votedispute`) for the canonical
  *    checksum.
  * 3. A permissionless crank (`sysio.chalg::chkdispute`) tallies the votes;
@@ -613,9 +614,11 @@ export class SlashingScenario extends FlowScenario {
   /**
    * While the open dispute pauses the contested chain's consensus, the economic clock keeps
    * opening epochs: once with the batch-operator relays that crank `tickeconomy` running, and
-   * again after every relay has been stopped and restarted against its retained data — the
-   * contested chain's consensus stays paused at the contested epoch throughout. The relays
-   * restart before the vote, so their `chkdispute` crank still resolves the dispute.
+   * again after every relay has been stopped and restarted against its retained data. The relays
+   * stay offline until an economic boundary has passed unopened, so the restarted relays exercise
+   * the crank's catch-up before the clock opens another epoch — the contested chain's consensus
+   * stays paused at the contested epoch throughout. The relays restart before the vote, so their
+   * `chkdispute` crank still resolves the dispute.
    *
    * @param cluster - The cluster build.
    */
@@ -674,6 +677,25 @@ export class SlashingScenario extends FlowScenario {
 
     ClusterBuildPhase.create(
       group,
+      "EconomicClockBehind",
+      `With every relay offline, an economic boundary passes unopened while the ${Constants.ContestedChain} consensus stays paused`
+    ).push(
+      WireEconomicClockTool.planAwaitEconomicClockBehind(
+        Actor.Sysio,
+        "economic-boundary-missed",
+        "with no relay to crank tickeconomy, an economic boundary passes unopened and the clock falls behind its grid",
+        {
+          timeoutMs:
+            WireEconomicClockTool.awaitEconomicClockBehindStepTimeoutMs(
+              cluster.context.config.economicEpochDurationSec
+            )
+        },
+        Constants.RelaysOfflineObservation
+      )
+    )
+
+    ClusterBuildPhase.create(
+      group,
       "StartRelays",
       "Restart every batch-operator relay against its retained data"
     ).push(
@@ -704,10 +726,14 @@ export class SlashingScenario extends FlowScenario {
       WireEconomicClockTool.planVerifyConsensusHeld(
         Actor.Sysio,
         "consensus-frozen-across-relay-restart",
-        `the ${Constants.ContestedChain} consensus stayed paused at the same contested epoch across the restart while the economic index grew`,
+        `the ${Constants.ContestedChain} consensus stayed paused at the same contested epoch across the restart, the relays offline included, while the economic index grew`,
         {},
         Constants.ContestedChain,
-        [Constants.DisputePauseObservation, Constants.RelayRestartObservation]
+        [
+          Constants.DisputePauseObservation,
+          Constants.RelaysOfflineObservation,
+          Constants.RelayRestartObservation
+        ]
       )
     )
   }

@@ -3,6 +3,7 @@ const { test, describe, afterEach, mock } = require("node:test")
 
 const { SysioContracts } = require("@wireio/sdk-core")
 const {
+  Constants: ClusterConstants,
   OutputStore,
   Steps,
   WireCollateralTool,
@@ -66,9 +67,14 @@ function reading(
   }
 }
 
-/** An epochlog payment row. */
-function payment(index, count, total = 1_000n) {
-  return { economic_epoch_index: index, epoch_count: String(count), total_emission: String(total) }
+/** An epochlog payment row; it spent `compute` as its compute share. */
+function payment(index, count, total = 1_000n, compute = total / 2n) {
+  return {
+    economic_epoch_index: index,
+    epoch_count: String(count),
+    total_emission: String(total),
+    compute_amount: String(compute)
+  }
 }
 
 /** A queued withdrawal requested at economic epoch `economic`, every chain at consensus epoch `consensus`. */
@@ -197,7 +203,7 @@ describe("clock configuration", () => {
 describe("emissions per economic epoch", () => {
   const observation = { start: reading(3, 4), ticks: [reading(4, 6), reading(5, 8)] }
 
-  test("one payment per economic epoch, in consecutive payment order", () => {
+  test("one spending payment per economic epoch, in consecutive payment order", () => {
     const paid = EconomicClockSteps.assertEmissionsPaidPerEconomicEpoch(observation, [
       payment(3, 10),
       payment(4, 11),
@@ -213,6 +219,17 @@ describe("emissions per economic epoch", () => {
     )
   })
 
+  test("a payout that spent nothing fails though its period total is positive", () => {
+    Assert.throws(
+      () =>
+        EconomicClockSteps.assertEmissionsPaidPerEconomicEpoch(observation, [
+          payment(4, 11),
+          payment(5, 12, 1_000n, 0n)
+        ]),
+      /economic epoch 5 spent nothing/
+    )
+  })
+
   test("an empty period fails", () => {
     Assert.throws(
       () =>
@@ -220,7 +237,7 @@ describe("emissions per economic epoch", () => {
           payment(4, 11),
           payment(5, 12, 0n)
         ]),
-      /paid an empty period/
+      /economic epoch 5 spent nothing/
     )
   })
 
@@ -590,6 +607,142 @@ describe("withdrawal waits", () => {
         ),
       /remit claim moved/
     )
+  })
+
+  describe("a flush held by the economic wait", () => {
+    // Eligible at economic epoch 6 and consensus epoch 12 of every chain; the guards passed during economic epoch 4.
+    const flushed = { start: reading(4, 12), ticks: [reading(5, 13)] },
+      queuedAfter = { reading: reading(5, 13), queued: true, remitClaim: 0n }
+
+    test("the tick after the consensus guard, before the economic wait, left the request queued", () => {
+      EconomicClockSteps.assertFlushHeldByEconomicWait(row, flushed, queuedAfter, 0n)
+    })
+
+    test("a tick with every chain decided short of its index ran with the consensus guards passed", () => {
+      const decided = mapOutpostChains(() => true),
+        tick = reading(5, 11, false, undefined, {}, decided)
+      EconomicClockSteps.assertFlushHeldByEconomicWait(
+        row,
+        { start: reading(4, 11, false, undefined, {}, decided), ticks: [tick] },
+        { reading: tick, queued: true, remitClaim: 0n },
+        0n
+      )
+    })
+
+    test("a tick at the economic wait missed the window and fails", () => {
+      Assert.throws(
+        () =>
+          EconomicClockSteps.assertFlushHeldByEconomicWait(
+            row,
+            { start: reading(5, 12), ticks: [reading(6, 14)] },
+            { reading: reading(6, 14), queued: true, remitClaim: 0n },
+            0n
+          ),
+        /economic epoch 6, the first seen to open after the consensus guard passed, is at or past eligible_at_economic_epoch 6: no observed tick flushed the queue/
+      )
+    })
+
+    test("a tick before the consensus guard passed fails", () => {
+      Assert.throws(
+        () =>
+          EconomicClockSteps.assertFlushHeldByEconomicWait(
+            row,
+            { start: reading(4, 10), ticks: [reading(5, 11)] },
+            { reading: reading(5, 11), queued: true, remitClaim: 0n },
+            0n
+          ),
+        /economic epoch 5 opened at consensus .*11.*, before every consensus guard in consensus_waits passed/
+      )
+    })
+
+    test("a tick with one chain short of its consensus guard fails", () => {
+      Assert.throws(
+        () =>
+          EconomicClockSteps.assertFlushHeldByEconomicWait(
+            row,
+            { start: reading(4, 12, false, undefined, { [PausedChain]: 11 }), ticks: [reading(5, 13, false, undefined, { [PausedChain]: 11 })] },
+            { reading: reading(5, 13, false, undefined, { [PausedChain]: 11 }), queued: true, remitClaim: 0n },
+            0n
+          ),
+        new RegExp(`opened at consensus .*${PausedChain} 11.*before every consensus guard in consensus_waits passed`)
+      )
+    })
+
+    test("no economic epoch opening fails", () => {
+      Assert.throws(
+        () => EconomicClockSteps.assertFlushHeldByEconomicWait(row, { start: reading(4, 12), ticks: [] }, queuedAfter, 0n),
+        /no economic epoch opened after the consensus guard passed/
+      )
+    })
+
+    test("a later economic epoch opening before the queue read fails", () => {
+      Assert.throws(
+        () =>
+          EconomicClockSteps.assertFlushHeldByEconomicWait(
+            row,
+            flushed,
+            { reading: reading(6, 14), queued: false, remitClaim: Constants.WithdrawAmount },
+            0n
+          ),
+        /economic epoch 6 opened before the queue was read/
+      )
+    })
+
+    test("a request the flush matured fails", () => {
+      Assert.throws(
+        () =>
+          EconomicClockSteps.assertFlushHeldByEconomicWait(row, flushed, { ...queuedAfter, queued: false }, 0n),
+        /matured on its consensus wait alone/
+      )
+    })
+
+    test("a remit claim the flush credited fails", () => {
+      Assert.throws(
+        () =>
+          EconomicClockSteps.assertFlushHeldByEconomicWait(
+            row,
+            flushed,
+            { ...queuedAfter, remitClaim: Constants.WithdrawAmount },
+            0n
+          ),
+        /remit claim moved/
+      )
+    })
+
+    test("the verify reads the queue after the tick and asserts it against the observation", async () => {
+      const step = EconomicClockSteps.planVerifyFlushHeldByEconomicWait(
+          "Sysio",
+          "held-by-economic-wait",
+          "held",
+          {},
+          "withdrawer",
+          "first",
+          "flush",
+          0n
+        ),
+        ctx = {
+          config: { economicEpochDurationSec: 120, outpostEpochDurationSec: ConsensusDurations },
+          outputs: new OutputStore()
+            .set(EconomicClockSteps.withdrawalKey("first"), row)
+            .set(WireEconomicClockTool.observationKey("flush"), flushed),
+          keyStore: { assertOperator: () => ({ account: "withdrawer" }) }
+        },
+        queue = [row]
+      Assert.equal(step.runner, EconomicClockSteps.runVerifyFlushHeldByEconomicWait)
+      Assert.deepEqual(step.input, {
+        kind: "EconomicClockSteps.FlushHeldByEconomicWaitInput",
+        label: "withdrawer",
+        withdrawalName: "first",
+        observationName: "flush",
+        remitClaim: 0n
+      })
+      mock.method(WireEconomicClockTool, "readReading", async () => reading(5, 13))
+      mock.method(WireCollateralTool, "readWithdrawRequests", async () => queue)
+      mock.method(WireCollateralTool, "readRemitClaim", async () => 0n)
+      await step.runner(ctx, step.input, signal)
+      queue.pop()
+      await Assert.rejects(step.runner(ctx, step.input, signal), /matured on its consensus wait alone/)
+    })
   })
 
   /** The snapshot as the economic wait passed: `value` read, the request `queued` or not. */
@@ -1155,7 +1308,10 @@ describe("emissions release", () => {
     },
     heldBefore = { t5: t5(22, 1_500n, 20, 500n), blockLog: [blockRow(20, 22, 1_500n)] },
     paidAt = { t5: t5(23, 0n, 24, 490n), blockLog: [] },
-    payout = payment(23, 6, 1_990n)
+    // The bootstrap's emitcfg: 40% compute, 20% capex, 10% governance.
+    emissionConfig = ClusterConstants.EMISSION_CONFIG_DEFAULTS,
+    // floor(1,990 × 4,000 / 10,000), floor(1,990 × 2,000 / 10,000), floor(1,990 × 1,000 / 10,000).
+    payout = { ...payment(23, 6, 1_990n, 796n), capex_amount: "398", governance_amount: "199" }
 
   test("releaseOf waits until the ledger after the payout is read", () => {
     Assert.equal(EconomicClockSteps.releaseOf(payout, new Map([[22, heldBefore]])), null)
@@ -1179,32 +1335,79 @@ describe("emissions release", () => {
     )
   })
 
-  test("a payout of the whole held period plus its own share passes", () => {
-    EconomicClockSteps.assertEmissionsReleased(hold, { payout, heldBefore, paidAt })
+  test("a payout of the whole held period plus its own share, at the configured splits, passes", () => {
+    EconomicClockSteps.assertEmissionsReleased(hold, { payout, heldBefore, paidAt }, emissionConfig)
   })
 
   test("a payout short of the held accrual fails", () => {
     Assert.throws(
-      () => EconomicClockSteps.assertEmissionsReleased(hold, { payout: payment(23, 6, 1_500n), heldBefore, paidAt }),
+      () =>
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          { payout: payment(23, 6, 1_500n), heldBefore, paidAt },
+          emissionConfig
+        ),
       /held period's accrual plus the paying epoch's share/
+    )
+  })
+
+  test("a payout that spent nothing, with no allocations, fails though its total is the whole period", () => {
+    Assert.throws(
+      () =>
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          {
+            payout: { ...payout, compute_amount: "0", capex_amount: "0", governance_amount: "0" },
+            heldBefore,
+            paidAt
+          },
+          emissionConfig
+        ),
+      /compute_amount 0 is not compute_bps of total_emission 1990/
+    )
+  })
+
+  test("a payout with a split other than the configured one fails", () => {
+    Assert.throws(
+      () =>
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          { payout: { ...payout, capex_amount: "397" }, heldBefore, paidAt },
+          emissionConfig
+        ),
+      /capex_amount 397 is not capex_bps of total_emission 1990/
+    )
+    Assert.throws(
+      () =>
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          { payout, heldBefore, paidAt },
+          { ...emissionConfig, governance_bps: 1_500 }
+        ),
+      /governance_amount 199 is not governance_bps of total_emission 1990/
     )
   })
 
   test("an episode still open after the payout fails", () => {
     Assert.throws(
       () =>
-        EconomicClockSteps.assertEmissionsReleased(hold, {
-          payout,
-          heldBefore,
-          paidAt: { ...paidAt, blockLog: [blockRow(20, 23, 1n)] }
-        }),
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          { payout, heldBefore, paidAt: { ...paidAt, blockLog: [blockRow(20, 23, 1n)] } },
+          emissionConfig
+        ),
       /still open after the payout/
     )
   })
 
   test("a payout that skipped the epoch after the last held one fails", () => {
     Assert.throws(
-      () => EconomicClockSteps.assertEmissionsReleased(hold, { payout: payment(24, 6, 1_990n), heldBefore, paidAt }),
+      () =>
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          { payout: payment(24, 6, 1_990n), heldBefore, paidAt },
+          emissionConfig
+        ),
       /not the economic epoch after the last held one/
     )
   })
@@ -1212,12 +1415,31 @@ describe("emissions release", () => {
   test("a payout that left emission pending fails", () => {
     Assert.throws(
       () =>
-        EconomicClockSteps.assertEmissionsReleased(hold, {
-          payout,
-          heldBefore,
-          paidAt: { ...paidAt, t5: t5(23, 1n, 24, 490n) }
-        }),
+        EconomicClockSteps.assertEmissionsReleased(
+          hold,
+          { payout, heldBefore, paidAt: { ...paidAt, t5: t5(23, 1n, 24, 490n) } },
+          emissionConfig
+        ),
       /left emission pending/
+    )
+  })
+
+  test("the release verify asserts the stored release against the live emitcfg", async () => {
+    const ctx = {
+        outputs: new OutputStore()
+          .set(EconomicClockSteps.holdKey("held"), hold)
+          .set(EconomicClockSteps.releaseKey("refunded"), { payout, heldBefore, paidAt })
+      },
+      input = { kind: "EconomicClockSteps.ReleaseInput", holdName: "held", releaseName: "refunded" }
+    mock.method(Steps.contracts.sysio.system, "readEmissionConfig", async () => emissionConfig)
+    await EconomicClockSteps.runVerifyEmissionsReleased(ctx, input, signal)
+    mock.method(Steps.contracts.sysio.system, "readEmissionConfig", async () => ({
+      ...emissionConfig,
+      compute_bps: 5_000
+    }))
+    await Assert.rejects(
+      EconomicClockSteps.runVerifyEmissionsReleased(ctx, input, signal),
+      /compute_amount 796 is not compute_bps of total_emission 1990/
     )
   })
 
@@ -1243,7 +1465,7 @@ describe("emissions release", () => {
     Assert.equal(release.payout, payout)
     Assert.equal(release.heldBefore.t5, heldBefore.t5)
     Assert.equal(release.paidAt.t5, paidAt.t5)
-    EconomicClockSteps.assertEmissionsReleased(hold, release)
+    EconomicClockSteps.assertEmissionsReleased(hold, release, emissionConfig)
   })
 })
 

@@ -1,4 +1,5 @@
 import { SlugName, SysioContracts } from "@wireio/sdk-core"
+import { Deferred } from "@wireio/shared"
 
 import { describeOutpostChains, type PerOutpostChain } from "@wireio/cluster-tool-shared"
 import { WireClient } from "@wireio/cluster-tool/clients/wire"
@@ -245,6 +246,62 @@ describe("WireEconomicClockTool", () => {
       expect(first.economicEpochStartMs).toBeNull()
       expect(first.economicNextEpochStartMs).toBe(GridStartMs)
       expect(WireEconomicClockTool.isCaughtUp(first)).toBe(false)
+    })
+
+    it("reads the chain head only after both clocks' tables resolve", async () => {
+      // The tables reflect economic epoch 5, ticked in a block at boundaryMs(5) + CrankLagMs. The
+      // fake chain answers get_info with the block before that tick until the economystate and
+      // epochstate reads have resolved. A head read alongside the tables would get that older
+      // block, and assertEconomicGrid would then report epoch 5 "read open before its boundary".
+      const tickHeadMs = boundaryMs(5) + CrankLagMs,
+        staleHeadMs = boundaryMs(5) - CrankLagMs,
+        ctx = fixtureContext({ economicEpochDurationSec: EconomicDurationSec }),
+        economy = new Deferred<SysioContracts.SysioEpochEconomicStateType>(),
+        consensus = new Deferred<
+          PerOutpostChain<SysioContracts.SysioEpochEpochStateType>
+        >(),
+        resolved = { tables: 0 }
+      jest
+        .spyOn(Steps.contracts.sysio.epoch, "readEconomyState")
+        .mockImplementation(() =>
+          economy.promise.finally(() => {
+            resolved.tables += 1
+          })
+        )
+      jest
+        .spyOn(Steps.contracts.sysio.epoch, "readEpochStates")
+        .mockImplementation(() =>
+          consensus.promise.finally(() => {
+            resolved.tables += 1
+          })
+        )
+      jest.spyOn(Steps.contracts.sysio.msgch, "readOutpostConsensus").mockResolvedValue(NoAcceptedWinner)
+      jest.spyOn(Steps.contracts.sysio.chalg, "readEpochDispute").mockResolvedValue(undefined)
+      const info = jest.spyOn(ctx.wire, "getInfo").mockImplementation(
+          async () =>
+            ({
+              head_block_time: stamp(
+                resolved.tables === 2 ? tickHeadMs : staleHeadMs
+              )
+            }) as GetInfoResponse
+        ),
+        pending = WireEconomicClockTool.readReading(ctx)
+      expect(info).not.toHaveBeenCalled()
+      economy.resolve(economyRow(5))
+      await Deferred.useCallback<void>(deferred =>
+        setImmediate(() => deferred.resolve())
+      ).promise
+      expect(info).not.toHaveBeenCalled()
+      consensus.resolve(consensusRow(11))
+      const tick = await pending
+      expect(info).toHaveBeenCalledTimes(1)
+      expect(tick.headBlockTimeMs).toBe(tickHeadMs)
+      expect(() =>
+        WireEconomicClockTool.assertEconomicGrid(GridConfig, {
+          start: reading(4, 9),
+          ticks: [tick]
+        })
+      ).not.toThrow()
     })
 
     it("refuses a depot missing a chain's consensus epoch state", async () => {
@@ -616,6 +673,78 @@ describe("WireEconomicClockTool", () => {
     })
   })
 
+  describe("planAwaitEconomicClockBehind", () => {
+    it("carries the observation name to its named runner", () => {
+      const step = WireEconomicClockTool.planAwaitEconomicClockBehind(
+        Report.Actor.BatchOperator,
+        "boundary-missed",
+        "await",
+        {},
+        "offline"
+      )
+      expect(step.input).toEqual({
+        kind: "WireEconomicClockTool.AwaitEconomicClockBehindInput",
+        observationName: "offline"
+      })
+      expect(step.runner).toBe(
+        WireEconomicClockTool.runAwaitEconomicClockBehind
+      )
+    })
+
+    it("sizes its ceiling from one extension-inclusive economic epoch", () => {
+      expect(
+        WireEconomicClockTool.awaitEconomicClockBehindStepTimeoutMs(
+          EconomicDurationSec
+        )
+      ).toBe(
+        WireEconomicClockTool.economicEpochWaitMs(EconomicDurationSec) +
+          ProtocolTiming.PollDeadlineBufferMs
+      )
+    })
+
+    it("waits until an economic boundary passes unopened, then records that reading", async () => {
+      const behindHeadMs = boundaryMs(8) + 1_000,
+        ctx = clockContext([
+          // Caught up: epoch 8's boundary is still ahead of the head.
+          [economyRow(7), consensusRow(12, true), boundaryMs(7) + CrankLagMs],
+          // Epoch 8's boundary has passed and nothing opened it.
+          [economyRow(7), consensusRow(12, true), behindHeadMs]
+        ])
+      await WireEconomicClockTool.runAwaitEconomicClockBehind(
+        ctx,
+        {
+          kind: "WireEconomicClockTool.AwaitEconomicClockBehindInput",
+          observationName: "offline"
+        },
+        signal
+      )
+      const observation = ctx.outputs.assert(
+        WireEconomicClockTool.observationKey("offline")
+      )
+      expect(observation).toEqual({
+        start: reading(7, 12, true, behindHeadMs),
+        ticks: []
+      })
+      expect(WireEconomicClockTool.isCaughtUp(observation.start)).toBe(false)
+    })
+
+    it("an aborted await reads nothing", async () => {
+      const ctx = fixtureContext(),
+        economy = jest.spyOn(Steps.contracts.sysio.epoch, "readEconomyState")
+      await expect(
+        WireEconomicClockTool.runAwaitEconomicClockBehind(
+          ctx,
+          {
+            kind: "WireEconomicClockTool.AwaitEconomicClockBehindInput",
+            observationName: "offline"
+          },
+          AbortSignal.abort()
+        )
+      ).rejects.toThrow()
+      expect(economy).not.toHaveBeenCalled()
+    })
+  })
+
   it("planRecordClockReading stores one reading as an observation with no ticks", async () => {
     const ctx = clockContext([
         [economyRow(7), consensusRow(12, true), boundaryMs(7) + CrankLagMs]
@@ -775,6 +904,32 @@ describe("WireEconomicClockTool", () => {
       expect(() =>
         WireEconomicClockTool.assertConsensusHeld([paused, restarted], Running)
       ).toThrow(new RegExp(`the ${Running} consensus was not paused`))
+    })
+
+    it("accepts a reading behind the grid while the crank was offline, between the two", () => {
+      const offline: Observation = {
+        start: reading(4, 9, true, boundaryMs(5) + 1_000),
+        ticks: []
+      }
+      expect(WireEconomicClockTool.isCaughtUp(offline.start)).toBe(false)
+      expect(() =>
+        WireEconomicClockTool.assertConsensusHeld(
+          [paused, offline, restarted],
+          Held
+        )
+      ).not.toThrow()
+      expect(() =>
+        WireEconomicClockTool.assertConsensusHeld(
+          [
+            paused,
+            { start: reading(4, 9, false, boundaryMs(5) + 1_000), ticks: [] },
+            restarted
+          ],
+          Held
+        )
+      ).toThrow(
+        new RegExp(`the ${Held} consensus was not paused at economic epoch 4`)
+      )
     })
 
     it("refuses a reading with consensus unpaused", () => {

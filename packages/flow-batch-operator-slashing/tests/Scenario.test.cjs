@@ -138,6 +138,32 @@ test("every relay is stopped, then every relay restarted, by its planned node", 
   })
 })
 
+test("with every relay stopped, an economic boundary passes unopened before any relay restarts", () => {
+  const { build } = plannedBuild(),
+    group = child(build, "EconomicClockDuringDispute"),
+    [behind] = child(group, "EconomicClockBehind").steps
+  Assert.deepEqual(
+    group.children.map(phase => phase.name),
+    [
+      "EconomicClockWhilePaused",
+      "StopRelays",
+      "EconomicClockBehind",
+      "StartRelays",
+      "EconomicClockAfterRelayRestart"
+    ]
+  )
+  Assert.equal(child(group, "EconomicClockBehind").steps.length, 1)
+  Assert.equal(behind.runner, WireEconomicClockTool.runAwaitEconomicClockBehind)
+  Assert.deepEqual(behind.input, {
+    kind: "WireEconomicClockTool.AwaitEconomicClockBehindInput",
+    observationName: Constants.RelaysOfflineObservation
+  })
+  Assert.equal(
+    behind.options.timeoutMs,
+    WireEconomicClockTool.awaitEconomicClockBehindStepTimeoutMs(Constants.EconomicEpochDurationSec)
+  )
+})
+
 test("the economic clock is observed before and after the restart against one held consensus epoch", () => {
   const { build } = plannedBuild(),
     group = child(build, "EconomicClockDuringDispute"),
@@ -166,6 +192,7 @@ test("the economic clock is observed before and after the restart against one he
   Assert.deepEqual(pausedHeld.input.observationNames, [Constants.DisputePauseObservation])
   Assert.deepEqual(restartHeld.input.observationNames, [
     Constants.DisputePauseObservation,
+    Constants.RelaysOfflineObservation,
     Constants.RelayRestartObservation
   ])
   for (const step of [pausedHeld, restartHeld]) {
