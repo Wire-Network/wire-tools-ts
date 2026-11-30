@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import { EpochStateRowLimit } from "../common/epoch-state.mjs"
 import {
+  chainsAwaitingAdvance,
   chainsAwaitingConsensus,
   describeDepotEpoch,
   EpochStateTable,
@@ -122,6 +123,14 @@ test("a chain waits until its outpcons records a winner past its baseline, a mis
   Assert.deepEqual(chainsAwaitingConsensus(baseline, null, Chains), Chains)
 })
 
+test("only a chain at or below its baseline may still be given traffic", () => {
+  const baseline = { ETHEREUM: 7, SOLANA: 14 }
+  Assert.deepEqual(chainsAwaitingAdvance(baseline, { ETHEREUM: 7, SOLANA: 14 }, Chains), Chains)
+  Assert.deepEqual(chainsAwaitingAdvance(baseline, { ETHEREUM: 8, SOLANA: 14 }, Chains), ["SOLANA"])
+  Assert.deepEqual(chainsAwaitingAdvance(baseline, { ETHEREUM: 8, SOLANA: 15 }, Chains), [])
+  Assert.deepEqual(chainsAwaitingAdvance(baseline, { ETHEREUM: 7, SOLANA: 14 }, ["SOLANA"]), ["SOLANA"])
+})
+
 test("the first complete reading sets each chain's own baseline and passes nothing", async () => {
   const { clio } = depotClio({
     [EpochStateTable]: [epochRow(EthereumCode, 7), epochRow(SolanaCode, 14)],
@@ -151,7 +160,7 @@ test("Ethereum moving 7 to 8 while Solana stays at 14 does not pass, and only So
   Assert.match(describeDepotEpoch(reading), /SOLANA epoch=14 decided=14 \(from 14\); waiting on SOLANA$/)
 })
 
-test("an advance on the consensus decided before the gate does not pass", async () => {
+test("an advance on the consensus decided before the gate does not pass, and adds no traffic", async () => {
   const { clio } = depotClio({
     [EpochStateTable]: [epochRow(EthereumCode, 8), epochRow(SolanaCode, 15)],
     [OutpostConsensusTable]: [consensusRow(EthereumCode, 7), consensusRow(SolanaCode, 14)]
@@ -159,6 +168,20 @@ test("an advance on the consensus decided before the gate does not pass", async 
   const reading = await readDepotEpoch(clio, Chains, { ETHEREUM: 7, SOLANA: 14 })
   Assert.equal(reading.passed, false)
   Assert.deepEqual(reading.waitingChains, Chains)
+  Assert.deepEqual(reading.idleChains, [])
+})
+
+test("a chain at baseline+1 with outpcons still at the baseline is waited on without traffic, an idle chain at its baseline gets traffic", async () => {
+  const { clio, pushed } = depotClio({
+      [EpochStateTable]: [epochRow(EthereumCode, 8), epochRow(SolanaCode, 14)],
+      [OutpostConsensusTable]: [consensusRow(EthereumCode, 7), consensusRow(SolanaCode, 14)]
+    }),
+    reading = await readDepotEpoch(clio, Chains, { ETHEREUM: 7, SOLANA: 14 })
+  Assert.equal(reading.passed, false)
+  Assert.deepEqual(reading.waitingChains, Chains)
+  Assert.deepEqual(reading.idleChains, ["SOLANA"])
+  Assert.deepEqual(await keepDepotChainsDue(clio, reading.idleChains, WalletUrl), ["SOLANA"])
+  Assert.deepEqual(pushed, ["SOLANA"])
 })
 
 test("both chains deciding an epoch past their baselines passes, with nothing left to pump", async () => {

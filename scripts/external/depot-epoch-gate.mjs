@@ -2,9 +2,10 @@
  * The depot epoch gate of `verify-external-bind-config.mjs`: read every outpost chain's
  * `sysio.epoch::epochstate` row and `sysio.msgch::outpcons` row through `clio` in the depot
  * container, keep each chain's epoch index at the gate's first complete reading as its baseline,
- * and pass once EACH chain's `outpcons` records a winner past its baseline, keeping every idle
- * chain still waiting due meanwhile — the script-side twin of the harness's relaunch gate
- * (`EpochAdvanceSteps.awaitEpochIndicesAdvanced`, pumped by `EpochAdvanceSteps.keepChainsDue`).
+ * and pass once EACH chain's `outpcons` records a winner past its baseline, giving traffic
+ * meanwhile only to the idle chains still at or below their baseline — the script-side twin of the
+ * harness's relaunch gate (`EpochAdvanceSteps.awaitEpochIndicesAdvanced`, pumped by
+ * `EpochAdvanceSteps.keepChainsDue`).
  *
  * The progress rule is consensus, not the epoch index: an epoch decided before the relaunch lets
  * `chkcons` advance its chain on that old consensus, so only a winner for a later epoch proves the
@@ -13,12 +14,14 @@
  *
  * Epochs are depot-paced: a chain advances only once it has traffic and its minimum duration has
  * passed, so a resumed cluster with nothing queued never advances by itself. The gate gives an
- * idle chain that is still waiting traffic with `sysio.epoch::notetraffic` (traffic since now),
- * declared by `sysio.msgch@active` — the account the action requires — whose authority is
- * `sysio@active`. The push is signed by the kiod wallet `wire-cluster-tool run` unlocked in the
- * depot container, so that wallet must hold the key behind `sysio@active` (the cluster's initial
- * key on a cluster `create` made locally; a cluster whose governance was handed off cannot be
- * gated this way). `notetraffic` leaves `rostersent` alone, so the gate never re-ships a roster.
+ * idle chain still at or below its baseline traffic with `sysio.epoch::notetraffic` (traffic since
+ * now); a chain past its baseline only waits for that epoch's consensus, which needs no traffic, so
+ * traffic then could only bring an extra advance. The push is declared by `sysio.msgch@active` —
+ * the account the action requires — whose authority is `sysio@active`, and signed by the kiod
+ * wallet `wire-cluster-tool run` unlocked in the depot container, so that wallet must hold the key
+ * behind `sysio@active` (the cluster's initial key on a cluster `create` made locally; a cluster
+ * whose governance was handed off cannot be gated this way). `notetraffic` leaves `rostersent`
+ * alone, so the gate never re-ships a roster.
  *
  * Every read and push goes through an injected {@link DepotClio}, so the module is testable
  * without Docker. Not executable itself; `verify-external-bind-config.mjs` imports it.
@@ -58,8 +61,8 @@ import {
  *   null before its first accepted winner.
  * @property {string[]} waitingChains the expected chains whose `outpcons` has no winner past their
  *   baseline yet.
- * @property {string[]} idleChains the waiting chains idle and unpaused in the same `epochstate`
- *   snapshot: the only chains the gate gives traffic.
+ * @property {string[]} idleChains the waiting chains still at or below their baseline, idle and
+ *   unpaused in the same `epochstate` snapshot: the only chains the gate gives traffic.
  * @property {boolean} passed whether every expected chain decided an epoch past its baseline.
  */
 
@@ -150,12 +153,28 @@ export function chainsAwaitingConsensus(baseline, consensus, expectedChains) {
 }
 
 /**
+ * The chains the gate may still give traffic — pure: each of `chains` whose epoch index is at or
+ * below its baseline. A chain past its baseline has advanced and only waits for that epoch's
+ * consensus, which needs no traffic. The twin of the harness's
+ * `EpochAdvanceSteps.chainsAwaitingAdvance`.
+ *
+ * @param {Record<string, number>} baseline each expected chain's epoch index to decide past.
+ * @param {Record<string, number>} indices each expected chain's `current_epoch_index` now.
+ * @param {string[]} chains the chains to choose from.
+ * @return {string[]} the chains not yet advanced past their baseline, in `chains` order.
+ */
+export function chainsAwaitingAdvance(baseline, indices, chains) {
+  return chains.filter(chain => indices[chain] <= baseline[chain])
+}
+
+/**
  * One gate reading: every chain's `epochstate` row, then its `outpcons` row. The first complete
  * reading (every expected chain has an `epochstate` row) sets the baseline, each chain's own index;
  * a later reading passes the baseline back in. From the SAME `epochstate` snapshot it names the
- * waiting chains idle at that moment ({@link chainsToKeepDue}), so the gate pumps only those, and
- * only when the reading leaves it unsatisfied: a chain that already decided past its baseline, or
- * advanced after the read, is never given traffic.
+ * waiting chains still at or below their baseline and idle at that moment
+ * ({@link chainsAwaitingAdvance}, {@link chainsToKeepDue}), so the gate pumps only those, and only
+ * when the reading leaves it unsatisfied: a chain that already advanced past its baseline, or
+ * decided past it, is never given traffic.
  *
  * @param {DepotClio} clio the depot-container clio runner.
  * @param {string[]} expectedChains the chains the gate waits on.
@@ -177,7 +196,7 @@ export async function readDepotEpoch(clio, expectedChains, baseline) {
     indices,
     decided: Object.fromEntries(expectedChains.map(chain => [chain, consensus[chain]?.epoch_index ?? null])),
     waitingChains,
-    idleChains: chainsToKeepDue(states, waitingChains),
+    idleChains: chainsToKeepDue(states, chainsAwaitingAdvance(start, indices, waitingChains)),
     passed: waitingChains.length === 0
   }
 }

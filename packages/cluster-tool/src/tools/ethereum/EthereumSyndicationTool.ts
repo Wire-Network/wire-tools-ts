@@ -35,7 +35,7 @@ import Fs from "node:fs"
 import Path from "node:path"
 
 import { ethers } from "ethers"
-import { range } from "lodash"
+import { identity, maxBy, range } from "lodash"
 import { SlugName } from "@wireio/sdk-core"
 
 import { EthereumWallet } from "../../clients/ethereum/EthereumWallet.js"
@@ -181,9 +181,14 @@ export namespace EthereumSyndicationTool {
     toleranceBps: bigint
   }
 
-  /** ERC-20 events used to verify a pool payment's receipt. */
+  /**
+   * liqETH events used to verify a pool payment: the ERC-20 transfer in its receipt, and the index
+   * changes (`RewardsERC20`) that set the rate it settled at.
+   */
   export enum LiqEthEvent {
-    Transfer = "Transfer"
+    Transfer = "Transfer",
+    IndexIncreased = "IndexIncreased",
+    IndexDecreased = "IndexDecreased"
   }
 
   /** The first block an event scan covers — the whole cluster chain. */
@@ -903,6 +908,35 @@ export namespace EthereumSyndicationTool {
   }
 
   /**
+   * liqETH's share rate when a log of its block was emitted — the rate a transfer settled at: the
+   * parent block's rate, its index replaced by the `newIndex` of the last `IndexIncreased` /
+   * `IndexDecreased` the token emitted earlier in the block (`unit` is constant). It does not
+   * replay mints or burns earlier in the block. A READ.
+   *
+   * @param token - The liqETH token ({@link loadLiqEthToken}).
+   * @param log - The log to read the rate at (its block and log index).
+   * @returns The index and its unit at that log.
+   */
+  async function readTokenRateAtLog(
+    token: LiqEthTokenView & ethers.BaseContract,
+    log: ethers.Log
+  ): Promise<LiqEthRate> {
+    const parentRate = await readTokenRate(token, log.blockNumber - 1),
+      indexChanges = await token.queryFilter(
+        [[LiqEthEvent.IndexIncreased, LiqEthEvent.IndexDecreased]],
+        log.blockNumber,
+        log.blockNumber
+      ),
+      lastChange = maxBy(
+        indexChanges.filter(change => change.index < log.index),
+        change => change.index
+      )
+    return lastChange == null
+      ? parentRate
+      : { ...parentRate, index: BigInt(token.interface.parseLog(lastChange).args.newIndex) }
+  }
+
+  /**
    * The ONE `Desyndicated` event for `requestId`, backed by exactly one matching
    * liqETH transfer in its successful receipt. A READ, independent of block position.
    *
@@ -958,7 +992,7 @@ export namespace EthereumSyndicationTool {
   /**
    * Verify the pool's payment against the actual token transfer in its receipt: its value is the
    * payment's `nativeAmount`, or up to {@link liqEthShareRoundingLossWei} below it at the liqETH rate
-   * read at the payment's block — never over it.
+   * the transfer settled at ({@link readTokenRateAtLog}) — never over it.
    */
   async function assertDesyndicationTransfer<C extends ClusterBuildContext>(
     source: EthereumOutpostSource<C>,
@@ -976,24 +1010,25 @@ export namespace EthereumSyndicationTool {
       poolAddress = ethers.getAddress(await pool.getAddress()),
       transferTopic = token.interface.getEvent(LiqEthEvent.Transfer).topicHash,
       nativeAmount = BigInt(payment.args.nativeAmount),
-      roundingLossWei = liqEthShareRoundingLossWei(
-        await readTokenRate(token, payment.blockNumber)
+      tokenTransfers = receipt.logs.filter(
+        event =>
+          ethers.getAddress(event.address) === tokenAddress &&
+          event.topics[0] === transferTopic
       ),
-      transfers = receipt.logs
-        .filter(
-          event =>
-            ethers.getAddress(event.address) === tokenAddress &&
-            event.topics[0] === transferTopic
-        )
-        .map(event => token.interface.parseLog(event))
-        .filter(
-          event =>
-            ethers.getAddress(event.args.from) === poolAddress &&
-            ethers.getAddress(event.args.to) ===
+      transfers = (
+        await mapSeries(tokenTransfers, async event => {
+          const transfer = token.interface.parseLog(event),
+            value = BigInt(transfer.args.value)
+          return (
+            ethers.getAddress(transfer.args.from) === poolAddress &&
+            ethers.getAddress(transfer.args.to) ===
               ethers.getAddress(payment.args.recipient) &&
-            BigInt(event.args.value) <= nativeAmount &&
-            nativeAmount - BigInt(event.args.value) <= roundingLossWei
-        )
+            value <= nativeAmount &&
+            nativeAmount - value <=
+              liqEthShareRoundingLossWei(await readTokenRateAtLog(token, event))
+          )
+        })
+      ).filter(identity)
     Assert.strictEqual(
       transfers.length,
       1,

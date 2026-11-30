@@ -34,8 +34,9 @@
  * Epochs are depot-paced: a chain advances only once it has traffic and its
  * minimum duration has passed, so a resumed cluster with nothing queued never
  * advances by itself. The default (outposts-in) epoch gate therefore gives every
- * idle outpost chain it still waits on traffic — one `sysio.epoch::notetraffic`
- * (traffic since now) per such chain, pushed by `clio` in the depot container —
+ * idle outpost chain still in the epoch it was in at the gate's first reading
+ * traffic — one `sysio.epoch::notetraffic` (traffic since now) per such chain,
+ * pushed by `clio` in the depot container —
  * and passes once EACH chain's `sysio.msgch::outpcons` records a winner past the
  * epoch that chain was in at the gate's first reading: the depot shipped each
  * outpost an envelope built after the relaunch and the outpost's reply decided
@@ -655,7 +656,8 @@ let epochBaseline = null
 /**
  * One epoch-gate reading ({@link readDepotEpoch}): it passes once EACH chain's
  * `outpcons` records a winner past its baseline, and its `keepDue` gives the
- * waiting chains idle in that same snapshot traffic ({@link keepDepotChainsDue}).
+ * waiting chains still at or below their baseline and idle in that same snapshot
+ * traffic ({@link keepDepotChainsDue}).
  * The first complete reading sets {@link epochBaseline}.
  * @param {string} composeFile the generated compose file path.
  * @return {Promise<GateReading | null>} the reading, or null while the depot is

@@ -320,9 +320,10 @@ export namespace ClusterManager {
    *
    * The relaunch epoch gate WRITES to the depot on a local cluster: epochs are
    * depot-paced and an idle chain never advances, so the gate gives every idle
-   * chain traffic through the keep-due pump (`EpochAdvanceSteps.keepChainsDue`
-   * pushing `sysio.epoch::notetraffic`, signed `sysio.msgch@active` through the
-   * unlocked kiod wallet — the key behind `sysio@active`) and waits until each
+   * chain still in the epoch it started in traffic through the keep-due pump
+   * (`EpochAdvanceSteps.keepChainsDue` pushing `sysio.epoch::notetraffic`, signed
+   * `sysio.msgch@active` through the unlocked kiod wallet — the key behind
+   * `sysio@active`), none once it has advanced, and waits until each
    * chain's `sysio.msgch::outpcons` records a winner past the epoch it was in
    * when the gate started: an epoch decided before shutdown lets `chkcons`
    * advance the chain on that old consensus, so only a later winner proves the
@@ -436,10 +437,11 @@ export namespace ClusterManager {
     }
 
     // Depot-paced epochs: an idle chain never advances, so the gate gives every
-    // idle chain traffic (the keep-due pump's `sysio.epoch::notetraffic`, signed
-    // `sysio.msgch@active` — a write, made on a local cluster only; the external
-    // branch above returned before it) and waits for each to decide an epoch past
-    // its index now, which only an outpost answering a post-relaunch envelope does.
+    // idle chain that has not advanced yet traffic (the keep-due pump's
+    // `sysio.epoch::notetraffic`, signed `sysio.msgch@active` — a write, made on a
+    // local cluster only; the external branch above returned before it) and waits
+    // for each to decide an epoch past its index now, which only an outpost
+    // answering a post-relaunch envelope does.
     log.info("[cluster] verifying every outpost chain's epoch-advance liveness")
     const startIndices = await Steps.contracts.sysio.epoch.readCurrentEpochIndices(ctx)
     try {

@@ -13,6 +13,24 @@
       "type": "event"
     },
     {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": false, "internalType": "uint256", "name": "newIndex", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "tokenReward", "type": "uint256" }
+      ],
+      "name": "IndexIncreased",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": false, "internalType": "uint256", "name": "newIndex", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "tokenPenalty", "type": "uint256" }
+      ],
+      "name": "IndexDecreased",
+      "type": "event"
+    },
+    {
       "inputs": [
         {
           "internalType": "address",

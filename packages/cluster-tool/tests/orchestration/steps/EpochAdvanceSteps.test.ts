@@ -644,12 +644,37 @@ describe("EpochAdvanceSteps", () => {
     })
   })
 
+  describe("chainsAwaitingAdvance", () => {
+    it("keeps each chain still at or below its start index, in chain order", () => {
+      expect(Steps.epochAdvance.chainsAwaitingAdvance(states({}, 2), indices(4, 2))).toEqual([
+        ETHEREUM,
+        SOLANA
+      ])
+      expect(
+        Steps.epochAdvance.chainsAwaitingAdvance(
+          states({ [ETHEREUM]: epochState(ETHEREUM, 4), [SOLANA]: epochState(SOLANA, 3) }),
+          indices(4, 2)
+        )
+      ).toEqual([ETHEREUM])
+    })
+
+    it("leaves out a chain past its start index, one without a row, and every chain without a read", () => {
+      expect(
+        Steps.epochAdvance.chainsAwaitingAdvance(
+          states({ [ETHEREUM]: epochState(ETHEREUM, 5), [SOLANA]: undefined }),
+          indices(4, 2)
+        )
+      ).toEqual([])
+      expect(Steps.epochAdvance.chainsAwaitingAdvance(null, indices(4, 2))).toEqual([])
+    })
+  })
+
   describe("awaitEpochIndicesAdvanced", () => {
-    it("never passes on the consensus decided before the gate, though both chains advanced on it", async () => {
+    it("never passes on the consensus decided before the gate, though both chains advanced on it, and adds no traffic", async () => {
       // Both chains' start epochs were already decided: chkcons advanced each on that old consensus,
       // and neither outpost has answered an envelope built since.
       serveStates(states({ [ETHEREUM]: epochState(ETHEREUM, 5), [SOLANA]: epochState(SOLANA, 3) }))
-      stubNotetraffic()
+      const notetraffic = stubNotetraffic()
       serveConsensus({ [ETHEREUM]: 4, [SOLANA]: 2 })
       await underFakeTimers(
         expect(
@@ -658,10 +683,34 @@ describe("EpochAdvanceSteps", () => {
           `Timed out waiting for: every outpost chain decides an epoch past ${ETHEREUM} 4, ${SOLANA} 2 (sysio.msgch::outpcons)`
         )
       )
+      expect(notetraffic).not.toHaveBeenCalled()
+    })
+
+    it("waits without traffic on a chain at start+1 whose outpcons is still at its start, and keeps an idle chain at its start due", async () => {
+      // Ethereum advanced 4 -> 5 and is idle, its epoch 5 not yet decided: traffic now could only
+      // advance it again. Solana is idle at its start index 2 and needs traffic to advance at all;
+      // once it advanced to 3 and decided it, only Ethereum's consensus is still awaited.
+      jest
+        .spyOn(Steps.contracts.sysio.epoch, "readEpochStates")
+        .mockResolvedValueOnce(states({ [ETHEREUM]: epochState(ETHEREUM, 5), [SOLANA]: epochState(SOLANA, 2) }))
+        .mockResolvedValue(states({ [ETHEREUM]: epochState(ETHEREUM, 5), [SOLANA]: epochState(SOLANA, 3) }))
+      const notetraffic = stubNotetraffic(),
+        reads = serveConsensus(
+          { [ETHEREUM]: 4, [SOLANA]: 2 },
+          { [ETHEREUM]: 4, [SOLANA]: 3 },
+          { [ETHEREUM]: 5, [SOLANA]: 3 }
+        )
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(4, 2), signal)
+        ).resolves.toBeUndefined()
+      )
+      expect(reads).toHaveBeenCalledTimes(3)
+      expect(pumpedChains(notetraffic)).toEqual([SOLANA])
     })
 
     it("keeps waiting while one chain alone has new consensus, keeping the idle chain due, and resolves once each has", async () => {
-      serveStates(states({ [ETHEREUM]: epochState(ETHEREUM, 5, Due) }))
+      serveStates(states({ [ETHEREUM]: epochState(ETHEREUM, 5, Due), [SOLANA]: epochState(SOLANA, 2) }))
       const notetraffic = stubNotetraffic(),
         reads = serveConsensus({ [ETHEREUM]: 5, [SOLANA]: 2 }, { [ETHEREUM]: 5, [SOLANA]: 3 })
       await underFakeTimers(
@@ -768,7 +817,8 @@ describe("EpochAdvanceSteps", () => {
         expect(step.runner(ctx, step.input, signal)).resolves.toBeUndefined()
       )
       expect(reads).toHaveBeenCalledTimes(2)
-      expect(pumpedChains(notetraffic)).toEqual([ETHEREUM, SOLANA])
+      // Both chains read idle at 3: Ethereum is still below its start index 4, Solana is past its 2.
+      expect(pumpedChains(notetraffic)).toEqual([ETHEREUM])
     })
 
     it("fails when the snapshot was never recorded", async () => {
