@@ -29,8 +29,8 @@ const { Actor } = Report,
  * economic clock, which opens epochs on its own wall-clock grid through the batch operators'
  * `tickeconomy` crank. Emissions accrue
  * and pay, and collateral withdrawals mature, on the economic clock. With the economic epoch at
- * twice the consensus epoch, the flow runs four phase groups, each independent of the others'
- * outcome so a failure names its phase:
+ * three times the consensus epoch, the flow runs four phase groups, each independent of the
+ * others' outcome so a failure names its phase:
  *
  * 1. **ClocksIndependent** — the depot runs the configured clocks; five economic epochs open on
  *    their grid while consensus advances more often (the envelope guarantees it), every economic
@@ -75,7 +75,7 @@ export class EconomicClockScenario extends FlowScenario {
       group = ClusterBuildPhaseGroup.create(
         cluster,
         "ClocksIndependent",
-        "The economic clock opens epochs on its own grid, consensus advances about twice as often, and emissions pay on economic epochs"
+        "The economic clock opens epochs on its own grid, consensus advances about three times as often, and emissions pay on economic epochs"
       )
 
     ClusterBuildPhase.create(
@@ -214,7 +214,7 @@ export class EconomicClockScenario extends FlowScenario {
       WireEconomicClockTool.planAwaitEconomicEpochsOpened(
         Actor.BatchOperator,
         "economic-epoch-before-first-request",
-        "an economic epoch opens, so the request's economic wait outlasts its consensus guard",
+        "an economic epoch opens, so the request's consensus guard passes about one consensus epoch before the next economic tick",
         nextEconomicEpochOptions,
         Constants.NextEconomicEpoch,
         Constants.ConsensusFirstObservation
@@ -498,7 +498,7 @@ export class EconomicClockScenario extends FlowScenario {
       EconomicClockSteps.planVerifyEmissionsReleased(
         Actor.Sysio,
         "whole-period-paid",
-        "the epochlog total is everything accrued while held plus the paying epoch's share, and the episode is closed",
+        "the epochlog total is everything accrued while held plus the paying epoch's share, spent at the emitcfg compute, capex and governance splits, and the episode is closed",
         {},
         Constants.Hold,
         Constants.Release

@@ -54,12 +54,35 @@ function step(node, name) {
   return found
 }
 
-test("runs the consensus epoch at its floor and the economic clock at twice that", () => {
-  const { defaults } = new EconomicClockScenario()
+test("runs every chain's consensus epoch at the flow's duration and the economic clock at three times it", () => {
+  const {
+    scenario: { defaults },
+    config
+  } = planned()
   Assert.equal(defaults.epochDurationSec, Constants.EpochDurationSec)
   Assert.equal(defaults.economicEpochDurationSec, Constants.EconomicEpochDurationSec)
-  Assert.equal(defaults.economicEpochDurationSec, 2 * defaults.epochDurationSec)
+  OutpostChainCodenames.forEach(chain =>
+    Assert.equal(config.economicEpochDurationSec, 3 * config.outpostEpochDurationSec[chain], chain)
+  )
   Assert.equal(defaults.producerCount, Constants.ProducerCount)
+})
+
+test("a request right after an economic tick passes every chain's consensus guard at least one of its epochs before the next tick", () => {
+  const { config } = planned()
+  OutpostChainCodenames.forEach(chain => {
+    const epochDurationSec = config.outpostEpochDurationSec[chain],
+      // The request lands as the tick opens its economic epoch. At the latest, the chain advanced
+      // just as it landed, so its guard passes once its whole count of the chain's epochs has closed.
+      guardPassedSec = WireCollateralTool.WithdrawWaitConsensusEpochs * epochDurationSec,
+      // Seconds between the guard passing and the tick one economic epoch after the request's.
+      guardMarginSec = economicEpochDurationSec => economicEpochDurationSec - guardPassedSec
+    Assert.ok(
+      guardMarginSec(config.economicEpochDurationSec) >= epochDurationSec,
+      `the ${chain} guard passes ${guardMarginSec(config.economicEpochDurationSec)} s before the next economic tick`
+    )
+    // At twice the chain's consensus epoch its guard passes only as the next tick opens: the two race.
+    Assert.equal(guardMarginSec(2 * epochDurationSec), 0, chain)
+  })
 })
 
 test("plans one phase group per phase, so a failure names its phase", () => {
