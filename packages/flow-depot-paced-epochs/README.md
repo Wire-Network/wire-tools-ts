@@ -16,8 +16,10 @@ Each phase group shows its rules once, so a failure names the phase:
    cursor moves (Ethereum `OPPInbound.nextEpochIndex`, Solana `OutpostConfig.next_epoch_index`).
    The economic clock keeps opening epochs.
 2. **TrafficMakesDue** — a holder syndicates three times on Ethereum within seconds. A strict
-   majority of the seats on duty reports the outpost's backlog (`sysio.msgch::qreports`), and
-   Ethereum's `traffic_since` is the oldest pending message their reports hold. Ethereum is due at
+   majority of the seats of the group on duty, or of the next group, which also reports once the
+   idle chain is a minimum past its epoch start, reports the outpost's backlog
+   (`sysio.msgch::qreports`), and Ethereum's `traffic_since` is the oldest pending message that
+   majority's reports hold. Ethereum is due at
    the later of its epoch start plus 60 s and that message plus its traffic wait. It advances once,
    no sooner than due and within one relay poll, its tick and two blocks of it, while Solana does not
    move. All three syndications land in that one depot inbound epoch. A desyndication of LIQSOL then
@@ -27,14 +29,17 @@ Each phase group shows its rules once, so a failure names the phase:
    only.
 3. **MajorityAndLateDelivery** — kept due, Ethereum comes to a decided epoch whose next group seats
    the first batch operator, with that next epoch at least one graceful relay stop away, and the
-   operator's relay is stopped. Its epoch is decided by
+   operator's relay is stopped. So are two of the three seats of the group on duty for the epoch
+   after the operator's: the outpost keeps only its latest emitted envelope, where the restarted
+   relay reads the operator's epoch, and without a strict majority of that group it cannot emit the
+   epoch after over it. The operator's epoch is decided by
    two of the three seats: the depot accepts the envelope (its inbound `envlog` row) in the block of
    the second delivery, with no wait for the third. Once the next epoch opens, the relay is
    restarted. It delivers the epoch late, the accepted envelope's bytes, inside the late window
-   (30 s from the next epoch's start). Once that window has passed, the relays' `sysio.msgch::chkcons`
-   closes the epoch's books (`sysio.epoch::closebooks`) with no advance: the `sysio.opreg::dellog` row,
-   written after the window and before the next epoch could be due, records the operator's delivery,
-   not a miss.
+   (30 s from the next epoch's start). Once that window has passed, the `sysio.msgch::chkcons` of the
+   next group's running seat closes the epoch's books (`sysio.epoch::closebooks`) with no advance: the
+   `sysio.opreg::dellog` row, written after the window and before the next epoch could be due, records
+   the operator's delivery, not a miss. The two held seats are then relaunched.
 
 Waits on traffic the flow creates poll without the keep-due pump. Only the last phase group, which
 needs advances nothing queued would bring, keeps Ethereum due (`EpochAdvanceSteps.pollUntilKeepingDue`)
@@ -58,7 +63,7 @@ one Solana epoch 30 + 30 s, one economic epoch 120 + 30 s.
 | --- | --- | --- |
 | IdleChainsStay | 5-6 min (three economic epochs) | 630 s (the idle window) |
 | TrafficMakesDue | 2-3 min (a burst, an advance on it, a desyndication and an advance on it) | 300 s (the decided-and-idle await) |
-| MajorityAndLateDelivery | 3-5 min (up to three advances to seat the member, then two more and a late window) | 390 s (the member's next-on-duty await) |
+| MajorityAndLateDelivery | 3-5 min (up to three advances to seat the member, then two more, a late window and two relay restarts) | 390 s (the member's next-on-duty await) |
 
 With the bootstrap the flow takes about 20 minutes.
 
@@ -73,7 +78,8 @@ node scripts/run-flow.mjs flow-depot-paced-epochs \
 node scripts/flow-heartbeat-monitor.mjs --cluster-path <same-cluster-path>
 ```
 
-No chain is held on purpose, so the monitor runs without `--expect-epoch-freeze`. Between waits
+No chain is held past a monitor bail, so the monitor runs without `--expect-epoch-freeze`: the held
+seats keep Ethereum's next epoch undecided only until shortly after the books close. Between waits
 both chains are idle, which the monitor marks `i` and never treats as a stall.
 
 `pnpm run test:unit` runs the plan-structure tests and every check against fixture readings; it

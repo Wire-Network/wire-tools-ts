@@ -3,6 +3,7 @@ const { test, afterEach, mock } = require("node:test")
 
 const { OutpostChainCodename } = require("@wireio/cluster-tool-shared")
 const {
+  BatchOperatorSchedule,
   ClusterBuild,
   Constants: ClusterConstants,
   EthereumFundingTool,
@@ -242,11 +243,15 @@ test("the first batch operator is stopped once next on duty, and restarted only 
   Assert.deepEqual(namesOf(group), [
     "member-next-on-duty",
     "stop-member-relay",
+    "hold-following-seat-1",
+    "hold-following-seat-2",
     "majority-decides",
     "next-epoch-opens",
     "restart-member-relay",
     "late-delivery",
-    "books-credit-member"
+    "books-credit-member",
+    "release-following-seat-1",
+    "release-following-seat-2"
   ])
   memberSteps.forEach(name =>
     Assert.deepEqual(step(group, name).input, {
@@ -268,6 +273,25 @@ test("the first batch operator is stopped once next on duty, and restarted only 
     step(group, "books-credit-member").options.timeoutMs,
     chainCeilingMs(config, Ethereum, Constants.BooksClosingBudgetEpochs)
   )
+})
+
+test("a strict majority of the next epoch's group is held from the member's stop until the books credit it", () => {
+  const { build, config } = planned(),
+    group = child(build, "MajorityAndLateDelivery"),
+    { operatorsPerEpoch } = BatchOperatorSchedule.resolve(config),
+    seats = DepotPacedEpochsSteps.strictMajorityOf(operatorsPerEpoch),
+    hold = child(group, "HoldFollowingGroup").steps,
+    release = child(group, "ReleaseFollowingGroup").steps,
+    seatSteps = runner => Array.from({ length: seats }, (_, seat) => [runner, { kind: "DepotPacedEpochsSteps.FollowingSeatInput", seat }])
+  Assert.equal(seats, 2)
+  Assert.deepEqual(
+    group.children.map(phase => phase.name),
+    ["StopMember", "HoldFollowingGroup", "MajorityDecides", "LateDeliveryCredited", "ReleaseFollowingGroup"]
+  )
+  // Each held seat is stopped once and relaunched once; the group's third seat keeps running.
+  Assert.deepEqual(hold.map(entry => [entry.runner, entry.input]), seatSteps(DepotPacedEpochsSteps.runHoldFollowingSeat))
+  Assert.deepEqual(release.map(entry => [entry.runner, entry.input]), seatSteps(DepotPacedEpochsSteps.runReleaseFollowingSeat))
+  ;[...hold, ...release].forEach(entry => Assert.equal(entry.options.timeoutMs, SyndicationScenario.VerifyOptions.timeoutMs))
 })
 
 test("the burst and the desyndication are sized to the outposts' and the pair's minimums", () => {
