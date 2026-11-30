@@ -22,6 +22,24 @@ export namespace AndonContractSteps {
     clear = "clear"
   }
 
+  /**
+   * The account-creation cord's actions (`pullacct(reason)`, `clearacct(note)`).
+   * They share the custody cord's authority: each is linked to an existing
+   * {@link Permission}, never one of its own.
+   */
+  export enum AccountCreationAction {
+    pullacct = "pullacct",
+    clearacct = "clearacct"
+  }
+
+  /** The existing {@link Permission} each account-creation action is linked to. */
+  export const AccountCreationActionPermission: Readonly<
+    Record<AccountCreationAction, Permission>
+  > = {
+    [AccountCreationAction.pullacct]: Permission.pull,
+    [AccountCreationAction.clearacct]: Permission.clear
+  }
+
   /** Input for {@link planPull} — the generated `sysio.andon::pull` data. */
   export interface PullInput extends StepInput {
     readonly kind: "AndonContractSteps.PullInput"

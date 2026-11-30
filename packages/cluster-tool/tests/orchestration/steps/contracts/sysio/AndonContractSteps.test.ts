@@ -118,4 +118,22 @@ describe("Steps.contracts.sysio.andon", () => {
     ).rejects.toThrow()
     expect(invoke).not.toHaveBeenCalled()
   })
+
+  it("names the account-creation actions after the ABI and links each to an existing permission", () => {
+    expect(Object.values(Steps.contracts.sysio.andon.AccountCreationAction)).toEqual([
+      "pullacct",
+      "clearacct"
+    ])
+    expect(Steps.contracts.sysio.andon.AccountCreationActionPermission).toEqual({
+      pullacct: Steps.contracts.sysio.andon.Permission.pull,
+      clearacct: Steps.contracts.sysio.andon.Permission.clear
+    })
+    // No permission of their own: every linked permission is one of the custody cord's.
+    expect(
+      Object.values(Steps.contracts.sysio.andon.AccountCreationActionPermission).every(
+        permission =>
+          Object.values(Steps.contracts.sysio.andon.Permission).includes(permission)
+      )
+    ).toBe(true)
+  })
 })
