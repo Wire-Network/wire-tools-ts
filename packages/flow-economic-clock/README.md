@@ -14,20 +14,24 @@ Each phase group asserts its own claim, so a failure names the phase:
    every economic epoch is a pay epoch and `t5state` starts on the economic grid. Five economic epochs
    open, each at `start_time + (N - 1) × 120 s`, spanning 120 s. Between the first and the last
    (480 s) each chain's consensus advances at least `floor(window / 90 s)` epochs, and more than the
-   economic clock does. Every
-   economic epoch writes one `epochlog` row, with consecutive payment counts. The producer's
-   `payclaims` is positive and `claimpay` pays it in full.
+   economic clock does. Every economic epoch writes one `epochlog` row that spent its period (a
+   positive `compute_amount`; `total_emission` is the period budget even when nothing is spent), with
+   consecutive payment counts. The producer's `payclaims` is positive and `claimpay` pays it in full.
 2. **WithdrawalWaitsOnBothClocks** — a non-bootstrapped batch operator joins every outpost chain
    (`sysio.opreg::joinchain`, `SERVING`) and bonds 2 WIRE. No collateral minimum is configured, so
    it stays `UNKNOWN`, no schedule seats it, and it needs no relay. It withdraws 0.5 WIRE as an
    economic epoch opens. The queue row's `eligible_at_economic_epoch` is two economic epochs past
    the request, and its `consensus_waits` name every chain it serves, each two of that chain's
-   epochs past the request. When every chain reaches its wait the row is still queued, and the
-   remit claim is credited only once the economic wait has passed too. Governance then pauses
-   Ethereum (`sysio.epoch::pause(ETHEREUM)`, signed `sysio.chalg@active`, as an open dispute on it
-   does) and the operator withdraws again. When the economic clock reaches its field the row is
-   still queued, held by the paused Ethereum wait. After `unpause` it matures and the claim holds
-   both withdrawals.
+   epochs past the request. The queue is flushed only on economic ticks, so once every chain
+   reaches its wait the flow waits for the next economic epoch. That epoch must open before
+   `eligible_at_economic_epoch`, so its flush ran with only the consensus guards passed; after it
+   the row is still queued and nothing is credited. If it opens at the economic field instead, the
+   flow fails rather than pass without exercising the economic wait. The remit claim is credited
+   only once the economic wait has passed too. Governance then pauses Ethereum
+   (`sysio.epoch::pause(ETHEREUM)`, signed `sysio.chalg@active`, as an open dispute on it does) and
+   the operator withdraws again. When the economic clock reaches its field the row is still queued:
+   the tick that reached the field flushed with the paused Ethereum short of its guard. After
+   `unpause` it matures and the claim holds both withdrawals.
 3. **HeldEmissions** — as an economic epoch opens, `sysio`'s spendable WIRE (balance less
    `payclaimtot.outstanding` and `t5state.unsettled_batch_emission`) moves to `econ.holder`. The next
    pay epoch opens a `BALANCE_INSUFFICIENT` `blocklog` episode. `t5state` still accrues the attempted
@@ -36,8 +40,9 @@ Each phase group asserts its own claim, so a failure names the phase:
    another economic epoch opens and is held, and every chain's consensus advances. After the refund the next economic epoch
    pays one `epochlog` row: everything pending after the last held epoch plus its own share. The
    episode is erased and nothing stays pending.
-4. **AndonCord** — with the `sysio.andon` cord pulled, an economic epoch pays its period and the
-   producer's `claimpay` pays in full. The cord is still pulled after the claim, then it is cleared.
+4. **AndonCord** — with the `sysio.andon` cord pulled, an economic epoch spends its period (a
+   positive `compute_amount` in its `epochlog` row) and the producer's `claimpay` pays in full. The
+   cord is still pulled after the claim, then it is cleared.
 
 ## Timing
 

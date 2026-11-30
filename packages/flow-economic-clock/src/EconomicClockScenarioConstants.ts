@@ -122,6 +122,11 @@ export namespace EconomicClockScenarioConstants {
   export const ClockObservation = "clock-independence"
   /** The reading before the withdrawal whose consensus guard passes first. */
   export const ConsensusFirstObservation = "consensus-first-request"
+  /**
+   * The economic epoch that opens once that withdrawal's consensus guard has passed: its tick
+   * flushes the queue with only the consensus guard passed.
+   */
+  export const ConsensusFirstFlushObservation = "consensus-first-flush"
   /** The reading before the withdrawal whose economic wait passes first. */
   export const EconomicFirstObservation = "economic-first-request"
   /** The epoch the treasury drain lands in. */

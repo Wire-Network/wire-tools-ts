@@ -34,21 +34,22 @@ const { Actor } = Report,
  *
  * 1. **ClocksIndependent** — the depot runs the configured clocks; five economic epochs open on
  *    their grid while consensus advances more often (the envelope guarantees it), every economic
- *    epoch pays one period into `epochlog`, and the producer's credited `payclaims` pays out
- *    through `claimpay`.
+ *    epoch spends one period (a positive compute share in `epochlog`), and the producer's credited
+ *    `payclaims` pays out through `claimpay`.
  * 2. **WithdrawalWaitsOnBothClocks** — a non-bootstrapped operator serving every outpost chain
  *    bonds WIRE and withdraws twice; each request waits on the economic clock and on every
- *    chain's consensus. The first request's consensus guards pass first and it stays queued
- *    until its economic wait passes; for the second, governance pauses one chain's consensus (as
- *    a dispute on it would), the economic wait passes and it stays queued until that chain
- *    resumes and its guard passes. Each matures into the operator's remit claim only once every
- *    wait has passed.
+ *    chain's consensus. The first request's consensus guards pass first, and the economic tick
+ *    after them flushes the queue with only those guards passed: the request stays queued until
+ *    its economic wait passes. For the second, governance pauses one chain's consensus (as a
+ *    dispute on it would), the economic wait passes and it stays queued until that chain resumes
+ *    and its guard passes. Each matures into the operator's remit claim only once every wait has
+ *    passed.
  * 3. **HeldEmissions** — `sysio`'s spendable WIRE moves to a holder, so the readiness gate holds
  *    the next pay epoch (`BALANCE_INSUFFICIENT` in `blocklog`) while it still accrues. Both clocks
  *    keep running and an envelope round trip with each outpost completes during the hold. The
  *    refund lets the next economic epoch pay the whole held period and close the episode.
- * 4. **AndonCord** — with the depot cord pulled, an economic epoch still pays and the producer's
- *    `claimpay` still succeeds; the cord is then cleared.
+ * 4. **AndonCord** — with the depot cord pulled, an economic epoch still spends its period and the
+ *    producer's `claimpay` still succeeds; the cord is then cleared.
  */
 export class EconomicClockScenario extends FlowScenario {
   readonly name = "flow-economic-clock"
@@ -125,7 +126,7 @@ export class EconomicClockScenario extends FlowScenario {
       EconomicClockSteps.planVerifyEmissionsPaidPerEconomicEpoch(
         Actor.Sysio,
         "emissions-per-economic-epoch",
-        "every economic epoch paid exactly one period into epochlog, and no emissions block is open",
+        "every economic epoch spent its period (a positive compute share) in exactly one epochlog payment, and no emissions block is open",
         {},
         Constants.ClockObservation
       )
@@ -208,7 +209,7 @@ export class EconomicClockScenario extends FlowScenario {
     ClusterBuildPhase.create(
       group,
       "ConsensusGuardPassesFirst",
-      "A withdrawal requested as an economic epoch opens passes its consensus guard first and waits for its economic wait"
+      "A withdrawal requested as an economic epoch opens passes its consensus guard first, and the next economic tick's flush leaves it queued for its economic wait"
     ).push(
       WireEconomicClockTool.planAwaitEconomicEpochsOpened(
         Actor.BatchOperator,
@@ -251,13 +252,22 @@ export class EconomicClockScenario extends FlowScenario {
         Constants.ConsensusFirstWithdrawal,
         WithdrawalWait.consensus
       ),
-      EconomicClockSteps.planVerifyWithdrawalHeld(
+      WireEconomicClockTool.planAwaitEconomicEpochsOpened(
+        Actor.BatchOperator,
+        "economic-epoch-after-consensus-guard",
+        "the next economic epoch opens, and its tick flushes the withdrawal queue with only the consensus guard passed",
+        nextEconomicEpochOptions,
+        Constants.NextEconomicEpoch,
+        Constants.ConsensusFirstFlushObservation
+      ),
+      EconomicClockSteps.planVerifyFlushHeldByEconomicWait(
         Actor.Sysio,
         "held-by-economic-wait",
-        "with only its consensus guard passed the request is still queued and nothing is credited",
+        "that economic epoch opened before eligible_at_economic_epoch, and after its flush the request is still queued and nothing is credited",
         {},
+        label,
         Constants.ConsensusFirstWithdrawal,
-        WithdrawalWait.consensus,
+        Constants.ConsensusFirstFlushObservation,
         0n
       ),
       WireCollateralTool.planVerifyRemitClaim(
@@ -547,7 +557,7 @@ export class EconomicClockScenario extends FlowScenario {
       EconomicClockSteps.planVerifyEmissionsPaidPerEconomicEpoch(
         Actor.Sysio,
         "emissions-pay-under-cord",
-        "the economic epoch paid its period into epochlog under the cord",
+        "the economic epoch spent its period under the cord: its epochlog row carries a positive compute share",
         {},
         Constants.CordObservation
       )
