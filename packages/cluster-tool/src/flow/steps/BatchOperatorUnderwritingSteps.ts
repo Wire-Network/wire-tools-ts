@@ -33,7 +33,6 @@ import {
   WireSyndicationTool
 } from "../../tools/wire/index.js"
 import { eachSeries, mapSeries } from "../../utils/asyncUtils.js"
-import { ceilDiv } from "../../utils/bigintUtils.js"
 import { matchesProtoEnum } from "../../utils/predicateUtils.js"
 import { SyndicationScenario } from "../SyndicationScenario.js"
 
@@ -470,14 +469,14 @@ export namespace BatchOperatorUnderwritingSteps {
   }
 
   /**
-   * Depot units a syndication's credit may fall short of its amount: the Ethereum pool credits the
-   * liqETH it measured arriving, floored to the depot frame, so a transfer short by up to
-   * `EthereumSyndicationTool.LiqEthShareRoundingLossWei` credits one unit less.
+   * Depot units a syndication's credit may fall short of its amount: one. The Ethereum pool credits
+   * the liqETH it measured arriving, floored to the depot frame, and a liqETH transfer falls short of
+   * its value by at most `EthereumSyndicationTool.liqEthShareRoundingLossWei` of the rate it ran at
+   * (`floor(index / unit) + 1` wei, 2 wei while a share is worth under 2 wei). One unit stays correct
+   * while that bound is at most one depot unit (`Steps.mockShadowBacking.EthereumWeiPerDepotUnit`
+   * wei), that is while a liqETH share is worth under one depot unit; raising this allows more loss.
    */
-  export const SyndicationCreditRoundingLoss = ceilDiv(
-    EthereumSyndicationTool.LiqEthShareRoundingLossWei,
-    Steps.mockShadowBacking.EthereumWeiPerDepotUnit
-  )
+  export const SyndicationCreditRoundingLoss = 1n
 
   /**
    * The envelope a syndication of `amount` landed in: after the `floor` epoch, with an issued

@@ -389,6 +389,26 @@ describe("WireEconomicClockTool", () => {
       expect(epochDispute).toHaveBeenCalledWith(ctx, Running, 4)
     })
 
+    it("readConsensusReadings reads off a caller's epochstate snapshot without reading epochstate again", async () => {
+      const ctx = fixtureContext(),
+        snapshot = { [Held]: chainRow(Held, 6, true), [Running]: chainRow(Running, 4, false) },
+        epochStates = jest.spyOn(Steps.contracts.sysio.epoch, "readEpochStates").mockResolvedValue({
+          [Held]: chainRow(Held, 7, true),
+          [Running]: chainRow(Running, 5, false)
+        })
+      jest
+        .spyOn(Steps.contracts.sysio.msgch, "readOutpostConsensus")
+        .mockResolvedValue({ [Held]: outpostConsensusRow(Held, 6), [Running]: outpostConsensusRow(Running, 4) })
+      const epochDispute = jest.spyOn(Steps.contracts.sysio.chalg, "readEpochDispute").mockResolvedValue(undefined)
+      await expect(WireEconomicClockTool.readConsensusReadings(ctx, snapshot)).resolves.toEqual({
+        [Held]: consensusReading(6, true, true),
+        [Running]: consensusReading(4, false, true)
+      })
+      expect(epochStates).not.toHaveBeenCalled()
+      expect(epochDispute).toHaveBeenCalledWith(ctx, Held, 6)
+      expect(epochDispute).toHaveBeenCalledWith(ctx, Running, 4)
+    })
+
     it("readConsensusReadings reads no dispute for a chain without an epochstate row, and refuses it", async () => {
       const ctx = fixtureContext()
       jest

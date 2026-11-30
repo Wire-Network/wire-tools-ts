@@ -199,12 +199,15 @@ only** — no storage upload, no compute provisioning.
 
 `scripts/external/verify-external-bind-config.mjs` stands the **whole** external
 cluster up in a `docker compose` stack (depot + containerized anvil + solana) on a
-private static-IP network and confirms the depot **advances the epoch** of every
-outpost chain (or head blocks under `--exclude-outposts`) against the containerized
-outposts. Epochs are depot-paced, so a resumed cluster with nothing queued never
-advances by itself: the epoch gate gives every idle chain traffic (one
-`sysio.epoch::notetraffic` since now, pushed by `clio` in the depot container) and
-passes once every chain has advanced. The gate therefore writes: `notetraffic` is
+private static-IP network and confirms **every outpost chain reaches consensus on a
+new epoch** (or the depot advances head blocks under `--exclude-outposts`) against the
+containerized outposts. Epochs are depot-paced, so a resumed cluster with nothing queued
+never advances by itself: the epoch gate gives every idle chain it still waits on traffic
+(one `sysio.epoch::notetraffic` since now, pushed by `clio` in the depot container) and
+passes once EACH chain's `sysio.msgch::outpcons` records a winner past the epoch that chain
+was in at the gate's first reading. An advance alone is not enough, since an epoch decided
+before the relaunch lets the chain advance on that old consensus; a later winner shows the
+outpost answered an envelope built after it. The gate therefore writes: `notetraffic` is
 declared by `sysio.msgch@active`, whose authority is `sysio@active`, and is signed
 through the kiod wallet `wire-cluster-tool run` unlocked in the depot container, so
 that wallet must hold the key behind `sysio@active` (the cluster's initial key on a

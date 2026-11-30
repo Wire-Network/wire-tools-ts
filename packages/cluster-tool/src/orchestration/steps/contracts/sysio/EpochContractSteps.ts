@@ -4,7 +4,6 @@ import { SysioContracts } from "@wireio/sdk-core"
 
 import {
   mapOutpostChains,
-  OutpostChainCodenames,
   type PerOutpostChain
 } from "@wireio/cluster-tool-shared"
 
@@ -646,22 +645,6 @@ export namespace EpochContractSteps {
   ): Promise<PerOutpostChain<number>> {
     const states = await readEpochStates(ctx)
     return mapOutpostChains(chain => states[chain]?.current_epoch_index ?? 0)
-  }
-
-  /**
-   * Whether EVERY outpost chain's consensus epoch index is past its index in `before` — pure.
-   * The liveness predicate of a cluster whose chains each advance on their own consensus: one
-   * chain advancing alone does not satisfy it.
-   *
-   * @param indices - Each outpost chain's current `current_epoch_index`.
-   * @param before - Each outpost chain's index to advance past.
-   * @returns True once every chain is past its `before` index.
-   */
-  export function everyChainAdvancedPast(
-    indices: Readonly<PerOutpostChain<number>>,
-    before: Readonly<PerOutpostChain<number>>
-  ): boolean {
-    return OutpostChainCodenames.every(chain => indices[chain] > before[chain])
   }
 
   /**

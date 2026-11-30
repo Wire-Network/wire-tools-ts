@@ -173,17 +173,22 @@ export namespace WireEconomicClockTool {
   /**
    * READ every outpost chain's consensus epoch: its `epochstate` and `outpcons` rows, then the
    * dispute on its current epoch through the `byoutepoch` index, so the read stays one row per chain
-   * however many disputes the depot holds.
+   * however many disputes the depot holds. A caller that also needs other fields of the same
+   * `epochstate` rows passes the `snapshot` it read, so the readings and those fields come from one
+   * read and an advance between two reads cannot mix epochs.
    *
    * @param ctx - The build context.
+   * @param snapshot - Each outpost chain's `epochstate` row, read by the caller
+   *   (`EpochContractSteps.readEpochStates`); read here when absent.
    * @returns Each outpost chain's consensus reading.
    * @throws When an outpost chain has no `epochstate` row, or a read is truncated.
    */
   export async function readConsensusReadings<C extends ClusterBuildContext>(
-    ctx: C
+    ctx: C,
+    snapshot?: Readonly<PerOutpostChain<SysioContracts.SysioEpochEpochStateType>>
   ): Promise<ConsensusReadings> {
     const [states, outpostConsensus] = await Promise.all([
-        EpochContractSteps.readEpochStates(ctx),
+        snapshot ?? EpochContractSteps.readEpochStates(ctx),
         MsgchContractSteps.readOutpostConsensus(ctx)
       ]),
       disputes = await Promise.all(

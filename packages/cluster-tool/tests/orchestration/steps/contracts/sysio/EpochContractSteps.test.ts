@@ -388,14 +388,6 @@ describe("Steps.contracts.sysio.epoch per-chain epochstate / epochcfg reads", ()
     })
   })
 
-  it("everyChainAdvancedPast holds only once EVERY chain is past its index", () => {
-    const before = { [Ethereum]: 4, [Solana]: 2 }
-    expect(Steps.contracts.sysio.epoch.everyChainAdvancedPast({ [Ethereum]: 5, [Solana]: 3 }, before)).toBe(true)
-    expect(Steps.contracts.sysio.epoch.everyChainAdvancedPast({ [Ethereum]: 9, [Solana]: 2 }, before)).toBe(false)
-    expect(Steps.contracts.sysio.epoch.everyChainAdvancedPast({ [Ethereum]: 4, [Solana]: 9 }, before)).toBe(false)
-    expect(Steps.contracts.sysio.epoch.everyChainAdvancedPast(before, before)).toBe(false)
-  })
-
   it("isSeated finds an account in any group of the chain's window, current or ahead", () => {
     expect(Steps.contracts.sysio.epoch.isSeated(rows[0], "opa")).toBe(true)
     expect(Steps.contracts.sysio.epoch.isSeated(rows[0], "opf")).toBe(true)

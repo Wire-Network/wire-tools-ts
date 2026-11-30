@@ -85,16 +85,6 @@ function idleObservation(lastEthereum = consensus(4)) {
   }
 }
 
-/** A due observation of Ethereum epoch 4, its traffic since `trafficSinceMs`, due 30 s later. */
-function dueObservation(trafficSinceMs = BaseMs + 100_000, observedAtMs = trafficSinceMs + 15_000) {
-  return {
-    reading: consensus(4, { trafficSinceMs, dueAtMs: trafficSinceMs + 30_000 }),
-    observedAtMs,
-    group: Group,
-    nextGroup: NextGroup
-  }
-}
-
 /** A `qreports` row: `account`'s backlog report of `chain` in `epochIndex`. */
 function report(account, epochIndex = 4, oldestMs = BaseMs + 100_000, pending = 3, chain = Ethereum) {
   return {
@@ -103,6 +93,20 @@ function report(account, epochIndex = 4, oldestMs = BaseMs + 100_000, pending = 
     epoch_index: epochIndex,
     pending_count: pending,
     oldest_pending_at: stamp(oldestMs)
+  }
+}
+
+/**
+ * A due observation of Ethereum epoch 4, its traffic since `trafficSinceMs`, due 30 s later, with
+ * the epoch-4 reports of a strict majority on duty read in the same poll.
+ */
+function dueObservation(trafficSinceMs = BaseMs + 100_000, observedAtMs = trafficSinceMs + 15_000) {
+  return {
+    reading: consensus(4, { trafficSinceMs, dueAtMs: trafficSinceMs + 30_000 }),
+    observedAtMs,
+    group: Group,
+    nextGroup: NextGroup,
+    reports: [report("batchop.b"), report("batchop.c")]
   }
 }
 
@@ -337,6 +341,13 @@ describe("idle", () => {
 })
 
 describe("traffic", () => {
+  test("a chain's backlog reports of one epoch are its rows of that epoch only", () => {
+    const rows = [report("batchop.b"), report("batchop.c", 5), report("batchop.d", 4, BaseMs, 3, Solana), report("batchop.e")]
+    Assert.deepEqual(DepotPacedEpochsSteps.epochBacklogReports(rows, Ethereum, 4), [rows[0], rows[3]])
+    Assert.deepEqual(DepotPacedEpochsSteps.epochBacklogReports(rows, Ethereum, 5), [rows[1]])
+    Assert.deepEqual(DepotPacedEpochsSteps.epochBacklogReports(rows, Solana, 5), [])
+  })
+
   test("a strict majority of the seats reporting, dated by its oldest message, passes", () => {
     const due = dueObservation()
     DepotPacedEpochsSteps.assertBacklogMajority([report("batchop.b"), report("batchop.c")], due, Ethereum)
@@ -461,35 +472,76 @@ describe("traffic", () => {
     )
   })
 
-  test("runAwaitChainDue stores the reading, its head, its group on duty and its next group once the chain has traffic", async () => {
+  test("runAwaitChainDue stores the reading, its head, both groups and that epoch's reports from one poll", async () => {
     pollOnce()
-    const { reading: due } = dueObservation()
-    mock.method(WireEconomicClockTool, "readConsensusReadings", async () => readings(due, consensus(2)))
+    const { reading: due } = dueObservation(),
+      snapshot = { [Ethereum]: epochState(4, [Group, NextGroup, Following]), [Solana]: epochState(2, [], 0, Solana) },
+      states = mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => snapshot),
+      read = mock.method(WireEconomicClockTool, "readConsensusReadings", async () => readings(due, consensus(2)))
     mock.method(Steps.contracts.sysio.epoch, "readEpochConfigs", async () => ({
       [Ethereum]: { epoch_duration_sec: 60, traffic_wait_sec: 30 }
     }))
-    const state = mock.method(Steps.contracts.sysio.epoch, "readEpochState", async () =>
-        epochState(4, [Group, NextGroup, Following])
-      ),
-      ctx = context(new OutputStore(), { wire: { getInfo: async () => ({ head_block_time: stamp(BaseMs + 5_000) }) } })
+    const qreports = [report("batchop.b"), report("batchop.c"), report("batchop.d", 3), report("batchop.e", 4, BaseMs, 3, Solana)],
+      ctx = context(new OutputStore(), {
+        wire: wireOf({ qreports }, { getInfo: async () => ({ head_block_time: stamp(BaseMs + 5_000) }) })
+      })
     await DepotPacedEpochsSteps.runAwaitChainDue(ctx, { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum }, signal)
     Assert.deepEqual(ctx.outputs.assert(DepotPacedEpochsSteps.dueObservationKey(Ethereum)), {
       reading: due,
       observedAtMs: BaseMs + 5_000,
       group: Group,
-      nextGroup: NextGroup
+      nextGroup: NextGroup,
+      reports: [qreports[0], qreports[1]]
     })
-    Assert.deepEqual(state.mock.calls[0].arguments, [ctx, Ethereum])
+    // The reading was taken off the very epochstate read the groups came from.
+    Assert.equal(states.mock.callCount(), 1)
+    Assert.equal(read.mock.calls[0].arguments[1], snapshot)
+  })
+
+  test("runAwaitChainDue cannot mix epochs when the chain advances between reads", async () => {
+    pollOnce()
+    // Epoch 4 is the one with traffic; any later epochstate read would find epoch 5, its groups
+    // shifted, and its reports replacing epoch 4's.
+    const epoch4 = { [Ethereum]: epochState(4, [Group, NextGroup, Following]), [Solana]: epochState(2, [], 0, Solana) },
+      epoch5 = { [Ethereum]: epochState(5, [NextGroup, Following, ["batchop.x"]]), [Solana]: epochState(2, [], 0, Solana) },
+      served = [epoch4, epoch5],
+      states = mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => served.shift() ?? epoch5),
+      { reading: due } = dueObservation()
+    mock.method(WireEconomicClockTool, "readConsensusReadings", async (_ctx, snapshot) =>
+      readings(snapshot[Ethereum].current_epoch_index === 4 ? due : consensus(5), consensus(2))
+    )
+    const separateRead = mock.method(Steps.contracts.sysio.epoch, "readEpochState", async () => epoch5[Ethereum])
+    mock.method(Steps.contracts.sysio.epoch, "readEpochConfigs", async () => ({
+      [Ethereum]: { epoch_duration_sec: 60, traffic_wait_sec: 30 }
+    }))
+    const qreports = [report("batchop.b"), report("batchop.c"), report("batchop.e", 5)],
+      ctx = context(new OutputStore(), {
+        wire: wireOf({ qreports }, { getInfo: async () => ({ head_block_time: stamp(BaseMs + 5_000) }) })
+      })
+    await DepotPacedEpochsSteps.runAwaitChainDue(ctx, { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum }, signal)
+    const observed = ctx.outputs.assert(DepotPacedEpochsSteps.dueObservationKey(Ethereum))
+    Assert.equal(observed.reading.epochIndex, 4)
+    Assert.deepEqual([observed.group, observed.nextGroup], [Group, NextGroup])
+    Assert.deepEqual(observed.reports, [qreports[0], qreports[1]])
+    Assert.equal(states.mock.callCount(), 1)
+    Assert.equal(separateRead.mock.callCount(), 0)
+    // The stored evidence scores epoch 4's majority against epoch 4's groups.
+    DepotPacedEpochsSteps.assertBacklogMajority(observed.reports, observed, Ethereum)
   })
 
   test("runAwaitChainDue fails while the chain is idle, and on a due_at off the rule", async () => {
     pollOnce()
+    mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({
+      [Ethereum]: epochState(4, [Group, NextGroup, Following]),
+      [Solana]: epochState(2, [], 0, Solana)
+    }))
     const read = mock.method(WireEconomicClockTool, "readConsensusReadings", async () => readings(consensus(4), consensus(2)))
     mock.method(Steps.contracts.sysio.epoch, "readEpochConfigs", async () => ({
       [Ethereum]: { epoch_duration_sec: 60, traffic_wait_sec: 30 }
     }))
-    mock.method(Steps.contracts.sysio.epoch, "readEpochState", async () => epochState(4, [Group, NextGroup, Following]))
-    const ctx = context(new OutputStore(), { wire: { getInfo: async () => ({ head_block_time: stamp(BaseMs) }) } }),
+    const ctx = context(new OutputStore(), {
+        wire: wireOf({ qreports: [report("batchop.b"), report("batchop.c")] }, { getInfo: async () => ({ head_block_time: stamp(BaseMs) }) })
+      }),
       input = { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum }
     await Assert.rejects(DepotPacedEpochsSteps.runAwaitChainDue(ctx, input, signal), /Timed out waiting for: the ETHEREUM chain has traffic/)
     read.mock.mockImplementation(async () =>
@@ -498,16 +550,19 @@ describe("traffic", () => {
     await Assert.rejects(DepotPacedEpochsSteps.runAwaitChainDue(ctx, input, signal), /is not due at the later of its start/)
   })
 
-  test("runVerifyBacklogReports checks the qreports rows against the due observation", async () => {
+  test("runVerifyBacklogReports checks the observation's own epoch reports, never a later read", async () => {
     const outputs = new OutputStore().set(DepotPacedEpochsSteps.dueObservationKey(Ethereum), dueObservation()),
-      input = { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum }
-    await DepotPacedEpochsSteps.runVerifyBacklogReports(
-      context(outputs, { wire: wireOf({ qreports: [report("batchop.b"), report("batchop.c")] }) }),
-      input,
-      signal
-    )
+      input = { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum },
+      // The live table now holds the next epoch's reports in their place: a read would fail.
+      laterReports = wireOf({ qreports: [report("batchop.b", 5), report("batchop.c", 5)] })
+    await DepotPacedEpochsSteps.runVerifyBacklogReports(context(outputs, { wire: laterReports }), input, signal)
+    outputs.set(DepotPacedEpochsSteps.dueObservationKey(Ethereum), { ...dueObservation(), reports: [report("batchop.b")] })
     await Assert.rejects(
-      DepotPacedEpochsSteps.runVerifyBacklogReports(context(outputs, { wire: wireOf({ qreports: [report("batchop.b")] }) }), input, signal),
+      DepotPacedEpochsSteps.runVerifyBacklogReports(
+        context(outputs, { wire: wireOf({ qreports: [report("batchop.b"), report("batchop.c")] }) }),
+        input,
+        signal
+      ),
       /1 of the 3 seats on duty and 0 of the 3 seats next reported/
     )
   })

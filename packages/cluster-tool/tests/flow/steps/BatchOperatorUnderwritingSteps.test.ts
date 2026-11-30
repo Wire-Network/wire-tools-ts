@@ -14,6 +14,7 @@ import {
   Steps
 } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
+import { EthereumSyndicationTool } from "@wireio/cluster-tool/tools/ethereum"
 import { SolanaLiqSyndicationTool } from "@wireio/cluster-tool/tools/solana"
 import { WireSyndicationTool } from "@wireio/cluster-tool/tools/wire"
 import { fixtureContext } from "../../config/clusterBuildContextFixture.js"
@@ -276,8 +277,19 @@ describe("BatchOperatorUnderwritingSteps.findRecordedEnvelope", () => {
     }
   }
 
-  it("allows one depot unit: a wei of liqETH share rounding floors the credit one unit lower", () => {
+  it("allows one depot unit: a liqETH share rounding loss floors the credit one unit lower", () => {
     expect(BatchOperatorUnderwritingSteps.SyndicationCreditRoundingLoss).toBe(1n)
+  })
+
+  it("one unit covers the liqETH rounding bound while a share is worth under one depot unit", () => {
+    const weiPerUnit = Steps.mockShadowBacking.EthereumWeiPerDepotUnit,
+      unit = 10n ** 18n,
+      boundAt = (index: bigint) => EthereumSyndicationTool.liqEthShareRoundingLossWei({ index, unit })
+    // A live liqETH rate (one share worth about one wei) and the last rate the unit still covers.
+    expect(boundAt(1_001_100_000_000_000_000n)).toBeLessThanOrEqual(weiPerUnit)
+    expect(boundAt((weiPerUnit - 1n) * unit)).toBe(weiPerUnit)
+    // A share worth one whole depot unit could lose more than the unit covers.
+    expect(boundAt(weiPerUnit * unit)).toBeGreaterThan(weiPerUnit)
   })
 
   it.each([

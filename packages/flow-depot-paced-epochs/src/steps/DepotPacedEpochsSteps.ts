@@ -73,7 +73,11 @@ export namespace DepotPacedEpochsSteps {
     readonly outpostCursor: PerOutpostChain<number>
   }
 
-  /** A chain's consensus epoch as observed once its traffic was recorded. */
+  /**
+   * A chain's consensus epoch as observed once its traffic was recorded. The reading and both groups
+   * come from ONE `epochstate` row, and the backlog reports from the same poll, so every field
+   * describes the same epoch.
+   */
   export interface DueObservation {
     /** The chain's consensus reading with its traffic recorded. */
     readonly reading: WireEconomicClockTool.ConsensusReading
@@ -86,6 +90,12 @@ export namespace DepotPacedEpochsSteps {
      * minimum past its epoch start, and a strict majority of its own seats records the traffic too.
      */
     readonly nextGroup: readonly string[]
+    /**
+     * The chain's `sysio.msgch::qreports` rows of that epoch ({@link epochBacklogReports}), read in
+     * the poll that saw its traffic: a member's row holds only its latest report, so a later read
+     * can find the next epoch's report in its place.
+     */
+    readonly reports: readonly SysioContracts.SysioMsgchQueueReportEntryType[]
   }
 
   /** The Ethereum epoch the stopped member's group sits on duty for. */
@@ -278,13 +288,32 @@ export namespace DepotPacedEpochsSteps {
   }
 
   /**
+   * The backlog reports of `chain` in `epochIndex` — pure over one `qreports` read.
+   *
+   * @param reports - Every `sysio.msgch::qreports` row.
+   * @param chain - The outpost chain.
+   * @param epochIndex - The chain's epoch the reports must be of.
+   * @returns The rows of that chain and epoch.
+   */
+  export function epochBacklogReports(
+    reports: readonly SysioContracts.SysioMsgchQueueReportEntryType[],
+    chain: OutpostChainCodename,
+    epochIndex: number
+  ): SysioContracts.SysioMsgchQueueReportEntryType[] {
+    return reports.filter(
+      report =>
+        Steps.contracts.sysio.epoch.isChainRow(report.chain_code, chain) && report.epoch_index === epochIndex
+    )
+  }
+
+  /**
    * Assert a strict majority of the seats of the group on duty, or of the next group, reported
    * the outpost's backlog in the epoch the traffic made due, and that the chain's traffic dates
    * from the oldest pending message a majority's reports hold — pure: a group's majority time is
    * the m-th smallest `oldest_pending_at` its seats reported, m the strict majority of its seats,
    * and `traffic_since` is the earliest such time, as `sysio.epoch` keeps the earliest traffic.
    *
-   * @param reports - Every `sysio.msgch::qreports` row.
+   * @param reports - The `sysio.msgch::qreports` rows to score (the due observation's own).
    * @param due - The chain's due observation.
    * @param chain - The outpost chain.
    * @throws When neither group holds a strict majority of reports, or the traffic dates from
@@ -297,14 +326,8 @@ export namespace DepotPacedEpochsSteps {
   ): void {
     const { reading } = due,
       [onDuty, next] = [due.group, due.nextGroup ?? []].map(group => {
-        const oldest = reports
-          .filter(
-            report =>
-              Steps.contracts.sysio.epoch.isChainRow(report.chain_code, chain) &&
-              report.epoch_index === reading.epochIndex &&
-              group.includes(report.account) &&
-              report.pending_count > 0
-          )
+        const oldest = epochBacklogReports(reports, chain, reading.epochIndex)
+          .filter(report => group.includes(report.account) && report.pending_count > 0)
           .map(report => WireClient.chainTimeMs(report.oldest_pending_at))
           .sort((left, right) => left - right)
         return { seats: group.length, reported: oldest.length, majorityMs: oldest[strictMajorityOf(group.length) - 1] }
@@ -960,6 +983,10 @@ export namespace DepotPacedEpochsSteps {
 
   /**
    * Named runner — poll every chain's consensus until `chain` has traffic, then store and check it.
+   * Each poll reads `epochstate` ONCE and takes the traffic reading and both groups from that row,
+   * so a chain advancing between two reads can never score one epoch's traffic against the next
+   * epoch's groups; the poll that sees the traffic also reads that epoch's backlog reports, which
+   * the observation keeps for {@link runVerifyBacklogReports}.
    *
    * @param ctx - The build context.
    * @param input - The chain.
@@ -973,31 +1000,29 @@ export namespace DepotPacedEpochsSteps {
   ): Promise<void> {
     signal.throwIfAborted()
     const { chain } = input,
-      observed = await pollFor(
+      observed: DueObservation = await pollFor(
         `the ${chain} chain has traffic`,
         async () => {
-          const [readings, info] = await Promise.all([
-              WireEconomicClockTool.readConsensusReadings(ctx),
+          const [states, info] = await Promise.all([
+              Steps.contracts.sysio.epoch.readEpochStates(ctx),
               ctx.wire.getInfo()
             ]),
-            reading = readings[chain]
-          return WireEconomicClockTool.isIdleReading(reading)
-            ? null
-            : { reading, observedAtMs: WireClient.chainTimeMs(info.head_block_time) }
+            reading = (await WireEconomicClockTool.readConsensusReadings(ctx, states))[chain]
+          if (WireEconomicClockTool.isIdleReading(reading)) return null
+          return {
+            reading,
+            observedAtMs: WireClient.chainTimeMs(info.head_block_time),
+            group: onDutyGroupAhead(states[chain], 0),
+            nextGroup: onDutyGroupAhead(states[chain], 1),
+            reports: epochBacklogReports(await readQueueReports(ctx), chain, reading.epochIndex)
+          }
         },
         ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.DueBudgetEpochs),
         Constants.PollIntervalMs
       ),
-      [configs, state] = await Promise.all([
-        Steps.contracts.sysio.epoch.readEpochConfigs(ctx),
-        Steps.contracts.sysio.epoch.readEpochState(ctx, chain)
-      ])
+      configs = await Steps.contracts.sysio.epoch.readEpochConfigs(ctx)
     WireEconomicClockTool.assertDueAt(observed.reading, configs[chain], chain)
-    ctx.outputs.set(dueObservationKey(chain), {
-      ...observed,
-      group: onDutyGroupAhead(state, 0),
-      nextGroup: onDutyGroupAhead(state, 1)
-    })
+    ctx.outputs.set(dueObservationKey(chain), observed)
     log.info(
       `[depot-paced-epochs] ${chain} epoch ${observed.reading.epochIndex} has traffic since ` +
         `${new Date(observed.reading.trafficSinceMs).toISOString()}, ` +
@@ -1035,7 +1060,8 @@ export namespace DepotPacedEpochsSteps {
   }
 
   /**
-   * Named runner — read the backlog reports and assert them against the due observation.
+   * Named runner — assert the due observation's own backlog reports, the epoch-N evidence read in
+   * the poll that saw the traffic, against it; never a later read, which can hold the next epoch's.
    *
    * @param ctx - The build context.
    * @param input - The chain.
@@ -1048,11 +1074,8 @@ export namespace DepotPacedEpochsSteps {
     signal: AbortSignal
   ): Promise<void> {
     signal.throwIfAborted()
-    assertBacklogMajority(
-      await readQueueReports(ctx),
-      ctx.outputs.assert(dueObservationKey(input.chain)),
-      input.chain
-    )
+    const due = ctx.outputs.assert(dueObservationKey(input.chain))
+    assertBacklogMajority(due.reports, due, input.chain)
   }
 
   /** Input for {@link planAwaitDueAdvance}. */

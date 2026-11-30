@@ -478,12 +478,12 @@ export class LIQSyndicationScenario extends FlowScenario {
     ClusterBuildPhase.create(
       cluster,
       "DepotKeepsAdvancing",
-      "Kept due, every chain advances its epoch past the snapshot — envelopes carrying the liq attestations are consumed, never fatal"
+      "Kept due, every chain decides an epoch past the snapshot — envelopes carrying the liq attestations are consumed, never fatal"
     ).push(
       Steps.epochAdvance.planVerifyEpochIndicesAdvanced(
         Actor.Sysio,
         "epoch-index-advances",
-        "every outpost chain, given keep-due traffic while idle, advances its sysio.epoch::epochstate.current_epoch_index past its pre-syndication snapshot",
+        "every outpost chain, given keep-due traffic while idle, decides an epoch (sysio.msgch::outpcons) past its pre-syndication sysio.epoch::epochstate.current_epoch_index",
         epochAdvanceStepOptions,
         Constants.PreSyndicationEpochSnapshot
       )

@@ -493,10 +493,19 @@ export namespace BatchRosterReplacementScenario {
     totalChunks: number
   }
   /**
+   * The program log `epoch_in` (liqsol-core `instructions/opp/epoch_in.rs`) writes on the call that
+   * tips an epoch's consensus, followed by that epoch: `opp_outpost: CONSENSUS epoch=<N> agreeing=…`.
+   * A terminal `epoch_in` that arrives after the outpost's cursor moved succeeds as a late no-op
+   * (`opp_outpost: epoch_in late no-op epoch=… cursor=…`) without it and records nothing.
+   */
+  export const ConsensusLogPrefix = "opp_outpost: CONSENSUS epoch="
+  /**
    * The epochs `signer` delivered in one confirmed transaction: its instructions to the program,
    * decoded by the program's own coder, that are a terminal `epoch_in` (`chunkIndex ==
    * totalChunks`, the call that records a delivery; data chunks only stage bytes) with `signer`
-   * as the `operator` account.
+   * as the `operator` account, each counted only when the transaction's logs carry the program's
+   * consensus line for that epoch ({@link ConsensusLogPrefix}). The replacement holds its group's
+   * only seat, so its recorded vote tips the epoch at once; a late no-op counts for nothing.
    * @param response - The confirmed transaction.
    * @param program - The deployed outpost program.
    * @param signer - The replacement's Solana signing key.
@@ -518,7 +527,13 @@ export namespace BatchRosterReplacementScenario {
       ),
       operatorAccount = epochIn.accounts.findIndex(
         account => account.name === EpochInOperatorAccount
-      )
+      ),
+      consensusEpochs = (response.meta.logMessages ?? []).flatMap(line => {
+        const at = line.indexOf(ConsensusLogPrefix)
+        return at < 0
+          ? []
+          : [Number.parseInt(line.slice(at + ConsensusLogPrefix.length), 10)]
+      })
     return message.compiledInstructions
       .filter(
         instruction =>
@@ -535,6 +550,7 @@ export namespace BatchRosterReplacementScenario {
       .map(decoded => decoded.data as EpochInArguments)
       .filter(call => call.chunkIndex === call.totalChunks)
       .map(call => call.epochIndex)
+      .filter(epoch => consensusEpochs.includes(epoch))
   }
   /**
    * The epochs the replacement delivered on Solana, from its own successful transactions (the

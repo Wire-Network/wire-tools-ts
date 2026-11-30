@@ -214,10 +214,10 @@ function epochIn(program, epochIndex, chunkIndex, totalChunks) {
 }
 
 /**
- * A confirmed transaction as `getTransaction` returns it: `keys` are its static account keys and
- * each instruction names its program and accounts by index into them.
+ * A confirmed transaction as `getTransaction` returns it: `keys` are its static account keys, each
+ * instruction names its program and accounts by index into them, and `logMessages` are its logs.
  */
-function transaction(keys, instructions) {
+function transaction(keys, instructions, logMessages = []) {
   return {
     transaction: {
       message: {
@@ -229,8 +229,18 @@ function transaction(keys, instructions) {
         }))
       }
     },
-    meta: { loadedAddresses: undefined }
+    meta: { loadedAddresses: undefined, logMessages }
   }
+}
+
+/** The program log line of `epoch_in` tipping `epochIndex`'s consensus, as the RPC returns it. */
+function consensusLog(epochIndex) {
+  return `Program log: ${Scenario.ConsensusLogPrefix}${epochIndex} agreeing=1 total_delivered=1 next_epoch=${epochIndex + 1}`
+}
+
+/** The program log line of a terminal `epoch_in` that arrived after the outpost's cursor moved. */
+function lateNoOpLog(epochIndex, cursor) {
+  return `Program log: opp_outpost: epoch_in late no-op epoch=${epochIndex} cursor=${cursor}`
 }
 
 test("only the replacement's own terminal epoch_in to the outpost program delivers an epoch", t => {
@@ -245,8 +255,8 @@ test("only the replacement's own terminal epoch_in to the outpost program delive
       accounts: [operator, configIndex, configIndex],
       data
     }),
-    delivered = instructions =>
-      Scenario.deliveredEpochsOf(transaction(keys, instructions), program, signer)
+    delivered = (instructions, logs = [consensusLog(4), consensusLog(5)]) =>
+      Scenario.deliveredEpochsOf(transaction(keys, instructions, logs), program, signer)
   Assert.deepEqual(delivered([call(epochIn(program, 4, 2, 2))]), [4])
   // A data chunk only stages bytes; the terminal call is the delivery.
   Assert.deepEqual(delivered([call(epochIn(program, 4, 1, 2))]), [])
@@ -261,6 +271,29 @@ test("only the replacement's own terminal epoch_in to the outpost program delive
   Assert.deepEqual(
     delivered([call(epochIn(program, 4, 1, 2)), call(epochIn(program, 4, 2, 2)), call(epochIn(program, 5, 1, 1))]),
     [4, 5]
+  )
+})
+
+test("a terminal epoch_in counts only with the program's consensus line for its own epoch", t => {
+  const { program, remove } = stageProgram()
+  t.after(remove)
+  const signer = solanaKey(),
+    keys = [signer, solanaKey(), program.programId],
+    terminal = epochIndex => [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, epochIndex, 1, 1) }],
+    delivered = (epochIndex, logs) =>
+      Scenario.deliveredEpochsOf(transaction(keys, terminal(epochIndex), logs), program, signer)
+  Assert.equal(Scenario.ConsensusLogPrefix, "opp_outpost: CONSENSUS epoch=")
+  Assert.deepEqual(delivered(6, [consensusLog(6)]), [6])
+  // A late no-op succeeds after another operator settled the epoch and records nothing.
+  Assert.deepEqual(delivered(6, [lateNoOpLog(6, 7)]), [])
+  Assert.deepEqual(delivered(6, []), [])
+  // Another epoch's consensus, a prefix of this one's number included, is not this epoch's.
+  Assert.deepEqual(delivered(6, [consensusLog(16), consensusLog(5)]), [])
+  Assert.deepEqual(delivered(16, [consensusLog(1), consensusLog(16)]), [16])
+  // Logs the RPC did not return count for nothing.
+  Assert.deepEqual(
+    Scenario.deliveredEpochsOf({ ...transaction(keys, terminal(6)), meta: { loadedAddresses: undefined } }, program, signer),
+    []
   )
 })
 
@@ -285,7 +318,16 @@ test("the Solana delivery read decodes only the replacement's successful transac
     }),
     keys = [signer, solanaKey(), program.programId],
     responses = {
-      delivered: transaction(keys, [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 6, 1, 1) }]),
+      delivered: transaction(
+        keys,
+        [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 6, 1, 1) }],
+        [consensusLog(6)]
+      ),
+      late: transaction(
+        keys,
+        [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 8, 1, 1) }],
+        [lateNoOpLog(8, 9)]
+      ),
       staged: transaction(keys, [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 7, 0, 1) }])
     },
     scans = [],
@@ -296,6 +338,7 @@ test("the Solana delivery read decodes only the replacement's successful transac
         return [
           { signature: "delivered", err: null },
           { signature: "failed", err: { InstructionError: [0, "Custom"] } },
+          { signature: "late", err: null },
           { signature: "staged", err: null }
         ]
       },
@@ -313,7 +356,7 @@ test("the Solana delivery read decodes only the replacement's successful transac
   Assert.equal(scans.length, 1)
   Assert.ok(scans[0].address.equals(signer))
   Assert.deepEqual(scans[0].options, { limit: Scenario.SolanaSignatureScanLimit })
-  Assert.deepEqual(fetched, ["delivered", "staged"])
+  Assert.deepEqual(fetched, ["delivered", "late", "staged"])
   responses.staged = null
   await Assert.rejects(Scenario.readSolanaDeliveredEpochs(ctx), /Solana transaction staged of the replacement is unavailable/)
 })

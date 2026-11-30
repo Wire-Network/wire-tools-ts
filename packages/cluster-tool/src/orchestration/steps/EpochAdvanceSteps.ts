@@ -48,7 +48,7 @@ const log = getLogger(__filename)
  * The bootstrap's per-chain gate ({@link EpochAdvanceSteps.planAwaitEpochDecided}) waits for
  * each chain's genesis epoch to be decided — one full round trip, which needs no traffic — and
  * a snapshot of every chain's epoch index ({@link EpochAdvanceSteps.planRecordEpochIndices}) is
- * verified advanced past by a later Step ({@link EpochAdvanceSteps.planVerifyEpochIndicesAdvanced})
+ * verified decided past by a later Step ({@link EpochAdvanceSteps.planVerifyEpochIndicesAdvanced})
  * that keeps every chain due. Every wait returns the moment its condition holds, and logs and
  * retries a read that fails transiently. `ClusterManager.run`'s relaunch liveness gate is
  * {@link EpochAdvanceSteps.awaitEpochIndicesAdvanced}, the same pumped poll.
@@ -285,22 +285,24 @@ export namespace EpochAdvanceSteps {
   }
 
   /**
-   * Poll every outpost chain's consensus epoch index until `isDone` holds of it, keeping every
-   * chain due ({@link pollUntilKeepingDue}). A read that throws is logged at debug and polled
+   * Poll every outpost chain's `sysio.msgch::outpcons` row until `isDone` holds of them, keeping
+   * every chain due ({@link pollUntilKeepingDue}). A read that throws is logged at debug and polled
    * again: the wait tolerates a transient RPC failure and fails only on the deadline, with
    * `label` in the message.
    *
    * @param ctx - The build context.
    * @param label - What the poll waits for, named in its timeout message.
-   * @param isDone - Whether the chains' indices satisfy the wait.
+   * @param isDone - Whether the chains' `outpcons` rows satisfy the wait.
    * @param budgetMs - The poll's deadline (ms).
    * @param signal - Abort signal.
    * @throws When the deadline passes before `isDone` holds.
    */
-  async function pollEpochIndices<C extends ClusterBuildContext>(
+  async function pollOutpostConsensus<C extends ClusterBuildContext>(
     ctx: C,
     label: string,
-    isDone: (indices: PerOutpostChain<number>) => boolean,
+    isDone: (
+      consensus: Readonly<PerOutpostChain<SysioContracts.SysioMsgchOutpostConsensusEntryType>>
+    ) => boolean,
     budgetMs: number,
     signal: AbortSignal
   ): Promise<void> {
@@ -310,9 +312,9 @@ export namespace EpochAdvanceSteps {
       label,
       async () => {
         try {
-          return isDone(await EpochContractSteps.readCurrentEpochIndices(ctx))
+          return isDone(await MsgchContractSteps.readOutpostConsensus(ctx))
         } catch (error) {
-          log.debug(`[epoch-advance] epoch-state read transient: ${errorMessage(error)}`)
+          log.debug(`[epoch-advance] outpcons read transient: ${errorMessage(error)}`)
           return false
         }
       },
@@ -337,6 +339,26 @@ export namespace EpochAdvanceSteps {
     epochIndex: number
   ): boolean {
     return row != null && row.epoch_index >= epochIndex
+  }
+
+  /**
+   * Whether EVERY outpost chain decided an epoch past its index in `before` — pure: each chain's
+   * `sysio.msgch::outpcons` row records an accepted winner for a later epoch
+   * ({@link hasDecidedEpoch} of `before + 1`). A chain's epoch `before` may have been decided before
+   * the snapshot, so its advance alone can run on that old consensus; a winner for a later epoch
+   * answers an envelope the depot built after the snapshot. One chain alone does not satisfy it.
+   *
+   * @param consensus - Each outpost chain's `outpcons` row (absent before its first accepted winner).
+   * @param before - Each outpost chain's `current_epoch_index` at the snapshot.
+   * @returns True once every chain decided an epoch after its `before` index.
+   */
+  export function everyChainDecidedPast(
+    consensus: Readonly<PerOutpostChain<SysioContracts.SysioMsgchOutpostConsensusEntryType>>,
+    before: Readonly<PerOutpostChain<number>>
+  ): boolean {
+    return OutpostChainCodenames.every(chain =>
+      hasDecidedEpoch(consensus[chain], before[chain] + 1)
+    )
   }
 
   /** Input for {@link planAwaitEpochDecided}. */
@@ -473,29 +495,32 @@ export namespace EpochAdvanceSteps {
     )
   }
 
-  // ── Wait: every chain advances past a snapshot ───────────────────────────
+  // ── Wait: every chain decides an epoch past a snapshot ───────────────────
 
   /**
-   * Wait until EVERY outpost chain's epoch index is past its index in `before`
-   * (`EpochContractSteps.everyChainAdvancedPast`), within {@link everyChainAdvanceBudgetMs},
-   * keeping every chain due ({@link keepChainsDue}) so an idle chain gets the traffic its advance
-   * needs: shared by {@link runVerifyEpochIndicesAdvanced} and `ClusterManager.run`'s relaunch
-   * liveness gate.
+   * Wait until EVERY outpost chain decided an epoch past its index in `before`
+   * ({@link everyChainDecidedPast}: its `sysio.msgch::outpcons` row records a winner for a later
+   * epoch), within {@link everyChainAdvanceBudgetMs}, keeping every chain due ({@link keepChainsDue})
+   * so an idle chain gets the traffic its advance needs. An advance alone is not enough: an epoch
+   * decided before the snapshot lets `chkcons` advance the chain on that old consensus, so only a
+   * winner for a later epoch proves the outpost answered an envelope built after the snapshot.
+   * Shared by {@link runVerifyEpochIndicesAdvanced} and `ClusterManager.run`'s relaunch liveness
+   * gate.
    *
    * @param ctx - The build context.
-   * @param before - Each outpost chain's index to advance past.
+   * @param before - Each outpost chain's `current_epoch_index` at the snapshot.
    * @param signal - Abort signal.
-   * @throws When some chain has not advanced past its index by the deadline.
+   * @throws When some chain has not decided an epoch past its index by the deadline.
    */
   export async function awaitEpochIndicesAdvanced<C extends ClusterBuildContext>(
     ctx: C,
     before: Readonly<PerOutpostChain<number>>,
     signal: AbortSignal
   ): Promise<void> {
-    await pollEpochIndices(
+    await pollOutpostConsensus(
       ctx,
-      `every outpost chain's current_epoch_index advances past ${describeOutpostChains(before)}`,
-      indices => EpochContractSteps.everyChainAdvancedPast(indices, before),
+      `every outpost chain decides an epoch past ${describeOutpostChains(before)} (sysio.msgch::outpcons)`,
+      consensus => everyChainDecidedPast(consensus, before),
       everyChainAdvanceBudgetMs(ctx.config),
       signal
     )
@@ -583,26 +608,26 @@ export namespace EpochAdvanceSteps {
     ctx.outputs.set(epochIndicesKey(input.snapshotName), indices)
   }
 
-  // ── Step: verify every chain advanced past the snapshot ──────────────────
+  // ── Step: verify every chain decided an epoch past the snapshot ──────────
 
   /** Input for {@link planVerifyEpochIndicesAdvanced}. */
   export interface VerifyEpochIndicesAdvancedInput extends StepInput {
     readonly kind: "EpochAdvanceSteps.VerifyEpochIndicesAdvancedInput"
-    /** The snapshot every chain must advance past ({@link epochIndicesKey}). */
+    /** The snapshot every chain must decide an epoch past ({@link epochIndicesKey}). */
     readonly snapshotName: string
   }
 
   /**
-   * Assert every outpost chain's epoch advances past its index in a recorded snapshot
+   * Assert every outpost chain decides an epoch past its index in a recorded snapshot
    * ({@link awaitEpochIndicesAdvanced}, which keeps every chain due): a poll, so it returns the
-   * moment the slowest chain moves. Pair it with `ProtocolTiming.pollStepOptions(everyChainAdvanceBudgetMs(config))` for
+   * moment the slowest chain's later epoch is decided. Pair it with `ProtocolTiming.pollStepOptions(everyChainAdvanceBudgetMs(config))` for
    * the Step's ceiling.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
    * @param description - One-line description.
    * @param options - Step option overrides.
-   * @param snapshotName - The snapshot every chain must advance past.
+   * @param snapshotName - The snapshot every chain must decide an epoch past.
    * @returns The verify step.
    */
   export function planVerifyEpochIndicesAdvanced<
@@ -625,13 +650,14 @@ export namespace EpochAdvanceSteps {
   }
 
   /**
-   * Named runner — read the snapshot back and wait for every chain to advance past it, keeping
-   * every chain due.
+   * Named runner — read the snapshot back and wait for every chain to decide an epoch past it,
+   * keeping every chain due.
    *
    * @param ctx - The build context.
    * @param input - The snapshot's name.
    * @param signal - Abort signal.
-   * @throws When the snapshot was never recorded, or a chain has not advanced by the deadline.
+   * @throws When the snapshot was never recorded, or a chain has not decided an epoch past it by
+   *   the deadline.
    */
   export async function runVerifyEpochIndicesAdvanced<C extends ClusterBuildContext>(
     ctx: C,

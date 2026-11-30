@@ -620,11 +620,50 @@ describe("EpochAdvanceSteps", () => {
     })
   })
 
+  describe("everyChainDecidedPast", () => {
+    it("holds once every chain's outpcons records a winner for an epoch after its start", () => {
+      expect(
+        Steps.epochAdvance.everyChainDecidedPast(consensusRows({ [ETHEREUM]: 5, [SOLANA]: 3 }), indices(4, 2))
+      ).toBe(true)
+      expect(
+        Steps.epochAdvance.everyChainDecidedPast(consensusRows({ [ETHEREUM]: 9, [SOLANA]: 7 }), indices(4, 2))
+      ).toBe(true)
+    })
+
+    it("is false on the consensus a chain's start epoch already had, which can advance it", () => {
+      expect(
+        Steps.epochAdvance.everyChainDecidedPast(consensusRows({ [ETHEREUM]: 4, [SOLANA]: 2 }), indices(4, 2))
+      ).toBe(false)
+    })
+
+    it("is false while one chain alone decided past its start, or one has no outpcons row", () => {
+      expect(
+        Steps.epochAdvance.everyChainDecidedPast(consensusRows({ [ETHEREUM]: 9, [SOLANA]: 2 }), indices(4, 2))
+      ).toBe(false)
+      expect(Steps.epochAdvance.everyChainDecidedPast(consensusRows({ [ETHEREUM]: 9 }), indices(4, 2))).toBe(false)
+    })
+  })
+
   describe("awaitEpochIndicesAdvanced", () => {
-    it("keeps waiting while one chain alone has advanced, keeping the idle chain due, and resolves once every chain has", async () => {
+    it("never passes on the consensus decided before the gate, though both chains advanced on it", async () => {
+      // Both chains' start epochs were already decided: chkcons advanced each on that old consensus,
+      // and neither outpost has answered an envelope built since.
+      serveStates(states({ [ETHEREUM]: epochState(ETHEREUM, 5), [SOLANA]: epochState(SOLANA, 3) }))
+      stubNotetraffic()
+      serveConsensus({ [ETHEREUM]: 4, [SOLANA]: 2 })
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(4, 2), signal)
+        ).rejects.toThrow(
+          `Timed out waiting for: every outpost chain decides an epoch past ${ETHEREUM} 4, ${SOLANA} 2 (sysio.msgch::outpcons)`
+        )
+      )
+    })
+
+    it("keeps waiting while one chain alone has new consensus, keeping the idle chain due, and resolves once each has", async () => {
       serveStates(states({ [ETHEREUM]: epochState(ETHEREUM, 5, Due) }))
       const notetraffic = stubNotetraffic(),
-        reads = serveIndices(indices(5, 2), indices(5, 3))
+        reads = serveConsensus({ [ETHEREUM]: 5, [SOLANA]: 2 }, { [ETHEREUM]: 5, [SOLANA]: 3 })
       await underFakeTimers(
         expect(
           Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(4, 2), signal)
@@ -634,10 +673,10 @@ describe("EpochAdvanceSteps", () => {
       expect(pumpedChains(notetraffic)).toEqual([SOLANA])
     })
 
-    it("keeps polling through a transient index read error", async () => {
+    it("keeps polling through a transient outpcons read error", async () => {
       serveStates(states())
       stubNotetraffic()
-      const reads = serveIndices(new Error("rpc reset"), indices(5, 3))
+      const reads = serveConsensus(new Error("rpc reset"), { [ETHEREUM]: 5, [SOLANA]: 3 })
       await underFakeTimers(
         expect(
           Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(4, 2), signal)
@@ -646,15 +685,15 @@ describe("EpochAdvanceSteps", () => {
       expect(reads).toHaveBeenCalledTimes(2)
     })
 
-    it("times out naming every chain's start index when a chain never advances", async () => {
+    it("fails naming every chain's start index when one chain never decides past it", async () => {
       serveStates(states())
       stubNotetraffic()
-      serveIndices(indices(9, 2))
+      serveConsensus({ [ETHEREUM]: 9, [SOLANA]: 2 })
       await underFakeTimers(
         expect(
           Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(4, 2), signal)
         ).rejects.toThrow(
-          `Timed out waiting for: every outpost chain's current_epoch_index advances past ${ETHEREUM} 4, ${SOLANA} 2`
+          `Timed out waiting for: every outpost chain decides an epoch past ${ETHEREUM} 4, ${SOLANA} 2 (sysio.msgch::outpcons)`
         )
       )
     })
@@ -705,7 +744,7 @@ describe("EpochAdvanceSteps", () => {
   })
 
   describe("planVerifyEpochIndicesAdvanced", () => {
-    it("waits for every chain to advance past the recorded snapshot", async () => {
+    it("waits for every chain to decide an epoch past the recorded snapshot", async () => {
       const ctx = context(),
         step = Steps.epochAdvance.planVerifyEpochIndicesAdvanced(
           Report.Actor.Sysio,
@@ -720,7 +759,7 @@ describe("EpochAdvanceSteps", () => {
       )
       serveStates(states())
       const notetraffic = stubNotetraffic(),
-        reads = serveIndices(indices(4, 3), indices(5, 3))
+        reads = serveConsensus({ [ETHEREUM]: 4, [SOLANA]: 3 }, { [ETHEREUM]: 5, [SOLANA]: 3 })
       expect(step.input).toEqual({
         kind: "EpochAdvanceSteps.VerifyEpochIndicesAdvancedInput",
         snapshotName: "before"

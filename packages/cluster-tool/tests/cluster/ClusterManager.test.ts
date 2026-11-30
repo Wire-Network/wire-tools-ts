@@ -451,16 +451,26 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
       [OutpostChainCodename.ETHEREUM]: 4,
       [OutpostChainCodename.SOLANA]: 2
     },
-    /** Ethereum advanced, Solana still at its start index: the gate must keep waiting. */
+    /** Ethereum decided an epoch past its start index, Solana not: the gate must keep waiting. */
     OneChainAdvanced = {
       [OutpostChainCodename.ETHEREUM]: 5,
       [OutpostChainCodename.SOLANA]: 2
     },
-    /** Both chains past their start indices: the cluster is live. */
+    /** Both chains decided an epoch past their start indices: the cluster is live. */
     BothChainsAdvanced = {
       [OutpostChainCodename.ETHEREUM]: 5,
       [OutpostChainCodename.SOLANA]: 3
     }
+
+  /** The `sysio.msgch::outpcons` rows of chains whose last accepted winners are `epochs`. */
+  function decided(
+    epochs: Record<OutpostChainCodename, number>
+  ): Awaited<ReturnType<typeof Steps.contracts.sysio.msgch.readOutpostConsensus>> {
+    return {
+      [OutpostChainCodename.ETHEREUM]: { epoch_index: epochs[OutpostChainCodename.ETHEREUM] },
+      [OutpostChainCodename.SOLANA]: { epoch_index: epochs[OutpostChainCodename.SOLANA] }
+    } as Awaited<ReturnType<typeof Steps.contracts.sysio.msgch.readOutpostConsensus>>
+  }
 
   afterEach(() => {
     jest.restoreAllMocks()
@@ -510,13 +520,17 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
     return config
   }
 
-  it("waits for EVERY chain to advance past the indices it read, keeping every chain due: one chain alone does not satisfy it", async () => {
+  it("waits for EVERY chain to decide an epoch past the indices it read, keeping every chain due: old consensus or one chain alone does not satisfy it", async () => {
     const config = stubLocalRelaunch(),
       reads = jest
         .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")
-        .mockResolvedValueOnce(StartIndices)
-        .mockResolvedValueOnce(OneChainAdvanced)
-        .mockResolvedValueOnce(BothChainsAdvanced),
+        .mockResolvedValueOnce(StartIndices),
+      consensus = jest
+        .spyOn(Steps.contracts.sysio.msgch, "readOutpostConsensus")
+        // Both start epochs decided before shutdown: chkcons can advance on that alone.
+        .mockResolvedValueOnce(decided(StartIndices))
+        .mockResolvedValueOnce(decided(OneChainAdvanced))
+        .mockResolvedValueOnce(decided(BothChainsAdvanced)),
       states = jest
         .spyOn(Steps.contracts.sysio.epoch, "readEpochStates")
         .mockResolvedValue({} as Awaited<ReturnType<typeof Steps.contracts.sysio.epoch.readEpochStates>>),
@@ -525,10 +539,12 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
     expect(gate).toHaveBeenCalledTimes(1)
     expect(gate.mock.calls[0][1]).toEqual(StartIndices)
     expect(gate.mock.calls[0][2]).toBeInstanceOf(AbortSignal)
-    // The start read, the one-chain read the gate kept waiting through, the both-chains read.
-    expect(reads).toHaveBeenCalledTimes(3)
-    // The keep-due pump reads its snapshot before each of the gate's two checks.
-    expect(states).toHaveBeenCalledTimes(2)
+    // The start indices come from one epochstate read before the gate.
+    expect(reads).toHaveBeenCalledTimes(1)
+    // The old-consensus read, the one-chain read the gate kept waiting through, the both-chains read.
+    expect(consensus).toHaveBeenCalledTimes(3)
+    // The keep-due pump reads its snapshot before each of the gate's three checks.
+    expect(states).toHaveBeenCalledTimes(3)
   })
 
   it("on a local relaunch, gives each idle chain one notetraffic while the gate waits, signed sysio.msgch@active", async () => {
@@ -548,8 +564,10 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
     jest
       .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")
       .mockResolvedValueOnce(StartIndices)
-      .mockResolvedValueOnce(StartIndices)
-      .mockResolvedValueOnce(BothChainsAdvanced)
+    jest
+      .spyOn(Steps.contracts.sysio.msgch, "readOutpostConsensus")
+      .mockResolvedValueOnce(decided(StartIndices))
+      .mockResolvedValueOnce(decided(BothChainsAdvanced))
     jest.spyOn(Steps.contracts.sysio.epoch, "readEpochStates").mockResolvedValue({
       [OutpostChainCodename.ETHEREUM]: idle(OutpostChainCodename.ETHEREUM),
       [OutpostChainCodename.SOLANA]: idle(OutpostChainCodename.SOLANA)
@@ -563,10 +581,10 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
     expect(Steps.contracts.sysio.epoch.NotetrafficAccount).toBe("sysio.msgch")
   })
 
-  it("fails the relaunch with the gate's timeout when a chain never advances", async () => {
+  it("fails the relaunch with the gate's timeout when a chain never decides past its start", async () => {
     const config = stubLocalRelaunch(),
       timeout = new Error(
-        "Timed out waiting for: every outpost chain's current_epoch_index advances past ETHEREUM 4, SOLANA 2"
+        "Timed out waiting for: every outpost chain decides an epoch past ETHEREUM 4, SOLANA 2 (sysio.msgch::outpcons)"
       )
     jest
       .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")

@@ -34,10 +34,12 @@
  * Epochs are depot-paced: a chain advances only once it has traffic and its
  * minimum duration has passed, so a resumed cluster with nothing queued never
  * advances by itself. The default (outposts-in) epoch gate therefore gives every
- * idle outpost chain traffic — one `sysio.epoch::notetraffic` (traffic since now)
- * per idle chain, pushed by `clio` in the depot container — and passes once every
- * chain has advanced: the depot shipped an envelope to each outpost and the
- * outpost's reply decided the epoch (see `depot-epoch-gate.mjs`).
+ * idle outpost chain it still waits on traffic — one `sysio.epoch::notetraffic`
+ * (traffic since now) per such chain, pushed by `clio` in the depot container —
+ * and passes once EACH chain's `sysio.msgch::outpcons` records a winner past the
+ * epoch that chain was in at the gate's first reading: the depot shipped each
+ * outpost an envelope built after the relaunch and the outpost's reply decided
+ * it (see `depot-epoch-gate.mjs`).
  *
  * The epoch gate WRITES, so it needs the depot wallet to sign: `notetraffic` is
  * declared by `sysio.msgch@active`, whose authority is `sysio@active`, and the
@@ -76,7 +78,7 @@ import Os from "node:os"
 import { argv, chalk, echo, path, sleep, $ } from "zx"
 
 import { chainEpochDurations } from "../common/epoch-state.mjs"
-import { keepDepotChainsDue, readDepotEpoch } from "./depot-epoch-gate.mjs"
+import { describeDepotEpoch, keepDepotChainsDue, readDepotEpoch } from "./depot-epoch-gate.mjs"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -103,7 +105,7 @@ const DefaultHeadAdvanceBlocks = 2
 /** Default budget (seconds) for the depot to come up AND the gate to pass —
  *  sized for the image build + solana warmup + the ~270s a resumed cluster can
  *  need, from the traffic the gate injects, to restart OPP
- *  circulation before every chain's `current_epoch_index` advances. */
+ *  circulation before every chain decides an epoch past its first reading. */
 const DefaultStartupTimeoutSeconds = 600
 /** Seconds between head-block polls. */
 const PollIntervalSeconds = 5
@@ -639,29 +641,56 @@ function depotClio(composeFile) {
 const depotWalletUrl = `http://${bindConfig.kiod.address}:${bindConfig.kiod.port}`
 
 /**
- * One epoch-gate reading ({@link readDepotEpoch}): the lowest outpost chain's
- * epoch index, and a `keepDue` that gives the chains idle in that same snapshot
- * traffic ({@link keepDepotChainsDue}) — which the gate calls only while the
- * reading leaves it unsatisfied.
+ * One gate reading: whether the gate passed, its log line, and a `keepDue` the
+ * gate calls only while the reading leaves it unsatisfied.
+ * @typedef {{ passed: boolean, summary: string, keepDue: () => Promise<unknown> }} GateReading
+ */
+
+/**
+ * The epoch gate's baseline: each outpost chain's epoch index at the gate's
+ * first complete reading, the epoch it must decide past.
+ */
+let epochBaseline = null
+
+/**
+ * One epoch-gate reading ({@link readDepotEpoch}): it passes once EACH chain's
+ * `outpcons` records a winner past its baseline, and its `keepDue` gives the
+ * waiting chains idle in that same snapshot traffic ({@link keepDepotChainsDue}).
+ * The first complete reading sets {@link epochBaseline}.
  * @param {string} composeFile the generated compose file path.
- * @return {Promise<{ value: number | null, keepDue: () => Promise<unknown> } | null>}
- *   the reading, or null when the depot is unreachable.
+ * @return {Promise<GateReading | null>} the reading, or null while the depot is
+ *   unreachable or a chain has no `epochstate` row.
  */
 async function readEpochGate(composeFile) {
   const clio = depotClio(composeFile),
-    reading = await readDepotEpoch(clio, expectedChains)
-  return reading == null
-    ? null
-    : { value: reading.index, keepDue: () => keepDepotChainsDue(clio, reading.idleChains, depotWalletUrl) }
+    reading = await readDepotEpoch(clio, expectedChains, epochBaseline)
+  if (reading == null) return null
+  epochBaseline = reading.baseline
+  return {
+    passed: reading.passed,
+    summary: describeDepotEpoch(reading),
+    keepDue: () => keepDepotChainsDue(clio, reading.idleChains, depotWalletUrl)
+  }
 }
 
+/** The head gate's first answered head block: its advance counts from it. */
+let firstHead = null
+
 /**
- * One head-gate reading ({@link readDepotHead}); the head gate never writes.
+ * One head-gate reading ({@link readDepotHead}): it passes once the head is
+ * `--head-advance-blocks` past the first answered one. The head gate never writes.
  * @param {string} composeFile the generated compose file path.
- * @return {Promise<{ value: number | null, keepDue: () => Promise<unknown> }>} the reading.
+ * @return {Promise<GateReading | null>} the reading, or null while the depot is unreachable.
  */
 async function readHeadGate(composeFile) {
-  return { value: await readDepotHead(composeFile), keepDue: async () => [] }
+  const head = await readDepotHead(composeFile)
+  if (head == null) return null
+  firstHead ??= head
+  return {
+    passed: head - firstHead >= headAdvanceBlocks,
+    summary: `head=${head} (+${head - firstHead} since first ${firstHead})`,
+    keepDue: async () => []
+  }
 }
 
 /**
@@ -697,17 +726,17 @@ async function dumpDiagnostics(composeFile) {
 // Main
 // ---------------------------------------------------------------------------
 
-// The success gate: EPOCH ADVANCE of every outpost chain by default (outposts loaded, every idle
-// chain given traffic → OPP circulates), or depot HEAD BLOCKS under --exclude-outposts.
+// The success gate: EPOCH consensus on every outpost chain by default (outposts loaded, every idle
+// chain still waiting given traffic → OPP circulates), or depot HEAD BLOCKS under --exclude-outposts.
 const gate = excludeOutposts
-  ? { name: "head", unit: "blocks", threshold: headAdvanceBlocks, read: readHeadGate }
-  : { name: "epoch", unit: "epochs", threshold: 1, read: readEpochGate }
+  ? { name: "head", condition: `advances >= ${headAdvanceBlocks} blocks`, read: readHeadGate }
+  : { name: "epoch", condition: "each outpost chain decides an epoch past its first reading", read: readEpochGate }
 
 echo(chalk.bold.green(`\nVerifying external cluster in Docker: ${clusterName}`))
 echo(`  cluster-path:  ${clusterPath}`)
 echo(`  build-path:    ${buildPath}`)
 echo(`  static IPs:    depot=${depotIp} anvil=${anvilIp} solana=${solanaIp} (subnet ${networkSubnet})`)
-echo(`  success gate:  ${gate.name} advances >= ${gate.threshold} ${gate.unit} within ${startupTimeoutSeconds}s`)
+echo(`  success gate:  ${gate.name}: ${gate.condition} within ${startupTimeoutSeconds}s`)
 
 // Docker preflight.
 try {
@@ -732,41 +761,37 @@ try {
   echo(chalk.bold("\nBuilding image + starting stack (docker compose up -d --build)..."))
   await $({ verbose: true })`docker compose -f ${composeFile} -p ${projectName} up -d --build`
 
-  echo(chalk.bold(`\nWaiting for the depot to advance ${gate.name} (>= ${gate.threshold} ${gate.unit})...`))
+  echo(chalk.bold(`\nWaiting for the depot ${gate.name} gate (${gate.condition})...`))
   const deadline = Date.now() + startupTimeoutSeconds * 1000
-  let first = null
   let latest = null
   while (Date.now() < deadline) {
     await sleep(PollIntervalSeconds * 1000)
     const reading = await gate.read(composeFile)
-    const value = reading?.value ?? null
     const elapsed = Math.round((Date.now() - (deadline - startupTimeoutSeconds * 1000)) / 1000)
-    if (value == null) {
+    if (reading == null) {
       echo(chalk.dim(`  t=${elapsed}s  depot ${gate.name} not answering yet...`))
       continue
     }
-    if (first == null) first = value
-    latest = value
-    const advance = value - first
-    echo(`  t=${elapsed}s  ${gate.name}=${value}  (+${advance} since first ${first})`)
-    if (advance >= gate.threshold) {
+    latest = reading
+    echo(`  t=${elapsed}s  ${gate.name}: ${reading.summary}`)
+    if (reading.passed) {
       passed = true
       echo(
         chalk.bold.green(
-          `\nPASS — depot ${gate.name} advanced ${advance} ${gate.unit} (${first} -> ${latest}) against containerized anvil+solana.`
+          `\nPASS — depot ${gate.name} gate met (${reading.summary}) against containerized anvil+solana.`
         )
       )
       break
     }
-    // Unsatisfied on this reading: keep the chains it saw idle due (epoch gate only).
+    // Unsatisfied on this reading: keep the chains it saw waiting and idle due (epoch gate only).
     await reading.keepDue()
   }
 
   if (!passed) {
     echo(
       chalk.bold.red(
-        `\nFAIL — ${gate.name} did not advance >= ${gate.threshold} ${gate.unit} within ${startupTimeoutSeconds}s` +
-          (first == null ? ` (depot never answered clio for ${gate.name})` : ` (first=${first}, latest=${latest})`)
+        `\nFAIL — ${gate.name} gate (${gate.condition}) not met within ${startupTimeoutSeconds}s` +
+          (latest == null ? ` (depot never answered clio for ${gate.name})` : ` (latest: ${latest.summary})`)
       )
     )
     await dumpDiagnostics(composeFile)

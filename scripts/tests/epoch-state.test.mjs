@@ -11,8 +11,8 @@ import {
   EpochStateRowLimit,
   isCurrentEpochDecided,
   isIdleChainState,
+  expectedChainEpochIndices,
   kvRowValue,
-  lowestChainEpochIndex,
   timePointMs
 } from "../common/epoch-state.mjs"
 
@@ -83,17 +83,17 @@ test("a cluster config's chain durations are its outpostEpochDurationSec, else n
   Assert.deepEqual(chainEpochDurations(null), {})
 })
 
-test("the epoch gate reads the lowest index once every expected chain has a row", () => {
+test("the epoch gate reads each expected chain's own index once every one has a row", () => {
   const states = { ETHEREUM: { current_epoch_index: 7 }, SOLANA: { current_epoch_index: 3 } }
-  Assert.equal(lowestChainEpochIndex(states, ["ETHEREUM", "SOLANA"]), 3)
-  Assert.equal(lowestChainEpochIndex(states, ["ETHEREUM"]), 7)
+  Assert.deepEqual(expectedChainEpochIndices(states, ["ETHEREUM", "SOLANA"]), { ETHEREUM: 7, SOLANA: 3 })
+  Assert.deepEqual(expectedChainEpochIndices(states, ["ETHEREUM"]), { ETHEREUM: 7 })
 })
 
 test("the epoch gate reads null while an expected chain has no row, or none is expected", () => {
   const ethereumOnly = { ETHEREUM: { current_epoch_index: 7 } }
-  Assert.equal(lowestChainEpochIndex(ethereumOnly, ["ETHEREUM", "SOLANA"]), null)
-  Assert.equal(lowestChainEpochIndex(ethereumOnly, []), null)
-  Assert.equal(lowestChainEpochIndex(null, ["ETHEREUM"]), null)
+  Assert.equal(expectedChainEpochIndices(ethereumOnly, ["ETHEREUM", "SOLANA"]), null)
+  Assert.equal(expectedChainEpochIndices(ethereumOnly, []), null)
+  Assert.equal(expectedChainEpochIndices(null, ["ETHEREUM"]), null)
 })
 
 /** A zero `time_point`: no traffic. */
