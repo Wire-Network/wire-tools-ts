@@ -177,7 +177,7 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
     expect(rows.map(row => row.id)).toEqual([2, 3])
   })
 
-  describe("syndicationReleasedOf", () => {
+  describe("remainingOf and syndicationReleasedOf", () => {
     const syndicated = 1_000_000_000n,
       /** An item of the envelope, still holding `remaining`. */
       held = (
@@ -203,6 +203,15 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
       }),
       // A syndication's unreleased remainder is never yield, whatever it holds.
       pending = held(SysioSyndItemKind.SYNDICATION, 7n)
+
+    it.each([
+      ["syndications", SysioSyndItemKind.SYNDICATION, [pending, held("SYNDICATION", 5n), held("YIELD", 1n)], 12n],
+      ["yield", SysioSyndItemKind.YIELD, [pending, held("SYNDICATION", 5n), held(SysioSyndItemKind.YIELD, 1n)], 1n],
+      ["yield beside syndications alone", SysioSyndItemKind.YIELD, [pending], 0n],
+      ["syndications of no items", SysioSyndItemKind.SYNDICATION, [], 0n]
+    ])("remainingOf sums what the %s still hold, by value or by name", (_label, kind, items, expected) => {
+      expect(WireSyndicationTool.remainingOf(items, kind)).toBe(expected)
+    })
 
     it.each([
       ["no yield", released(syndicated, 0n), [pending]],

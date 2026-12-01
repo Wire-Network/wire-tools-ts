@@ -24,8 +24,12 @@ import type { SyndicationChallengeTraceOutput } from "./outputs/index.js"
 import { SyndicationChallengeSteps as Challenge } from "./steps/index.js"
 
 const { Actor } = Report,
-  { SysioContractName, SysioSyndEnvelopeState, SysioBondRequestState } =
-    SysioContracts
+  {
+    SysioContractName,
+    SysioSyndEnvelopeState,
+    SysioSyndItemKind,
+    SysioBondRequestState
+  } = SysioContracts
 
 /** A challenge after partial release burns held shadow and the released amount out of forfeited bonds. */
 export class SyndicationChallengeScenario extends SyndicationScenario {
@@ -228,7 +232,10 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             Constants.Burst
           )
           Assert.strictEqual(
-            items.reduce((total, item) => total + BigInt(item.remaining), 0n),
+            WireSyndicationTool.remainingOf(
+              items,
+              SysioSyndItemKind.SYNDICATION
+            ),
             Constants.Amount - Constants.Burst
           )
           Assert.strictEqual(BigInt(request.bounty), Constants.Bounty)

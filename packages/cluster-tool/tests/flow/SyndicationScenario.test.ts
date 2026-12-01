@@ -200,7 +200,7 @@ describe("syndication scenario accounting", () => {
       7
     )
   })
-  it("reads what the recorded envelope released to its syndications, the row before its items", async () => {
+  it("reads what the recorded envelope released to its syndications, the row before and after its items", async () => {
     const ctx = fixtureContext(),
       key = outputKey<number>("test.releasedEpoch", "released epoch"),
       // A released 1-lamport yield: erased, its whole amount in `released`.
@@ -218,9 +218,68 @@ describe("syndication scenario accounting", () => {
       SyndicationScenario.Token,
       7
     )
+    expect(row).toHaveBeenCalledTimes(2)
     expect(row.mock.invocationCallOrder[0]).toBeLessThan(
       items.mock.invocationCallOrder[0]
     )
+    expect(row.mock.invocationCallOrder[1]).toBeGreaterThan(
+      items.mock.invocationCallOrder[0]
+    )
+  })
+  describe("an envelope whose release moves while its items are read", () => {
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    const heldYield = {
+        kind: "YIELD",
+        remaining: "1"
+      } as SysioContracts.SysioSyndItemRowType,
+      /** An envelope row that released `released` beside `yieldTotal` of yield. */
+      envelopeRow = (released: bigint, yieldTotal: bigint) =>
+        ({ released: String(released), yield_total: String(yieldTotal) }) as never
+
+    it.each([
+      // A crank releases the held 1-lamport yield after the row read: the items no longer hold it.
+      ["a yield released", envelopeRow(1_000_000_000n, 1n), envelopeRow(1_000_000_001n, 1n), []],
+      // A relay's 1-lamport yield arrives after the row read: the items already hold it.
+      ["a yield arriving", envelopeRow(1_000_000_000n, 0n), envelopeRow(1_000_000_000n, 1n), [heldYield]]
+    ])("reads again until it holds still: %s", async (_label, moved, settled, held) => {
+      const ctx = fixtureContext(),
+        key = outputKey<number>("test.movingEpoch", "moving epoch"),
+        row = jest
+          .spyOn(WireSyndicationTool, "readEnvelope")
+          .mockResolvedValueOnce(moved)
+          .mockResolvedValue(settled),
+        items = jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue(held)
+      ctx.outputs.set(key, 7)
+      const result = expect(
+        SyndicationScenario.readSyndicationReleased(ctx, key)
+      ).resolves.toBe(1_000_000_000n)
+      await jest.runAllTimersAsync()
+      await result
+      expect(items).toHaveBeenCalledTimes(2)
+      expect(row).toHaveBeenCalledTimes(4)
+    })
+
+    it("refuses a release that keeps moving for the whole budget", async () => {
+      const ctx = fixtureContext(),
+        key = outputKey<number>("test.restlessEpoch", "restless epoch")
+      let released = 1_000_000_000n
+      jest
+        .spyOn(WireSyndicationTool, "readEnvelope")
+        .mockImplementation(
+          async () => ({ released: String(released++), yield_total: "0" }) as never
+        )
+      jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue([])
+      ctx.outputs.set(key, 7)
+      const result = expect(
+        SyndicationScenario.readSyndicationReleased(ctx, key)
+      ).rejects.toThrow(
+        `Timed out waiting for: the release of the ${SyndicationScenario.Chain} ${SyndicationScenario.Token} envelope of epoch 7 to stay unchanged`
+      )
+      await jest.runAllTimersAsync()
+      await result
+    })
   })
   it("refuses to read the release of a missing envelope", async () => {
     const ctx = fixtureContext(),

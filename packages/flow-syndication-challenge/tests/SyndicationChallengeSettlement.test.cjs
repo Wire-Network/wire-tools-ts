@@ -59,12 +59,15 @@ for (const complete of [true, false])
 /** The challenged envelope's syndication item, still holding what the burst left. */
 const Retained = { kind: "SYNDICATION", remaining: String(Constants.Amount - Constants.Burst) }
 
-// A relay's 1-lamport yield released by the same crank adds to `released` but is not the syndication's tranche.
-for (const [label, yieldReleased, error] of [
-  ["no yield", 0n, 0n],
-  ["a released 1-lamport yield", 1n, 0n],
-  ["a tranche one unit short", 0n, -1n],
-  ["a tranche one unit short beside a released yield", 1n, -1n]
+// A relay's 1-lamport yield released by the same crank adds to `released` but is not the syndication's tranche;
+// one still held stays in its own item, outside the syndication's remainder.
+for (const [label, yieldReleased, yieldHeld, error] of [
+  ["no yield", 0n, 0n, 0n],
+  ["a released 1-lamport yield", 1n, 0n, 0n],
+  ["a held 1-lamport yield", 0n, 1n, 0n],
+  ["a tranche one unit short", 0n, 0n, -1n],
+  ["a tranche one unit short beside a released yield", 1n, 0n, -1n],
+  ["a tranche one unit short beside a held yield", 0n, 1n, -1n]
 ])
   test(`partial release counts only the syndication's tranche: ${label}`, async () => {
     const ctx = {
@@ -84,9 +87,11 @@ for (const [label, yieldReleased, error] of [
     ctx.outputs.set(Constants.Before, { holder }).set(Constants.Epoch, 4).set(Constants.Request, 9)
     mock.method(SyndicationScenario, "readEnvelope", async () => ({
       released: String(Constants.Burst + error + yieldReleased),
-      yield_total: String(yieldReleased)
+      yield_total: String(yieldReleased + yieldHeld)
     }))
-    mock.method(WireSyndicationTool, "readItems", async () => [Retained])
+    mock.method(WireSyndicationTool, "readItems", async () =>
+      yieldHeld > 0n ? [Retained, { kind: "YIELD", remaining: String(yieldHeld) }] : [Retained]
+    )
     mock.method(WireSyndicationTool, "readRequest", async () => ({
       bounty: String(Constants.Bounty),
       covered: String(Constants.Amount)

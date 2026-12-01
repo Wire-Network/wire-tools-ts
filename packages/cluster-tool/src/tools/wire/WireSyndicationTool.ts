@@ -142,6 +142,22 @@ export namespace WireSyndicationTool {
   }
 
   /**
+   * What an envelope's items of one kind still hold: the sum of their `remaining`.
+   *
+   * @param items - The items the envelope holds ({@link readItems}).
+   * @param kind - The item kind to count; the chain may spell it by name or by value.
+   * @return The base units the items of `kind` still hold.
+   */
+  export function remainingOf(
+    items: SysioContracts.SysioSyndItemRowType[],
+    kind: SysioContracts.SysioSyndItemKind
+  ): bigint {
+    return items
+      .filter(item => matchesProtoEnum(item.kind, SysioSyndItemKind, kind))
+      .reduce((sum, item) => sum + BigInt(item.remaining), 0n)
+  }
+
+  /**
    * What an envelope released to its syndications: its `released` less the yield it released.
    * `sysio.synd` releases a `LIQ_YIELD` item whole into `released`, with no fee, bucket tick or
    * `logrelease`, and erases it, so the released yield is `yield_total` less what the envelope's
@@ -155,11 +171,7 @@ export namespace WireSyndicationTool {
     envelope: SysioContracts.SysioSyndEnvelopeRowType,
     items: SysioContracts.SysioSyndItemRowType[]
   ): bigint {
-    const heldYield = items
-      .filter(item =>
-        matchesProtoEnum(item.kind, SysioSyndItemKind, SysioSyndItemKind.YIELD)
-      )
-      .reduce((sum, item) => sum + BigInt(item.remaining), 0n)
+    const heldYield = remainingOf(items, SysioSyndItemKind.YIELD)
     return (
       BigInt(envelope.released) - (BigInt(envelope.yield_total) - heldYield)
     )

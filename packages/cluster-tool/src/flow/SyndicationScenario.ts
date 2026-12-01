@@ -325,6 +325,13 @@ export namespace SyndicationScenario {
   export const QueryLimit = 1_000
   /** Poll interval for state and artifact reads. */
   export const PollMs = 1_000
+  /**
+   * How long {@link readSyndicationReleased} re-reads an envelope whose release moved while its
+   * items were read (ms), one block apart. Raising it tolerates a longer run of back-to-back
+   * releases before the read fails; it stays inside the
+   * {@link ProtocolTiming.PollDeadlineBufferMs} margin of the verify steps that call it.
+   */
+  export const ReleaseSettleBudgetMs = 10 * ProtocolTiming.BlockIntervalMs
   /** Irreversible depot write budget. */
   export const WriteOptions = {
     timeoutMs: ProtocolTiming.IrreversibilityBaseMs
@@ -396,25 +403,39 @@ export namespace SyndicationScenario {
   }
   /**
    * What a previously identified envelope released to its syndications, yield excluded
-   * ({@link WireSyndicationTool.syndicationReleasedOf}). The row is read before its items, so a
-   * yield released between the two reads lowers the result, never raises it.
+   * ({@link WireSyndicationTool.syndicationReleasedOf}). The row is read again after its items and
+   * the reading counts only when `released` and `yield_total` did not move between the two row
+   * reads; otherwise it reads again, for up to {@link ReleaseSettleBudgetMs}.
    *
    * @param ctx - The build context.
    * @param epoch - The output key the envelope's epoch was recorded under.
    * @return The base units released to the envelope's syndications.
+   * @throws When the envelope is missing, or its release keeps moving for the whole budget.
    */
   export async function readSyndicationReleased(
     ctx: ClusterBuildContext,
     epoch: OutputKey<number>
   ): Promise<bigint> {
-    const envelope = await readEnvelope(ctx, epoch),
-      items = await WireSyndicationTool.readItems(
-        ctx,
-        Chain,
-        Token,
-        ctx.outputs.assert(epoch)
-      )
-    return WireSyndicationTool.syndicationReleasedOf(envelope, items)
+    const epochIndex = ctx.outputs.assert(epoch)
+    return pollFor(
+      `the release of the ${Chain} ${Token} envelope of epoch ${epochIndex} to stay unchanged while its items are read`,
+      async () => {
+        const envelope = await readEnvelope(ctx, epoch),
+          items = await WireSyndicationTool.readItems(
+            ctx,
+            Chain,
+            Token,
+            epochIndex
+          ),
+          again = await readEnvelope(ctx, epoch)
+        return BigInt(again.released) === BigInt(envelope.released) &&
+          BigInt(again.yield_total) === BigInt(envelope.yield_total)
+          ? WireSyndicationTool.syndicationReleasedOf(envelope, items)
+          : null
+      },
+      ReleaseSettleBudgetMs,
+      ProtocolTiming.BlockIntervalMs
+    )
   }
   /**
    * The decoded `SyndicateLIQ` attestations the Solana outpost relayed to the depot for `user`'s
