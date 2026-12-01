@@ -52,7 +52,7 @@ const ReleaseErrors = [-1n, 1n]
 
 /** Serve the scenario envelope, whose syndications released `syndicated`, beside `yieldState`, and its items. */
 function serveEnvelope(syndicated, yieldState = Yields["no yield"]) {
-  mock.method(SyndicationScenario, "readEnvelope", async () => ({
+  mock.method(WireSyndicationTool, "readEnvelope", async () => ({
     released: String(syndicated + yieldState.released),
     yield_total: String(yieldState.total)
   }))

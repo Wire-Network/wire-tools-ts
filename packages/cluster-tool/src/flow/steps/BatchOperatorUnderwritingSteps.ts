@@ -877,14 +877,18 @@ export namespace BatchOperatorUnderwritingSteps {
   export interface ReleaseObservation {
     readonly first: SysioContracts.SysioSyndEnvelopeRowType
     readonly second: SysioContracts.SysioSyndEnvelopeRowType
+    /** What the second envelope released to its syndications, yield excluded. */
+    readonly secondReleased: bigint
     readonly userBalance: bigint
     readonly fees: bigint
   }
 
   /**
-   * Wait for the first envelope's full release, reading the user's balance and the fee pot
-   * between two reads of the second envelope that agree on its `released` — the operators may
-   * be releasing the second meanwhile.
+   * Wait until the first envelope released all of its syndication, reading the second
+   * envelope's items, the user's balance and the fee pot between two reads of the second
+   * envelope that agree on its `released` — the operators may be releasing the second
+   * meanwhile. A relay's `LIQ_YIELD` item may share either envelope; its release is excluded
+   * ({@link WireSyndicationTool.syndicationReleasedOf}).
    *
    * @param ctx - The build context.
    * @param label - What the poll is for (timeout message).
@@ -899,14 +903,26 @@ export namespace BatchOperatorUnderwritingSteps {
     return pollFor(
       `${label}: the first envelope is released`,
       async () => {
-        const first = await SyndicationScenario.readEnvelope(
-          ctx,
-          plan.firstEpoch
+        if (
+          (await SyndicationScenario.readSyndicationReleased(
+            ctx,
+            plan.firstEpoch
+          )) !== plan.amount
         )
-        if (BigInt(first.released) !== plan.amount) return null
-        const second = await SyndicationScenario.readEnvelope(
+          return null
+        const first = await SyndicationScenario.readEnvelope(
+            ctx,
+            plan.firstEpoch
+          ),
+          second = await SyndicationScenario.readEnvelope(
             ctx,
             plan.secondEpoch
+          ),
+          secondItems = await WireSyndicationTool.readItems(
+            ctx,
+            SyndicationScenario.Chain,
+            SyndicationScenario.Token,
+            ctx.outputs.assert(plan.secondEpoch)
           ),
           userBalance = await SyndicationScenario.readBalance(
             ctx,
@@ -915,7 +931,16 @@ export namespace BatchOperatorUnderwritingSteps {
           fees = await SyndicationScenario.readFees(ctx),
           again = await SyndicationScenario.readEnvelope(ctx, plan.secondEpoch)
         return BigInt(again.released) === BigInt(second.released)
-          ? { first, second, userBalance, fees }
+          ? {
+              first,
+              second,
+              secondReleased: WireSyndicationTool.syndicationReleasedOf(
+                second,
+                secondItems
+              ),
+              userBalance,
+              fees
+            }
           : null
       },
       DaemonEffectBudgetMs,
@@ -933,9 +958,9 @@ export namespace BatchOperatorUnderwritingSteps {
    * @param description - Step description.
    * @param options - Step options.
    * @param plan - The flow's plan.
-   * @param expectedSecondRelease - What the second envelope must have released at that
-   *   reading: `0n` for a flow that holds it back, or `null` (default) to accept nothing or
-   *   all of it, for a flow whose operators may already have bonded it.
+   * @param expectedSecondRelease - What the second envelope must have released to its
+   *   syndication at that reading: `0n` for a flow that holds it back, or `null` (default) to
+   *   accept nothing or all of it, for a flow whose operators may already have bonded it.
    * @return The verify Step.
    */
   export function planVerifyFirstRelease(
@@ -951,13 +976,9 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
-        const { first, second, userBalance, fees } = await readFirstRelease(
-            ctx,
-            name,
-            plan
-          ),
-          before = ctx.outputs.assert(plan.before),
-          secondReleased = BigInt(second.released)
+        const { first, second, secondReleased, userBalance, fees } =
+            await readFirstRelease(ctx, name, plan),
+          before = ctx.outputs.assert(plan.before)
         if (expectedSecondRelease == null)
           Assert.ok(
             secondReleased === 0n || secondReleased === plan.laterAmount,
@@ -1009,10 +1030,10 @@ export namespace BatchOperatorUnderwritingSteps {
         await pollUntil(
           `${name}: the second envelope is released`,
           async () =>
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, plan.secondEpoch))
-                .released
-            ) === plan.laterAmount,
+            (await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              plan.secondEpoch
+            )) === plan.laterAmount,
           DaemonEffectBudgetMs,
           SyndicationScenario.PollMs
         )
@@ -1151,9 +1172,10 @@ export namespace BatchOperatorUnderwritingSteps {
     plan: Plan
   ): Promise<boolean> {
     return (
-      BigInt(
-        (await SyndicationScenario.readEnvelope(ctx, plan.parkedEpoch)).released
-      ) === plan.laterAmount
+      (await SyndicationScenario.readSyndicationReleased(
+        ctx,
+        plan.parkedEpoch
+      )) === plan.laterAmount
     )
   }
 

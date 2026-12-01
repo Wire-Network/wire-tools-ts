@@ -235,7 +235,13 @@ export class SyndicationUnderwritingScenario extends SyndicationScenario {
               ctx,
               Constants.SecondEpoch
             )
-          Assert.strictEqual(BigInt(first.released), Constants.Amount)
+          Assert.strictEqual(
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.FirstEpoch
+            ),
+            Constants.Amount
+          )
           Assert.strictEqual(
             await SyndicationScenario.readBalance(ctx, Constants.User.account),
             Constants.Amount - fee

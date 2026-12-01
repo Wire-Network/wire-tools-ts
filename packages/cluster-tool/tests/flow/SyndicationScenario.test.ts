@@ -200,6 +200,39 @@ describe("syndication scenario accounting", () => {
       7
     )
   })
+  it("reads what the recorded envelope released to its syndications, the row before its items", async () => {
+    const ctx = fixtureContext(),
+      key = outputKey<number>("test.releasedEpoch", "released epoch"),
+      // A released 1-lamport yield: erased, its whole amount in `released`.
+      row = jest
+        .spyOn(WireSyndicationTool, "readEnvelope")
+        .mockResolvedValue({ released: "1000000001", yield_total: "1" } as never),
+      items = jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue([])
+    ctx.outputs.set(key, 7)
+    await expect(
+      SyndicationScenario.readSyndicationReleased(ctx, key)
+    ).resolves.toBe(1_000_000_000n)
+    expect(items).toHaveBeenCalledWith(
+      ctx,
+      SyndicationScenario.Chain,
+      SyndicationScenario.Token,
+      7
+    )
+    expect(row.mock.invocationCallOrder[0]).toBeLessThan(
+      items.mock.invocationCallOrder[0]
+    )
+  })
+  it("refuses to read the release of a missing envelope", async () => {
+    const ctx = fixtureContext(),
+      key = outputKey<number>("test.missingEpoch", "missing epoch")
+    jest.spyOn(WireSyndicationTool, "readEnvelope").mockResolvedValue(undefined)
+    const items = jest.spyOn(WireSyndicationTool, "readItems")
+    ctx.outputs.set(key, 7)
+    await expect(
+      SyndicationScenario.readSyndicationReleased(ctx, key)
+    ).rejects.toThrow("missing scenario envelope")
+    expect(items).not.toHaveBeenCalled()
+  })
   it("restoration uses the captured configuration and never writes if it is missing", async () => {
     const ctx = fixtureContext(),
       step = SyndicationScenario.planRestoreConfig(

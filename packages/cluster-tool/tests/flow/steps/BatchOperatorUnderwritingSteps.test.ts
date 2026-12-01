@@ -398,37 +398,60 @@ describe("BatchOperatorUnderwritingSteps settlement verifies", () => {
       plan
     )
 
-    /** Serve the first envelope released in full, the second `secondReleased`, and the matching balances. */
-    function serveRelease(secondReleased: bigint): void {
+    /** A relay's 1-lamport `LIQ_YIELD` item in each envelope: absent, released (erased) or still held. */
+    interface YieldState {
+      readonly total: bigint
+      readonly released: bigint
+      readonly items: SysioContracts.SysioSyndItemRowType[]
+    }
+    const Yields: Record<string, YieldState> = {
+      "no yield": { total: 0n, released: 0n, items: [] },
+      "a released 1-lamport yield": { total: 1n, released: 1n, items: [] },
+      "a held 1-lamport yield": {
+        total: 1n,
+        released: 0n,
+        items: [{ kind: SysioContracts.SysioSyndItemKind.YIELD, remaining: "1" } as SysioContracts.SysioSyndItemRowType]
+      }
+    }
+
+    /**
+     * Serve the first envelope's syndication released in full, the second's `secondReleased`, each
+     * beside `yieldState`, and the matching balances: a yield pays no fee and credits no user.
+     */
+    function serveRelease(secondReleased: bigint, yieldState: YieldState = Yields["no yield"]): void {
       const firstFee = SyndicationScenario.feeOf(plan.amount, plan.feeBps),
         secondFee = SyndicationScenario.feeOf(secondReleased, plan.feeBps),
         released = (amount: bigint, released: bigint): SysioContracts.SysioSyndEnvelopeRowType => ({
           ...syndEnvelopeRow(SyndicationScenario.Chain, SyndicationScenario.Token, 0, SysioContracts.SysioSyndEnvelopeState.DONE),
           synd_total: amount.toString(),
-          released: released.toString()
+          yield_total: yieldState.total.toString(),
+          released: (released + yieldState.released).toString()
         })
       jest
-        .spyOn(SyndicationScenario, "readEnvelope")
-        .mockImplementation(async (_ctx, key) =>
-          key === plan.firstEpoch ? released(plan.amount, plan.amount) : released(plan.laterAmount, secondReleased)
+        .spyOn(WireSyndicationTool, "readEnvelope")
+        .mockImplementation(async (_ctx, _chain, _token, epochIndex) =>
+          epochIndex === 4 ? released(plan.amount, plan.amount) : released(plan.laterAmount, secondReleased)
         )
+      jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue(yieldState.items)
       jest
         .spyOn(SyndicationScenario, "readBalance")
         .mockResolvedValue(plan.amount - firstFee + secondReleased - secondFee)
       jest.spyOn(SyndicationScenario, "readFees").mockResolvedValue(firstFee + secondFee)
     }
 
-    it.each([
-      ["nothing", 0n],
-      ["all of it", plan.laterAmount]
-    ])("accepts a second envelope that released %s alongside the first", async (_label, secondReleased) => {
-      serveRelease(secondReleased)
-      await run(step, settlementContext())
-    })
+    describe.each(Object.entries(Yields))("beside %s", (_name, yieldState) => {
+      it.each([
+        ["nothing", 0n],
+        ["all of it", plan.laterAmount]
+      ])("accepts a second envelope that released %s alongside the first", async (_label, secondReleased) => {
+        serveRelease(secondReleased, yieldState)
+        await run(step, settlementContext())
+      })
 
-    it("refuses a second envelope released in part", async () => {
-      serveRelease(1n)
-      await expect(run(step, settlementContext())).rejects.toThrow(/neither nothing nor all/)
+      it("refuses a second envelope released in part", async () => {
+        serveRelease(1n, yieldState)
+        await expect(run(step, settlementContext())).rejects.toThrow(/neither nothing nor all/)
+      })
     })
   })
 })

@@ -48,6 +48,7 @@ const {
   SysioContractAccount,
   SysioBondRequestState,
   SysioSyndEnvelopeState,
+  SysioSyndItemKind,
   SysioSyndRequestOutcome,
   SysioTokensTokenkind
 } = SysioContracts
@@ -137,6 +138,30 @@ export namespace WireSyndicationTool {
     assertCompleteRead(result.more, SysioContractName.synd, "items")
     return result.rows.filter(
       row => isPair(row, chainCode, tokenCode) && row.epoch_index === epochIndex
+    )
+  }
+
+  /**
+   * What an envelope released to its syndications: its `released` less the yield it released.
+   * `sysio.synd` releases a `LIQ_YIELD` item whole into `released`, with no fee, bucket tick or
+   * `logrelease`, and erases it, so the released yield is `yield_total` less what the envelope's
+   * yield items still hold.
+   *
+   * @param envelope - The `sysio.synd::envelopes` row.
+   * @param items - The items the envelope holds ({@link readItems}).
+   * @return The base units released to the envelope's syndications.
+   */
+  export function syndicationReleasedOf(
+    envelope: SysioContracts.SysioSyndEnvelopeRowType,
+    items: SysioContracts.SysioSyndItemRowType[]
+  ): bigint {
+    const heldYield = items
+      .filter(item =>
+        matchesProtoEnum(item.kind, SysioSyndItemKind, SysioSyndItemKind.YIELD)
+      )
+      .reduce((sum, item) => sum + BigInt(item.remaining), 0n)
+    return (
+      BigInt(envelope.released) - (BigInt(envelope.yield_total) - heldYield)
     )
   }
 

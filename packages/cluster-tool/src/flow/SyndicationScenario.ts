@@ -395,6 +395,28 @@ export namespace SyndicationScenario {
     return row
   }
   /**
+   * What a previously identified envelope released to its syndications, yield excluded
+   * ({@link WireSyndicationTool.syndicationReleasedOf}). The row is read before its items, so a
+   * yield released between the two reads lowers the result, never raises it.
+   *
+   * @param ctx - The build context.
+   * @param epoch - The output key the envelope's epoch was recorded under.
+   * @return The base units released to the envelope's syndications.
+   */
+  export async function readSyndicationReleased(
+    ctx: ClusterBuildContext,
+    epoch: OutputKey<number>
+  ): Promise<bigint> {
+    const envelope = await readEnvelope(ctx, epoch),
+      items = await WireSyndicationTool.readItems(
+        ctx,
+        Chain,
+        Token,
+        ctx.outputs.assert(epoch)
+      )
+    return WireSyndicationTool.syndicationReleasedOf(envelope, items)
+  }
+  /**
    * The decoded `SyndicateLIQ` attestations the Solana outpost relayed to the depot for `user`'s
    * wallet and `amount`, read from the cluster's OPP debugging artifacts.
    *

@@ -99,3 +99,22 @@ test("the post-repair cursor wait pushes no traffic: the repaired syndication al
   Assert.equal(push.mock.callCount(), 0)
   Assert.equal(states.mock.callCount(), 0)
 })
+
+// The recovery crank releases the held syndication; a relay's yield in its envelope is not counted.
+for (const [label, released] of [["exact", Constants.HeldAmount], ["short", Constants.HeldAmount - 1n]])
+  test(`due-work-released requires the held syndication's whole release: ${label}`, async () => {
+    const ctx = {outputs: new OutputStore(), config: {dataPath: "/tmp/unused-unit-wallet"}},
+      build = ClusterBuild.forContext(ctx),
+      walletBefore = 7n
+    new EmergencyStopScenario().plan(build)
+    const step = steps(build).find(value => value.name === "due-work-released")
+    Assert.ok(step)
+    ctx.outputs.set(Constants.BalanceBefore, walletBefore)
+    mock.method(SyndicationScenario, "readSyndicationReleased", async (_ctx, key) =>
+      key === Constants.HeldEpoch ? released : 0n)
+    mock.method(SyndicationScenario, "readBalance", async () => Constants.Remaining + Constants.HeldAmount)
+    mock.method(SolanaLiqSyndicationTool, "readLiqsolBalance", async () => walletBefore + Constants.Redemption)
+    const run = () => step.runner(ctx, step.input, new AbortController().signal)
+    if (released === Constants.HeldAmount) await run()
+    else await Assert.rejects(run, {actual: released, expected: Constants.HeldAmount})
+  })

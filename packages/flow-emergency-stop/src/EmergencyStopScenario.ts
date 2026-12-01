@@ -547,9 +547,9 @@ export class EmergencyStopScenario extends SyndicationScenario {
         "held principal released and payout not repeated",
         async ctx => {
           Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.HeldEpoch))
-                .released
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.HeldEpoch
             ),
             Constants.HeldAmount
           )

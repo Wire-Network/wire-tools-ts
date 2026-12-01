@@ -228,7 +228,10 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             { rows } = await ctx.wire
               .getSysioContract(SysioContractName.bond)
               .tables.bondconfig.query({ limit: 1 })
-          Assert.strictEqual(BigInt(envelope.released), Constants.Burst)
+          Assert.strictEqual(
+            WireSyndicationTool.syndicationReleasedOf(envelope, items),
+            Constants.Burst
+          )
           Assert.strictEqual(
             items.reduce((total, item) => total + BigInt(item.remaining), 0n),
             Constants.Amount - Constants.Burst
@@ -568,14 +571,10 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
           await pollUntil(
             "probe wallet settlement",
             async () =>
-              BigInt(
-                (
-                  await SyndicationScenario.readEnvelope(
-                    ctx,
-                    Constants.ProbeEpoch
-                  )
-                ).released
-              ) >= Constants.ProbeAmount &&
+              (await SyndicationScenario.readSyndicationReleased(
+                ctx,
+                Constants.ProbeEpoch
+              )) >= Constants.ProbeAmount &&
               (await SyndicationScenario.readBalance(
                 ctx,
                 Constants.User.account

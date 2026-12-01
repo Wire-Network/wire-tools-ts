@@ -177,6 +177,44 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
     expect(rows.map(row => row.id)).toEqual([2, 3])
   })
 
+  describe("syndicationReleasedOf", () => {
+    const syndicated = 1_000_000_000n,
+      /** An item of the envelope, still holding `remaining`. */
+      held = (
+        kind: SysioContracts.SysioSyndItemRowType["kind"],
+        remaining: bigint
+      ): SysioContracts.SysioSyndItemRowType => ({
+        id: 1,
+        chain_code: Solana,
+        token_code: Liqsol,
+        epoch_index: 4,
+        kind,
+        chain_kind: SysioSyndChainkind.CHAIN_KIND_SVM,
+        pubkey: "ab".repeat(32),
+        amount: remaining.toString(),
+        remaining: remaining.toString(),
+        position: { index_checkpoint: "0", owed_wire: 0 }
+      }),
+      /** An envelope that released `released` and carries `yieldTotal` of yield. */
+      released = (released: bigint, yieldTotal: bigint) => ({
+        ...envelope(Solana, Liqsol, 4, SysioSyndEnvelopeState.RELEASABLE),
+        released: released.toString(),
+        yield_total: yieldTotal.toString()
+      }),
+      // A syndication's unreleased remainder is never yield, whatever it holds.
+      pending = held(SysioSyndItemKind.SYNDICATION, 7n)
+
+    it.each([
+      ["no yield", released(syndicated, 0n), [pending]],
+      // A released yield item is erased, its whole amount in `released`.
+      ["a released 1-lamport yield", released(syndicated + 1n, 1n), [pending]],
+      // A held yield item is not in `released`; the chain may spell its kind by name.
+      ["a held 1-lamport yield", released(syndicated, 1n), [pending, held("YIELD", 1n)]]
+    ])("counts only the syndications' release: %s", (_label, row, items) => {
+      expect(WireSyndicationTool.syndicationReleasedOf(row, items)).toBe(syndicated)
+    })
+  })
+
   it("readLedger and readSyndicationConfig find the pair's row", async () => {
     const { ctx, clients } = stubbedContext(),
       config: SysioContracts.SysioSyndSyndConfigType = {

@@ -202,32 +202,6 @@ async function waitPastTick(
   )
 }
 
-/**
- * What the scenario envelope released to its syndications: its `released` less the yield a relay's
- * `LIQ_YIELD` report added. A yield item releases whole (no bucket tick, no `logrelease`) and is erased,
- * so the released yield is `yield_total` less what the yield items still hold.
- */
-async function readSyndicationReleased(
-  ctx: ClusterBuildContext
-): Promise<bigint> {
-  const envelope = await SyndicationScenario.readEnvelope(ctx, Constants.Epoch),
-    heldYield = (
-      await WireSyndicationTool.readItems(
-        ctx,
-        SyndicationScenario.Chain,
-        SyndicationScenario.Token,
-        ctx.outputs.assert(Constants.Epoch)
-      )
-    )
-      .filter(item =>
-        matchesProtoEnum(item.kind, SysioSyndItemKind, SysioSyndItemKind.YIELD)
-      )
-      .reduce((sum, item) => sum + BigInt(item.remaining), 0n)
-  return (
-    BigInt(envelope.released) - (BigInt(envelope.yield_total) - heldYield)
-  )
-}
-
 /** Arrival-ordered tranches, per-second lazy refill capped at the burst, and redemption refusal. */
 export class SyndicationRateLimitScenario extends SyndicationScenario {
   readonly name = "flow-syndication-rate-limit"
@@ -379,7 +353,10 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
           )
           Assert.strictEqual(BigInt(bucket.level), 0n)
           Assert.strictEqual(
-            await readSyndicationReleased(ctx),
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.Epoch
+            ),
             Constants.Burst
           )
           Assert.strictEqual(
@@ -444,7 +421,10 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
             "the refill crank must leave work for the final crank"
           )
           Assert.strictEqual(
-            await readSyndicationReleased(ctx),
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.Epoch
+            ),
             Constants.Burst + released
           )
           Assert.strictEqual(
@@ -522,7 +502,10 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
             Constants.AmountB
           )
           Assert.strictEqual(
-            await readSyndicationReleased(ctx),
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.Epoch
+            ),
             Constants.Intake
           )
           Assert.strictEqual(
