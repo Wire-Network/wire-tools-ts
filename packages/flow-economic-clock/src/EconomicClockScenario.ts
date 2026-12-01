@@ -29,10 +29,10 @@ const { Actor } = Report,
  * economic clock, which opens epochs on its own wall-clock grid through the batch operators'
  * `tickeconomy` crank. Emissions accrue
  * and pay, and collateral withdrawals mature, on the economic clock. With the economic epoch at
- * three times the consensus epoch, the flow runs four phase groups, each independent of the
- * others' outcome so a failure names its phase:
+ * four times every chain's consensus epoch, the flow runs four phase groups, each independent of
+ * the others' outcome so a failure names its phase:
  *
- * 1. **ClocksIndependent** — the depot runs the configured clocks; five economic epochs open on
+ * 1. **ClocksIndependent** — the depot runs the configured clocks; three economic epochs open on
  *    their grid while consensus advances more often (the envelope guarantees it), every economic
  *    epoch spends one period (a positive compute share in `epochlog`), and the producer's credited
  *    `payclaims` pays out through `claimpay`.
@@ -75,7 +75,7 @@ export class EconomicClockScenario extends FlowScenario {
       group = ClusterBuildPhaseGroup.create(
         cluster,
         "ClocksIndependent",
-        "The economic clock opens epochs on its own grid, consensus advances about three times as often, and emissions pay on economic epochs"
+        "The economic clock opens epochs on its own grid, every chain's consensus advances about four times as often, and emissions pay on economic epochs"
       )
 
     ClusterBuildPhase.create(
@@ -214,7 +214,7 @@ export class EconomicClockScenario extends FlowScenario {
       WireEconomicClockTool.planAwaitEconomicEpochsOpened(
         Actor.BatchOperator,
         "economic-epoch-before-first-request",
-        "an economic epoch opens, so the request's consensus guard passes about one consensus epoch before the next economic tick",
+        "an economic epoch opens, so every chain's consensus guard of the request passes at least one consensus epoch before the next economic tick",
         nextEconomicEpochOptions,
         Constants.NextEconomicEpoch,
         Constants.ConsensusFirstObservation

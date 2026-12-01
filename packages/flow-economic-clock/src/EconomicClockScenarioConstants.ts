@@ -1,11 +1,17 @@
 import { SysioContracts } from "@wireio/sdk-core"
 
 import { OutpostChainCodenames } from "@wireio/cluster-tool-shared"
-import { Constants, outputKey, ProtocolTiming, producerName } from "@wireio/cluster-tool"
+import {
+  Constants,
+  outputKey,
+  ProtocolTiming,
+  producerName,
+  WireCollateralTool
+} from "@wireio/cluster-tool"
 
 /**
  * Constants for the economic-clock flow. The cluster runs every outpost chain's consensus epoch at
- * 60 s and the economic clock at three times that, so the two clocks tick on visibly different
+ * 60 s and the economic clock at four times that, so the two clocks tick on visibly different
  * grids while every phase stays a few economic epochs long. Every wait derives from the two
  * durations through `ProtocolTiming`.
  */
@@ -14,14 +20,16 @@ export namespace EconomicClockScenarioConstants {
   export const EpochDurationSec = 60
 
   /**
-   * Economic epoch duration (s): three times the consensus epoch, so each chain's consensus
-   * advances about three times per economic epoch. A withdrawal requested as an economic epoch
-   * opens passes its two-epoch consensus guard on every chain within 120 s, about one consensus
-   * epoch before the next economic tick at 180 s, so that tick's flush runs with only the guards
-   * passed. At twice the consensus epoch the guards and that tick race. Raising it lengthens every
-   * phase by the same factor.
+   * Economic epoch duration (s): two effective consensus epochs plus one consensus epoch, 240 s.
+   * A withdrawal requested as an economic epoch opens passes every chain's consensus guard within
+   * two effective epochs of that chain (180 s at most), a consensus epoch before the next tick, so
+   * that tick's flush runs with only the guards passed. The spare consensus epoch covers submitting
+   * the request and observing the guards. Every phase lengthens with it.
    */
-  export const EconomicEpochDurationSec = 180
+  export const EconomicEpochDurationSec =
+    WireCollateralTool.WithdrawWaitConsensusEpochs *
+      ProtocolTiming.effectiveEpochSec(EpochDurationSec) +
+    EpochDurationSec
 
   /** Producers in the bootstrap roster: one, the producer whose pay the flow claims. */
   export const ProducerCount = 1
@@ -30,13 +38,13 @@ export namespace EconomicClockScenarioConstants {
   export const Producer = producerName(0)
 
   /**
-   * Economic epochs the clock-independence phase observes. Its window spans the four economic
-   * epochs between the first and the last, 720 s, in which the consensus envelope (a consensus
-   * epoch closes within 90 s) guarantees at least seven consensus advances even with 30 s of
-   * crank lag between the two readings — so "consensus advances more often" follows from the
-   * envelope, not from a fast run.
+   * Economic epochs the clock-independence phase observes. Its window spans the two economic
+   * epochs between the first and the last, 480 s, in which each chain's consensus envelope (an
+   * epoch of the chain closes within 90 s) guarantees at least five advances of every chain even
+   * with 30 s of crank lag between the two readings — so "every chain's consensus advances more
+   * often" follows from the envelope, not from a fast run.
    */
-  export const ClockObservationEpochs = 5
+  export const ClockObservationEpochs = 3
 
   /** Economic epochs each later await observes: the next one to open. */
   export const NextEconomicEpoch = 1
