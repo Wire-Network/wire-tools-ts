@@ -4,15 +4,15 @@
 consensus and stops while paused. The economic clock (`economycfg` / `economystate`) opens epochs on
 a fixed wall-clock grid through the batch operators' `tickeconomy` crank; emissions accrue and pay,
 and collateral withdrawals mature, on it. The flow runs consensus at 60 s and the economic clock at
-180 s, so consensus advances about three times per economic epoch. A withdrawal requested as an
-economic epoch opens passes its two consensus epochs (120 s) about one consensus epoch before the
-next economic tick (180 s).
+240 s, so consensus advances about four times per economic epoch. A withdrawal requested as an
+economic epoch opens passes its consensus guard within two 90 s effective consensus epochs (180 s),
+a consensus epoch before the next economic tick (240 s).
 
 Each phase group asserts its own claim, so a failure names the phase:
 
 1. **ClocksIndependent** — `economycfg` and `epochcfg` carry the resolved durations, every economic
-   epoch is a pay epoch and `t5state` starts on the economic grid. Five economic epochs open, each at
-   `start_time + (N - 1) × 180 s`, spanning 180 s. Between the first and the last (720 s) consensus
+   epoch is a pay epoch and `t5state` starts on the economic grid. Three economic epochs open, each at
+   `start_time + (N - 1) × 240 s`, spanning 240 s. Between the first and the last (480 s) consensus
    advances at least `floor(window / 90 s)` epochs, and more than the economic clock does. Every
    economic epoch writes one `epochlog` row that spent its period (a positive `compute_amount`;
    `total_emission` is the period budget even when nothing is spent), with consecutive payment
@@ -22,8 +22,8 @@ Each phase group asserts its own claim, so a failure names the phase:
    withdraws 0.5 WIRE as an economic epoch opens. The queue row's `eligible_at_economic_epoch` and
    `eligible_at_consensus_epoch` are each two epochs past the request. The queue is flushed only on
    economic ticks, so once consensus reaches its field the flow waits for the next economic epoch.
-   Consensus reaches its field within two 60 s epochs (120 s) of the request, and that economic
-   epoch opens 180 s after the one the request followed. It must open before
+   Consensus reaches its field within two effective consensus epochs (180 s) of the request, and
+   that economic epoch opens 240 s after the one the request followed. It must open before
    `eligible_at_economic_epoch`, so its flush ran with only the consensus guard passed; after it the
    row is still queued and nothing is credited. If it opens at the economic field instead, the flow
    fails rather than pass without exercising the economic wait. The remit claim is credited only
@@ -48,16 +48,16 @@ Each phase group asserts its own claim, so a failure names the phase:
 
 ## Timing
 
-Waits derive from `ProtocolTiming`: one economic epoch is 180 + 30 s, one consensus epoch 60 + 30 s.
+Waits derive from `ProtocolTiming`: one economic epoch is 240 + 30 s, one consensus epoch 60 + 30 s.
 
 | Phase group | Typical | Longest Step ceiling |
 | --- | --- | --- |
-| ClocksIndependent | 12-15 min (five economic epochs) | 1290 s (the five-epoch await) |
-| WithdrawalWaitsOnBothClocks | 16-21 min (two requests, two to three economic epochs each) | 870 s (each remit-claim verify) |
-| HeldEmissions | 9-12 min (about three economic epochs) | 450 s (the envelope round trip and each economic-epoch await) |
-| AndonCord | 3-4 min (one economic epoch) | 450 s (the economic-epoch await) |
+| ClocksIndependent | 8-12 min (three economic epochs) | 1110 s (the three-epoch await) |
+| WithdrawalWaitsOnBothClocks | 21-28 min (two requests, two to three economic epochs each) | 1110 s (each remit-claim verify) |
+| HeldEmissions | 12-16 min (about three economic epochs) | 570 s (each economic-epoch await and the hold and release awaits) |
+| AndonCord | 4-5 min (one economic epoch) | 570 s (the economic-epoch await) |
 
-With the bootstrap the flow takes about 55 minutes.
+With the bootstrap the flow takes about 62 minutes.
 
 ## Running
 
@@ -70,7 +70,7 @@ node scripts/run-flow.mjs flow-economic-clock \
 node scripts/flow-heartbeat-monitor.mjs --cluster-path <same-cluster-path> --expect-epoch-freeze
 ```
 
-The second withdrawal pauses consensus for about six minutes on purpose, so arm the monitor with
+The second withdrawal pauses consensus for about eight minutes on purpose, so arm the monitor with
 `--expect-epoch-freeze`. While it is paused the elected operator's `chkcons` is refused with
 `epoch advancement is paused`.
 

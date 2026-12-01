@@ -297,7 +297,7 @@ export namespace EconomicClockSteps {
     return paid
   }
 
-  // ── Verify: consensus advances about three times per economic epoch ──────
+  // ── Verify: consensus advances about four times per economic epoch ───────
 
   /**
    * Assert consensus advanced, between the observation's first and last economic epoch, at least
