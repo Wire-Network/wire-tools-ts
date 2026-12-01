@@ -35,7 +35,7 @@ import Fs from "node:fs"
 import Path from "node:path"
 
 import { ethers } from "ethers"
-import { range } from "lodash"
+import { identity, maxBy, range } from "lodash"
 import { SlugName } from "@wireio/sdk-core"
 
 import { EthereumWallet } from "../../clients/ethereum/EthereumWallet.js"
@@ -172,9 +172,15 @@ export namespace EthereumSyndicationTool {
     toleranceBps: bigint
   }
 
-  /** ERC-20 events used to verify a pool payment's receipt. */
+  /**
+   * liqETH events used to verify a pool payment: the ERC-20 transfer in its receipt, and the
+   * `RewardsERC20` events that change the rate, whose `newIndex` sets the rate it settled at.
+   */
   export enum LiqEthEvent {
-    Transfer = "Transfer"
+    Transfer = "Transfer",
+    IndexIncreased = "IndexIncreased",
+    IndexDecreased = "IndexDecreased",
+    ValueShiftedFrom = "ValueShiftedFrom"
   }
 
   /** The first block an event scan covers — the whole cluster chain. */
@@ -851,11 +857,54 @@ export namespace EthereumSyndicationTool {
     source: EthereumOutpostSource<C>,
     blockTag: ethers.BlockTag
   ): Promise<LiqEthRate> {
-    const token = loadLiqEthToken(source, providerOf(source))
+    return readTokenRate(loadLiqEthToken(source, providerOf(source)), blockTag)
+  }
+
+  /**
+   * {@link readLiqEthRate} off an already loaded token — the form a reader that holds the token
+   * for other reads uses. A READ.
+   *
+   * @param token - The liqETH token ({@link loadLiqEthToken}).
+   * @param blockTag - The block to read at.
+   * @returns The index and its unit.
+   */
+  async function readTokenRate(
+    token: LiqEthTokenView,
+    blockTag: ethers.BlockTag
+  ): Promise<LiqEthRate> {
     return {
       index: await token.index({ blockTag }),
       unit: await token.unit({ blockTag })
     }
+  }
+
+  /**
+   * liqETH's share rate when a log of its block was emitted — the rate a transfer settled at: the
+   * parent block's rate, its index replaced by the `newIndex` of the last `IndexIncreased`,
+   * `IndexDecreased` or `ValueShiftedFrom` the token emitted earlier in the block, by log index
+   * (`unit` is constant). Mints and burns emit no index and are not replayed. A READ.
+   *
+   * @param token - The liqETH token ({@link loadLiqEthToken}).
+   * @param log - The log to read the rate at (its block and log index).
+   * @returns The index and its unit at that log.
+   */
+  async function readTokenRateAtLog(
+    token: LiqEthTokenView & ethers.BaseContract,
+    log: ethers.Log
+  ): Promise<LiqEthRate> {
+    const parentRate = await readTokenRate(token, log.blockNumber - 1),
+      indexChanges = await token.queryFilter(
+        [[LiqEthEvent.IndexIncreased, LiqEthEvent.IndexDecreased, LiqEthEvent.ValueShiftedFrom]],
+        log.blockNumber,
+        log.blockNumber
+      ),
+      lastChange = maxBy(
+        indexChanges.filter(change => change.index < log.index),
+        change => change.index
+      )
+    return lastChange == null
+      ? parentRate
+      : { ...parentRate, index: BigInt(token.interface.parseLog(lastChange).args.newIndex) }
   }
 
   /**
@@ -911,7 +960,11 @@ export namespace EthereumSyndicationTool {
     }
   }
 
-  /** Verify the pool's payment against the actual token transfer in its receipt. */
+  /**
+   * Verify the pool's payment against the actual token transfer in its receipt: its value is the
+   * payment's `nativeAmount`, or up to {@link liqEthShareRoundingLossWei} below it at the liqETH rate
+   * the transfer settled at ({@link readTokenRateAtLog}) — never over it.
+   */
   async function assertDesyndicationTransfer<C extends ClusterBuildContext>(
     source: EthereumOutpostSource<C>,
     pool: ReturnType<typeof loadSyndicationPool>,
@@ -927,26 +980,52 @@ export namespace EthereumSyndicationTool {
       tokenAddress = ethers.getAddress(await token.getAddress()),
       poolAddress = ethers.getAddress(await pool.getAddress()),
       transferTopic = token.interface.getEvent(LiqEthEvent.Transfer).topicHash,
-      transfers = receipt.logs
-        .filter(
-          event =>
-            ethers.getAddress(event.address) === tokenAddress &&
-            event.topics[0] === transferTopic
-        )
-        .map(event => token.interface.parseLog(event))
-        .filter(
-          event =>
-            ethers.getAddress(event.args.from) === poolAddress &&
-            ethers.getAddress(event.args.to) ===
+      nativeAmount = BigInt(payment.args.nativeAmount),
+      tokenTransfers = receipt.logs.filter(
+        event =>
+          ethers.getAddress(event.address) === tokenAddress &&
+          event.topics[0] === transferTopic
+      ),
+      transfers = (
+        await mapSeries(tokenTransfers, async event => {
+          const transfer = token.interface.parseLog(event),
+            value = BigInt(transfer.args.value)
+          return (
+            ethers.getAddress(transfer.args.from) === poolAddress &&
+            ethers.getAddress(transfer.args.to) ===
               ethers.getAddress(payment.args.recipient) &&
-            BigInt(event.args.value) === BigInt(payment.args.nativeAmount)
-        )
+            value <= nativeAmount &&
+            nativeAmount - value <=
+              liqEthShareRoundingLossWei(await readTokenRateAtLog(token, event))
+          )
+        })
+      ).filter(identity)
     Assert.strictEqual(
       transfers.length,
       1,
       `EthereumSyndicationTool: expected exactly one matching liqETH transfer for request ` +
         `${payment.args.requestId}, found ${transfers.length}`
     )
+  }
+
+  /**
+   * The most wei a liqETH transfer can move short of its value at `rate` (it never moves more) —
+   * pure. `RewardsERC20._update` moves `floor(value · totalShares / totalPooledEth)` shares and emits
+   * `from`'s balance reduction, so the shortfall is under one share's worth plus one wei. `index` is
+   * `floor(totalPooledEth · unit / totalShares)`, so a share is worth less than `(index + 1) / unit`
+   * wei and the shortfall is at most `floor(index / unit) + 1`: `ceil(index / unit)`, or one more
+   * when `unit` divides `index`, since the floored index can hide a share worth just over a whole wei.
+   *
+   * @param rate - The share rate the transfer ran at.
+   * @returns The bound, in wei.
+   * @throws If the rate's `unit` is not positive.
+   */
+  export function liqEthShareRoundingLossWei(rate: LiqEthRate): bigint {
+    Assert.ok(
+      rate.unit > 0n,
+      `EthereumSyndicationTool: liqETH unit ${rate.unit} is not positive`
+    )
+    return rate.index / rate.unit + 1n
   }
 
   /**

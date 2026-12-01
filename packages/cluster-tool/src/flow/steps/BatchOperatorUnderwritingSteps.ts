@@ -421,7 +421,7 @@ export namespace BatchOperatorUnderwritingSteps {
    * @param name - Step name.
    * @param description - Step description.
    * @param options - Step options (above the request budget).
-   * @param amount - The envelope's syndicated total.
+   * @param amount - The syndicated amount ({@link findRecordedEnvelope} matches its credit).
    * @param after - The epoch the envelope must follow, or `null` for the first.
    * @param epoch - Where the envelope's epoch is recorded.
    * @param request - Where its request id is recorded.
@@ -466,11 +466,22 @@ export namespace BatchOperatorUnderwritingSteps {
   }
 
   /**
-   * The envelope a syndication of `amount` landed in: after the `floor` epoch, with exactly
-   * that syndicated total and an issued request.
+   * Depot units a syndication's credit may fall short of its amount: one. The Ethereum pool credits
+   * the liqETH it measured arriving, floored to the depot frame, and a liqETH transfer falls short of
+   * its value by at most `EthereumSyndicationTool.liqEthShareRoundingLossWei` of the rate it ran at
+   * (`floor(index / unit) + 1` wei, 2 wei while a share is worth under 2 wei). One unit stays correct
+   * while that bound is at most one depot unit (`Steps.mockShadowBacking.EthereumWeiPerDepotUnit`
+   * wei), that is while a liqETH share is worth under one depot unit; raising this allows more loss.
+   */
+  export const SyndicationCreditRoundingLoss = 1n
+
+  /**
+   * The envelope a syndication of `amount` landed in: after the `floor` epoch, with an issued
+   * request and a syndicated total of the credit the outpost recorded for it — `amount`, or up to
+   * {@link SyndicationCreditRoundingLoss} below it.
    *
    * @param envelopes - The pair's envelope rows.
-   * @param amount - The syndicated total.
+   * @param amount - The syndicated amount.
    * @param floor - The epoch the envelope must follow (-1 for none).
    * @return The envelope, or nothing yet.
    */
@@ -482,7 +493,8 @@ export namespace BatchOperatorUnderwritingSteps {
     return envelopes.find(
       row =>
         row.epoch_index > floor &&
-        BigInt(row.synd_total) === amount &&
+        BigInt(row.synd_total) <= amount &&
+        amount - BigInt(row.synd_total) <= SyndicationCreditRoundingLoss &&
         WireSyndicationTool.isRequestIssued(row)
     )
   }
