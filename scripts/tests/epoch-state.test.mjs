@@ -5,11 +5,15 @@ import {
   chainCodename,
   chainEpochConfigs,
   chainEpochDurations,
-  chainEpochIndices,
   chainEpochStates,
+  chainOutpostConsensus,
+  chainsToKeepDue,
   EpochStateRowLimit,
+  isCurrentEpochDecided,
+  isIdleChainState,
+  expectedChainEpochIndices,
   kvRowValue,
-  leastChainEpochAdvance
+  timePointMs
 } from "../common/epoch-state.mjs"
 
 /** A packed slug_name chain code, as a per-chain `sysio.epoch` row renders it. */
@@ -79,29 +83,74 @@ test("a cluster config's chain durations are its outpostEpochDurationSec, else n
   Assert.deepEqual(chainEpochDurations(null), {})
 })
 
-test("the epoch gate reads each expected chain's index once every one has a row", () => {
+test("the epoch gate reads each expected chain's own index once every one has a row", () => {
   const states = { ETHEREUM: { current_epoch_index: 7 }, SOLANA: { current_epoch_index: 3 } }
-  Assert.deepEqual(chainEpochIndices(states, ["ETHEREUM", "SOLANA"]), { ETHEREUM: 7, SOLANA: 3 })
-  Assert.deepEqual(chainEpochIndices(states, ["ETHEREUM"]), { ETHEREUM: 7 })
+  Assert.deepEqual(expectedChainEpochIndices(states, ["ETHEREUM", "SOLANA"]), { ETHEREUM: 7, SOLANA: 3 })
+  Assert.deepEqual(expectedChainEpochIndices(states, ["ETHEREUM"]), { ETHEREUM: 7 })
 })
 
 test("the epoch gate reads null while an expected chain has no row, or none is expected", () => {
   const ethereumOnly = { ETHEREUM: { current_epoch_index: 7 } }
-  Assert.equal(chainEpochIndices(ethereumOnly, ["ETHEREUM", "SOLANA"]), null)
-  Assert.equal(chainEpochIndices(ethereumOnly, []), null)
-  Assert.equal(chainEpochIndices(null, ["ETHEREUM"]), null)
+  Assert.equal(expectedChainEpochIndices(ethereumOnly, ["ETHEREUM", "SOLANA"]), null)
+  Assert.equal(expectedChainEpochIndices(ethereumOnly, []), null)
+  Assert.equal(expectedChainEpochIndices(null, ["ETHEREUM"]), null)
 })
 
-test("the epoch gate advances only once every chain is past its own baseline", () => {
-  const baseline = { ETHEREUM: 10, SOLANA: 3 }
-  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 10, SOLANA: 3 }), 0)
-  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 11, SOLANA: 4 }), 1)
-  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 12, SOLANA: 5 }), 2)
+/** A zero `time_point`: no traffic. */
+const NoTraffic = "1970-01-01T00:00:00.000"
+
+test("a time_point parses as UTC with or without a zone suffix; zero is the epoch; junk is null", () => {
+  Assert.equal(timePointMs("2026-10-01T00:00:00.000"), Date.UTC(2026, 9, 1))
+  Assert.equal(timePointMs("2026-10-01T00:00:00.000Z"), Date.UTC(2026, 9, 1))
+  Assert.equal(timePointMs("2026-10-01T02:00:00.000+02:00"), Date.UTC(2026, 9, 1))
+  Assert.equal(timePointMs(NoTraffic), 0)
+  ;["", "invalid", null, undefined, 5].forEach(cell => Assert.equal(timePointMs(cell), null))
 })
 
-test("a skewed index never passes the gate while one chain stands still", () => {
-  // Ethereum stays at 10 while Solana moves from 3 to 4: Ethereum made no progress.
-  const baseline = { ETHEREUM: 10, SOLANA: 3 }
-  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 10, SOLANA: 4 }), 0)
-  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 14, SOLANA: 3 }), 0)
+test("a started chain with a zero due_at is idle; traffic, genesis or no row is not", () => {
+  Assert.equal(isIdleChainState({ current_epoch_index: 3, due_at: NoTraffic }), true)
+  Assert.equal(isIdleChainState({ current_epoch_index: 3, due_at: "2026-10-01T00:01:00.000" }), false)
+  Assert.equal(isIdleChainState({ current_epoch_index: 0, due_at: NoTraffic }), false)
+  Assert.equal(isIdleChainState(undefined), false)
+})
+
+test("a due_at that is absent or does not parse is unknown traffic, never idle", () => {
+  Assert.equal(isIdleChainState({ current_epoch_index: 3 }), false)
+  Assert.equal(isIdleChainState({ current_epoch_index: 3, due_at: "not a time" }), false)
+  Assert.equal(isIdleChainState({ current_epoch_index: 3, due_at: 0 }), false)
+  Assert.deepEqual(chainsToKeepDue({ ETHEREUM: { current_epoch_index: 3 } }, ["ETHEREUM"]), [])
+})
+
+test("outpcons rows are keyed by chain with a numeric decided epoch", () => {
+  const consensus = chainOutpostConsensus([
+    { key: { chain_code: EthereumCode }, value: { chain_code: EthereumCode, epoch_index: "4" } },
+    { chain_code: SolanaCode, epoch_index: 2 },
+    { chain_code: "bogus", epoch_index: 1 },
+    { chain_code: EthereumCode }
+  ])
+  Assert.deepEqual(Object.keys(consensus).sort(), ["ETHEREUM", "SOLANA"])
+  Assert.equal(consensus.ETHEREUM.epoch_index, 4)
+  Assert.equal(consensus.SOLANA.epoch_index, 2)
+})
+
+test("a chain's current epoch is decided once outpcons records its winner, or a later one", () => {
+  Assert.equal(isCurrentEpochDecided({ current_epoch_index: 4 }, { epoch_index: 4 }), true)
+  Assert.equal(isCurrentEpochDecided({ current_epoch_index: 4 }, { epoch_index: 5 }), true)
+  Assert.equal(isCurrentEpochDecided({ current_epoch_index: 4 }, { epoch_index: 3 }), false)
+  Assert.equal(isCurrentEpochDecided({ current_epoch_index: 1 }, undefined), false)
+  Assert.equal(isCurrentEpochDecided(undefined, { epoch_index: 3 }), false)
+})
+
+test("the gate keeps due every expected idle, unpaused chain and no other", () => {
+  const states = {
+    ETHEREUM: { current_epoch_index: 3, due_at: NoTraffic },
+    SOLANA: { current_epoch_index: 5, due_at: NoTraffic, is_paused: true }
+  }
+  Assert.deepEqual(chainsToKeepDue(states, ["ETHEREUM", "SOLANA"]), ["ETHEREUM"])
+  Assert.deepEqual(chainsToKeepDue({ ...states, SOLANA: { current_epoch_index: 5, due_at: NoTraffic } }, ["SOLANA", "ETHEREUM"]), [
+    "SOLANA",
+    "ETHEREUM"
+  ])
+  Assert.deepEqual(chainsToKeepDue({ ETHEREUM: { current_epoch_index: 3, due_at: "2026-10-01T00:01:00.000" } }, ["ETHEREUM"]), [])
+  Assert.deepEqual(chainsToKeepDue({}, ["ETHEREUM"]), [])
 })

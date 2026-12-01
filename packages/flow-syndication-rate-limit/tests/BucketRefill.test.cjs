@@ -31,6 +31,40 @@ function bucketAt(level, seconds) {
   }
 }
 
+/** B's item, unreleased: what a syndication still holds is never yield. */
+const PendingSyndication = {
+  id: "5",
+  kind: "SYNDICATION",
+  amount: String(Constants.AmountB),
+  remaining: String(Constants.AmountB)
+}
+
+/**
+ * The 1-lamport LIQ_YIELD a relay's paced crank can put into the envelope: absent, released (whole into
+ * `released`, its item erased) or still held (its item left, nothing in `released`).
+ */
+const Yields = {
+  "no yield": { total: 0n, released: 0n, items: [] },
+  "a released 1-lamport yield": { total: 1n, released: 1n, items: [] },
+  "a held 1-lamport yield": {
+    total: 1n,
+    released: 0n,
+    items: [{ id: "4", kind: "YIELD", amount: "1", remaining: "1" }]
+  }
+}
+
+/** A genuine release error: the syndications released one base unit fewer or more than the check expects. */
+const ReleaseErrors = [-1n, 1n]
+
+/** Serve the scenario envelope, whose syndications released `syndicated`, beside `yieldState`, and its items. */
+function serveEnvelope(syndicated, yieldState = Yields["no yield"]) {
+  mock.method(WireSyndicationTool, "readEnvelope", async () => ({
+    released: String(syndicated + yieldState.released),
+    yield_total: String(yieldState.total)
+  }))
+  mock.method(WireSyndicationTool, "readItems", async () => [PendingSyndication, ...yieldState.items])
+}
+
 const Synd = "sysio.synd",
   R = Constants.Refill,
   // The shared envelope showed nothing released at this block; each traced transaction lands in its own later block.
@@ -119,12 +153,15 @@ function stateOf(released) {
   return { released, balanceA, balanceB: released - balanceA }
 }
 
-/** Serve the n-th bucket read `bucketAtRead(n)`, and `state` for every envelope and balance read. */
-function mockState(bucketAtRead, state) {
+/**
+ * Serve the n-th bucket read `bucketAtRead(n)`, and `state` for every envelope and balance read: the envelope's
+ * syndications released `state.released`, beside `yieldState`.
+ */
+function mockState(bucketAtRead, state, yieldState = Yields["no yield"]) {
   let read = 0
   mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
     account === Constants.UserA.account ? state.balanceA : state.balanceB)
-  mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(state.released) }))
+  serveEnvelope(state.released, yieldState)
   return mock.method(WireSyndicationTool, "readBucket", async () => bucketAtRead(read++))
 }
 
@@ -185,8 +222,8 @@ function runSharedEnvelope(released, head) {
     released: String(released)
   }))
   mock.method(WireSyndicationTool, "readItems", async () => [
-    { pubkey: Constants.UserA.account, id: 1 },
-    { pubkey: Constants.UserB.account, id: 2 }
+    { pubkey: Constants.UserA.account, id: 1, kind: "SYNDICATION" },
+    { pubkey: Constants.UserB.account, id: 2, kind: "SYNDICATION" }
   ])
   mock.method(SyndicationScenario, "publicKey", (_ctx, user) => user.account)
   return { ctx, run: () => runStep(ctx, "shared-envelope") }
@@ -255,8 +292,11 @@ test("first-burst-exact refuses a block the node has not traced", async () => {
 
 // --- refill-exact: the replay from the first burst through the snapshot's tick ---
 
-/** Plan `refill-exact` over `transactions`, the n-th bucket read returning `bucketAtRead(n)` and the rest `state`. */
-function planRefill(transactions, bucketAtRead, state) {
+/**
+ * Plan `refill-exact` over `transactions`, the n-th bucket read returning `bucketAtRead(n)` and the rest `state`
+ * beside `yieldState`.
+ */
+function planRefill(transactions, bucketAtRead, state, yieldState) {
   const ctx = chainContext(transactions)
   ctx.outputs.set(Constants.Epoch, 1)
   ctx.outputs.set(Constants.FirstBurst, {
@@ -264,7 +304,7 @@ function planRefill(transactions, bucketAtRead, state) {
     lastRefill: tickAt(FirstTick),
     receipts: [receipt(Constants.Burst)]
   })
-  return { ctx, bucketReads: mockState(bucketAtRead, state), run: () => runStep(ctx, "refill-exact") }
+  return { ctx, bucketReads: mockState(bucketAtRead, state, yieldState), run: () => runStep(ctx, "refill-exact") }
 }
 
 // 40 s refills past A's overflow, so B receives the rest; 150 s saturates at one burst.
@@ -412,10 +452,16 @@ const Refill = releases(FirstTick + 25, [Constants.Overflow]),
   Capped = Constants.Burst - Remaining
 
 /**
+/**
  * Plan `burst-drained` over `transactions` after the partial refill, the n-th bucket read returning
- * `bucketAtRead(n)` and the intake complete.
+ * `bucketAtRead(n)`, blocks the node has `traced`, and the intake complete: an envelope whose syndications
+ * released it off by `error`, beside `yieldState`.
  */
-function planDrained(transactions, bucketAtRead, traced) {
+function planDrained(
+  transactions,
+  bucketAtRead,
+  { traced = () => true, yieldState = Yields["no yield"], error = 0n } = {}
+) {
   const ctx = chainContext([Burst, Refill, ...transactions], traced)
   ctx.outputs.set(Constants.Epoch, 1)
   ctx.outputs.set(Constants.FirstBurst, {
@@ -424,14 +470,18 @@ function planDrained(transactions, bucketAtRead, traced) {
     receipts: [receipt(Constants.Burst)]
   })
   return {
-    bucketReads: mockState(bucketAtRead, stateOf(Constants.Intake)),
+    bucketReads: mockState(
+      bucketAtRead,
+      { ...stateOf(Constants.Intake), released: Constants.Intake + error },
+      yieldState
+    ),
     run: () => runStep(ctx, "burst-drained")
   }
 }
 
-/** Run `burst-drained` over `transactions` after the partial refill, with `bucket` read and the intake complete. */
-function runDrained(transactions, bucket, traced) {
-  return planDrained(transactions, () => bucket, traced).run()
+/** Run `burst-drained` over `transactions` after the partial refill, with `bucket` read and `planDrained`'s options. */
+function runDrained(transactions, bucket, options) {
+  return planDrained(transactions, () => bucket, options).run()
 }
 
 const Drained = {
@@ -480,10 +530,46 @@ for (const [name, [transactions, bucket, error]] of Object.entries(Refused))
 
 test("burst-drained refuses a block the node has not traced", async () => {
   await Assert.rejects(
-    () => runDrained([releases(225, [Remaining])], bucketAt(Capped, 225), number => number !== IntakeBlock + 3),
+    () => runDrained([releases(225, [Remaining])], bucketAt(Capped, 225), { traced: number => number !== IntakeBlock + 3 }),
     /no trace of block 103/
   )
 })
+
+// --- a yield beside the syndications: it releases with no `logrelease` and no bucket tick ---
+
+// The replay sees only the traced syndication releases, so the snapshot compares the syndications' release.
+for (const [name, yieldState] of Object.entries(Yields)) {
+  test(`refill-exact compares only the syndications' release: ${name}`, async () => {
+    const { run } = planRefill(
+      [Burst, releases(FirstTick + 10, [10n * R])],
+      () => bucketAt(0, FirstTick + 10),
+      stateOf(Constants.Burst + 10n * R),
+      yieldState
+    )
+    await run()
+  })
+  for (const error of ReleaseErrors)
+    test(`refill-exact refuses a release off by ${error}: ${name}`, async () => {
+      const released = Constants.Burst + 10n * R,
+        { run } = planRefill(
+          [Burst, releases(FirstTick + 10, [10n * R])],
+          () => bucketAt(0, FirstTick + 10),
+          { ...stateOf(released), released: released + error },
+          yieldState
+        )
+      await Assert.rejects(run, { actual: released + error, expected: released })
+    })
+  test(`burst-drained compares only the syndications' release: ${name}`, async () => {
+    await runDrained([releases(225, [Remaining])], bucketAt(Capped, 225), { yieldState })
+  })
+  for (const error of ReleaseErrors)
+    test(`burst-drained refuses a release off by ${error}: ${name}`, async () => {
+      await Assert.rejects(
+        () => runDrained([releases(225, [Remaining])], bucketAt(Capped, 225), { yieldState, error }),
+        { actual: Constants.Intake + error, expected: Constants.Intake }
+      )
+    })
+}
 
 // --- both replay checks: a snapshot of a pending block ---
 

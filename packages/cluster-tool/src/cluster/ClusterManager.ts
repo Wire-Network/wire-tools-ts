@@ -311,12 +311,26 @@ export namespace ClusterManager {
 
   /**
    * Start an existing cluster from saved state. Resolves once every daemon is
-   * up and the epoch is confirmed advancing; daemons keep running until the
-   * process exits (Ctrl+C → `ProcessManager`'s SIGINT teardown). Produces NO
-   * `Report` — a plain launcher; the cluster's own logs under
-   * `<cluster-path>/logs/` are the observable surface. Supports only clusters
+   * up and every outpost chain has decided an epoch after the relaunch; daemons
+   * keep running until the process exits (Ctrl+C → `ProcessManager`'s SIGINT
+   * teardown). Produces NO `Report` — a plain launcher; the cluster's own logs
+   * under `<cluster-path>/logs/` are the observable surface. Supports only clusters
    * produced by `wire-cluster-tool create` — flow-run clusters are ephemeral
    * and never persist `cluster-state.json` / `cluster-keys.json`.
+   *
+   * The relaunch epoch gate WRITES to the depot on a local cluster: epochs are
+   * depot-paced and an idle chain never advances, so the gate gives every idle
+   * chain still in the epoch it started in traffic through the keep-due pump
+   * (`EpochAdvanceSteps.keepChainsDue` pushing `sysio.epoch::notetraffic`, signed
+   * `sysio.msgch@active` through the unlocked kiod wallet — the key behind
+   * `sysio@active`), none once it has advanced, and waits until each
+   * chain's `sysio.msgch::outpcons` records a winner past the epoch it was in
+   * when the gate started: an epoch decided before shutdown lets `chkcons`
+   * advance the chain on that old consensus, so only a later winner proves the
+   * outpost answered an envelope built after the relaunch
+   * (`EpochAdvanceSteps.awaitEpochIndicesAdvanced`). An external-outpost
+   * cluster (`config.externalOutposts`) skips the gate, so `run` writes nothing
+   * there: its success condition is head-block advance alone.
    *
    * @param config - The loaded `cluster-config.json`.
    * @throws If the cluster is still running, ports have been reclaimed since
@@ -422,17 +436,23 @@ export namespace ClusterManager {
       return
     }
 
+    // Depot-paced epochs: an idle chain never advances, so the gate gives every
+    // idle chain that has not advanced yet traffic (the keep-due pump's
+    // `sysio.epoch::notetraffic`, signed `sysio.msgch@active` — a write, made on a
+    // local cluster only; the external branch above returned before it) and waits
+    // for each to decide an epoch past its index now, which only an outpost
+    // answering a post-relaunch envelope does.
     log.info("[cluster] verifying every outpost chain's epoch-advance liveness")
     const startIndices = await Steps.contracts.sysio.epoch.readCurrentEpochIndices(ctx)
     try {
-      await Steps.epochAdvance.awaitEpochIndicesAdvanced(ctx, startIndices)
+      await Steps.epochAdvance.awaitEpochIndicesAdvanced(ctx, startIndices, controller.signal)
     } catch (error) {
       log.error(
         `[cluster] epoch-advance liveness check failed: ${error instanceof Error ? error.message : String(error)}`
       )
       throw error
     }
-    log.info("[cluster] every outpost chain's epoch advances — cluster is live")
+    log.info("[cluster] every outpost chain decided an epoch after the relaunch — cluster is live")
   }
 
   /** Stop every managed process (graceful, or force-kill when `forceKill`). */

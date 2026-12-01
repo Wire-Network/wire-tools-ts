@@ -417,7 +417,9 @@ export namespace BatchOperatorUnderwritingSteps {
    * request. A held state is not required: the operators may bond and release it before the
    * first read. Only `sysio.synd::crank` issues a request, and while nothing is in play the
    * role cranks every {@link OperatorDaemonTool.UnderwriterIdleCrankIntervalMs}, hence the
-   * budget. Its custody attestation is checked by the custody Steps, which wait for it.
+   * budget. Its custody attestation is checked by the custody Steps, which wait for it. The
+   * syndication is an outpost → depot message, so the wait adds no traffic: the relays report
+   * the outpost's backlog to the depot (`sysio.msgch::reportqueue`), which makes `chain` due.
    *
    * @param actor - Report actor.
    * @param name - Step name.
@@ -442,7 +444,7 @@ export namespace BatchOperatorUnderwritingSteps {
     after: OutputKey<number> | null,
     epoch: OutputKey<number>,
     request: WireSyndicationTool.RequestKey,
-    chain: string = SyndicationScenario.Chain,
+    chain: Constants.OutpostChainCodename = SyndicationScenario.Chain,
     token: string = SyndicationScenario.Token
   ): ClusterBuildStep {
     return verifyStep(
@@ -450,6 +452,7 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
+        // Traffic: the syndication's own message on the outpost, reported as its backlog.
         const floor = after == null ? -1 : ctx.outputs.assert(after),
           [syndicatedTotal, roundingLoss] = match(amount)
             .with(P.bigint, planned => [planned, SyndicationCreditRoundingLoss])
@@ -527,7 +530,11 @@ export namespace BatchOperatorUnderwritingSteps {
    * attestation of its latest liq sequence, then read the pool between two identical
    * `GlobalState` readings. The newest attestation's `total_syndicated` then names the pool's
    * custody: a yield claim lands in the pool before any envelope carries its `LIQ_YIELD`, so
-   * reading earlier compares the pool against a stale total.
+   * reading earlier compares the pool against a stale total. The attestations travel Solana →
+   * depot, so the wait adds no traffic: the syndications queue theirs on the outpost, the relays'
+   * `report_liq_yield` crank, run at most once per chain minimum whether or not the chain advances,
+   * queues the yield their own claims leave unreported, and the relays report that backlog to the
+   * depot (`sysio.msgch::reportqueue`), which makes Solana due.
    *
    * @param ctx - The build context.
    * @param label - What the poll is for (timeout message).
@@ -597,28 +604,38 @@ export namespace BatchOperatorUnderwritingSteps {
     return found
   }
 
-  /** Assert `request`'s coverage is `amount` rounded up to the bond increment. */
+  /**
+   * Assert the envelope recorded at `epoch` syndicates exactly `amount`, and `request`'s coverage
+   * is that total plus the envelope's yield, rounded up to the bond increment, as `sysio.synd`
+   * requests it: a relay's `LIQ_YIELD` report may share the syndication's envelope.
+   */
   async function assertCovered(
     ctx: ClusterBuildContext,
+    epoch: OutputKey<number>,
     request: WireSyndicationTool.RequestKey,
     amount: bigint
   ): Promise<void> {
+    const envelope = await SyndicationScenario.readEnvelope(ctx, epoch),
+      syndicated = BigInt(envelope.synd_total),
+      { covered } = await WireSyndicationTool.readRequest(
+        ctx,
+        ctx.outputs.assert(request)
+      )
     Assert.strictEqual(
-      BigInt(
-        (
-          await WireSyndicationTool.readRequest(
-            ctx,
-            ctx.outputs.assert(request)
-          )
-        ).covered
-      ),
-      SyndicationScenario.coveredOf(amount)
+      syndicated,
+      amount,
+      `the epoch ${envelope.epoch_index} envelope syndicates ${syndicated}, not ${amount}`
+    )
+    Assert.strictEqual(
+      BigInt(covered),
+      SyndicationScenario.coveredOf(syndicated + BigInt(envelope.yield_total))
     )
   }
 
   /**
-   * Verify the first request's coverage rounds up to the bond increment, its custody
-   * attestation is persisted, and the pool equals the newest attested `total_syndicated`.
+   * Verify the first request's coverage is its envelope's syndication and yield rounded up to the
+   * bond increment, its custody attestation is persisted, and the pool equals the newest attested
+   * `total_syndicated`.
    *
    * @param actor - Report actor.
    * @param name - Step name.
@@ -639,7 +656,12 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
-        await assertCovered(ctx, plan.firstRequest, plan.amount)
+        await assertCovered(
+          ctx,
+          plan.firstEpoch,
+          plan.firstRequest,
+          plan.amount
+        )
         const observation = await readSettledCustody(ctx, name)
         await findUserAttestation(
           ctx,
@@ -677,7 +699,12 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
-        await assertCovered(ctx, plan.secondRequest, plan.laterAmount)
+        await assertCovered(
+          ctx,
+          plan.secondEpoch,
+          plan.secondRequest,
+          plan.laterAmount
+        )
         const observation = await readSettledCustody(ctx, name),
           first = await findUserAttestation(
             ctx,
@@ -864,14 +891,18 @@ export namespace BatchOperatorUnderwritingSteps {
   export interface ReleaseObservation {
     readonly first: SysioContracts.SysioSyndEnvelopeRowType
     readonly second: SysioContracts.SysioSyndEnvelopeRowType
+    /** What the second envelope released to its syndications, yield excluded. */
+    readonly secondReleased: bigint
     readonly userBalance: bigint
     readonly fees: bigint
   }
 
   /**
-   * Wait for the first envelope's full release, reading the user's balance and the fee pot
-   * between two reads of the second envelope that agree on its `released` — the operators may
-   * be releasing the second meanwhile.
+   * Wait until the first envelope released all of its syndication, reading the second
+   * envelope's items, the user's balance and the fee pot between two reads of the second
+   * envelope that agree on its `released` — the operators may be releasing the second
+   * meanwhile. A relay's `LIQ_YIELD` item may share either envelope; its release is excluded
+   * ({@link WireSyndicationTool.syndicationReleasedOf}).
    *
    * @param ctx - The build context.
    * @param label - What the poll is for (timeout message).
@@ -886,14 +917,26 @@ export namespace BatchOperatorUnderwritingSteps {
     return pollFor(
       `${label}: the first envelope is released`,
       async () => {
-        const first = await SyndicationScenario.readEnvelope(
-          ctx,
-          plan.firstEpoch
+        if (
+          (await SyndicationScenario.readSyndicationReleased(
+            ctx,
+            plan.firstEpoch
+          )) !== plan.amount
         )
-        if (BigInt(first.released) !== plan.amount) return null
-        const second = await SyndicationScenario.readEnvelope(
+          return null
+        const first = await SyndicationScenario.readEnvelope(
+            ctx,
+            plan.firstEpoch
+          ),
+          second = await SyndicationScenario.readEnvelope(
             ctx,
             plan.secondEpoch
+          ),
+          secondItems = await WireSyndicationTool.readItems(
+            ctx,
+            SyndicationScenario.Chain,
+            SyndicationScenario.Token,
+            ctx.outputs.assert(plan.secondEpoch)
           ),
           userBalance = await SyndicationScenario.readBalance(
             ctx,
@@ -902,7 +945,16 @@ export namespace BatchOperatorUnderwritingSteps {
           fees = await SyndicationScenario.readFees(ctx),
           again = await SyndicationScenario.readEnvelope(ctx, plan.secondEpoch)
         return BigInt(again.released) === BigInt(second.released)
-          ? { first, second, userBalance, fees }
+          ? {
+              first,
+              second,
+              secondReleased: WireSyndicationTool.syndicationReleasedOf(
+                second,
+                secondItems
+              ),
+              userBalance,
+              fees
+            }
           : null
       },
       DaemonEffectBudgetMs,
@@ -920,9 +972,9 @@ export namespace BatchOperatorUnderwritingSteps {
    * @param description - Step description.
    * @param options - Step options.
    * @param plan - The flow's plan.
-   * @param expectedSecondRelease - What the second envelope must have released at that
-   *   reading: `0n` for a flow that holds it back, or `null` (default) to accept nothing or
-   *   all of it, for a flow whose operators may already have bonded it.
+   * @param expectedSecondRelease - What the second envelope must have released to its
+   *   syndication at that reading: `0n` for a flow that holds it back, or `null` (default) to
+   *   accept nothing or all of it, for a flow whose operators may already have bonded it.
    * @return The verify Step.
    */
   export function planVerifyFirstRelease(
@@ -938,13 +990,9 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
-        const { first, second, userBalance, fees } = await readFirstRelease(
-            ctx,
-            name,
-            plan
-          ),
-          before = ctx.outputs.assert(plan.before),
-          secondReleased = BigInt(second.released)
+        const { first, second, secondReleased, userBalance, fees } =
+            await readFirstRelease(ctx, name, plan),
+          before = ctx.outputs.assert(plan.before)
         if (expectedSecondRelease == null)
           Assert.ok(
             secondReleased === 0n || secondReleased === plan.laterAmount,
@@ -996,10 +1044,10 @@ export namespace BatchOperatorUnderwritingSteps {
         await pollUntil(
           `${name}: the second envelope is released`,
           async () =>
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, plan.secondEpoch))
-                .released
-            ) === plan.laterAmount,
+            (await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              plan.secondEpoch
+            )) === plan.laterAmount,
           DaemonEffectBudgetMs,
           SyndicationScenario.PollMs
         )
@@ -1138,9 +1186,10 @@ export namespace BatchOperatorUnderwritingSteps {
     plan: Plan
   ): Promise<boolean> {
     return (
-      BigInt(
-        (await SyndicationScenario.readEnvelope(ctx, plan.parkedEpoch)).released
-      ) === plan.laterAmount
+      (await SyndicationScenario.readSyndicationReleased(
+        ctx,
+        plan.parkedEpoch
+      )) === plan.laterAmount
     )
   }
 

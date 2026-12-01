@@ -4,6 +4,7 @@ const { test } = require("node:test")
 const { SlugName, SysioContracts } = require("@wireio/sdk-core")
 const {
   createUniformOutpostEpochDurations,
+  mapOutpostChains,
   OutpostChainCodename,
   OutpostChainCodenames
 } = require("@wireio/cluster-tool-shared")
@@ -98,14 +99,15 @@ test("plans one phase group per phase, so a failure names its phase", () => {
   )
 })
 
-test("the clock-independence phase observes three economic epochs and asserts over that observation", () => {
+test("the clock-independence phase observes five economic epochs and asserts over that observation", () => {
   const { build, config } = planned(),
     observe = child(child(build, "ClocksIndependent"), "ObserveClocks"),
     [await_, ...verifies] = observe.steps
   Assert.deepEqual(await_.input, {
     kind: "WireEconomicClockTool.AwaitEconomicEpochsOpenedInput",
     count: Constants.ClockObservationEpochs,
-    observationName: Constants.ClockObservation
+    observationName: Constants.ClockObservation,
+    keepDueChains: OutpostChainCodenames
   })
   Assert.equal(
     await_.options.timeoutMs,
@@ -148,7 +150,7 @@ test("the producer's pay is recorded, claimed and verified, in that order, for t
 test("the first withdrawal is requested as an economic epoch opens and held by its economic wait", () => {
   const { build, config } = planned(),
     phase = child(child(build, "WithdrawalWaitsOnBothClocks"), "ConsensusGuardPassesFirst"),
-    [epoch, withdraw, eligibility, guard, flush, held, matures, flushed] = phase.steps
+    [epoch, withdraw, eligibility, guard, flush, held, economicWait, matures, flushed] = phase.steps
   Assert.equal(epoch.input.observationName, Constants.ConsensusFirstObservation)
   Assert.equal(withdraw.runner, WireCollateralTool.runWithdrawal)
   Assert.equal(withdraw.input.operatorLabel, Constants.WithdrawerLabel)
@@ -164,7 +166,8 @@ test("the first withdrawal is requested as an economic epoch opens and held by i
   Assert.deepEqual(flush.input, {
     kind: "WireEconomicClockTool.AwaitEconomicEpochsOpenedInput",
     count: Constants.NextEconomicEpoch,
-    observationName: Constants.ConsensusFirstFlushObservation
+    observationName: Constants.ConsensusFirstFlushObservation,
+    keepDueChains: []
   })
   Assert.equal(
     flush.options.timeoutMs,
@@ -184,7 +187,17 @@ test("the first withdrawal is requested as an economic epoch opens and held by i
   Assert.equal(matures.runner, WireCollateralTool.runVerifyRemitClaim)
   Assert.equal(matures.input.claim.amount, Constants.WithdrawAmount)
   Assert.equal(matures.options.timeoutMs, WireCollateralTool.remitClaimStepTimeoutMs(config))
-  Assert.equal(flushed.input.withdrawalName, Constants.ConsensusFirstWithdrawal)
+  Assert.equal(economicWait.runner, EconomicClockSteps.runAwaitWithdrawalWaitPassed)
+  Assert.equal(economicWait.input.wait, WithdrawalWait.economic)
+  Assert.equal(economicWait.input.withdrawalName, Constants.ConsensusFirstWithdrawal)
+  Assert.equal(
+    economicWait.options.timeoutMs,
+    EconomicClockSteps.withdrawalWaitStepTimeoutMs(config, WithdrawalWait.economic)
+  )
+  Assert.deepEqual(flushed.input, {
+    kind: "EconomicClockSteps.WithdrawalMaturedInput",
+    withdrawalName: Constants.ConsensusFirstWithdrawal
+  })
 })
 
 // ── The first withdrawal's planned steps against a fixture depot ──────────
@@ -195,7 +208,8 @@ const GridStartMs = Date.UTC(2026, 11, 1),
   RequestEconomicEpoch = 4,
   // Submitting the request: its push and finality wait.
   SubmissionMs = 4_000,
-  // Each consensus epoch after a chain's first advance past the request, just inside the 90 s envelope.
+  // Each consensus epoch after a chain's first advance past the request, just inside the 90 s
+  // envelope of a chain kept due.
   ConsensusAdvanceMs = 89_500,
   // Each outpost chain's consensus: the epoch it is in until its first advance after the request
   // lands, and how long after the landing that advance comes. Solana advances as the request lands,
@@ -210,10 +224,11 @@ const GridStartMs = Date.UTC(2026, 11, 1),
 
 /**
  * A depot whose tables follow the mocked clock. Economic epoch N opens exactly at
- * `GridStartMs + (N - 1) × economicEpochDurationSec`; each chain's consensus advances on its
- * `ConsensusSchedule` once the withdrawal lands and every `ConsensusAdvanceMs` after that. Each
- * economic tick flushes the queue, so the request matures at the first tick at which its economic
- * wait and every chain's consensus wait have passed.
+ * `GridStartMs + (N - 1) × economicEpochDurationSec`; each chain, kept due, advances on its
+ * `ConsensusSchedule` once the withdrawal lands and every `ConsensusAdvanceMs` after that. A chain's
+ * epoch is decided only as it closes, so no current epoch is ever decided and only a chain's index
+ * passes the request's wait on it. Each economic tick flushes the queue, so the request matures at
+ * the first tick at which its economic wait and every chain's consensus wait have passed.
  */
 function fixtureDepot(economicEpochDurationSec) {
   const economicEpochMs = economicEpochDurationSec * 1_000,
@@ -221,19 +236,25 @@ function fixtureDepot(economicEpochDurationSec) {
     economicAt = nowMs => Math.floor((nowMs - GridStartMs) / economicEpochMs) + 1,
     chainTime = ms => new Date(ms).toISOString(),
     landed = { request: null, atMs: null },
+    // A chain's current epoch and when it opened; before its first advance past the request the
+    // chain is in the epoch it held at the grid start.
     consensusAt = (chain, nowMs) => {
       const { epochIndex, firstAdvanceMs } = ConsensusSchedule[chain],
-        sinceFirstAdvanceMs = landed.atMs == null ? -1 : nowMs - landed.atMs - firstAdvanceMs
+        sinceFirstAdvanceMs = landed.atMs == null ? -1 : nowMs - landed.atMs - firstAdvanceMs,
+        advances = Math.floor(sinceFirstAdvanceMs / ConsensusAdvanceMs)
       return sinceFirstAdvanceMs < 0
-        ? epochIndex
-        : epochIndex + 1 + Math.floor(sinceFirstAdvanceMs / ConsensusAdvanceMs)
+        ? { epochIndex, epochStartMs: GridStartMs }
+        : {
+            epochIndex: epochIndex + 1 + advances,
+            epochStartMs: landed.atMs + firstAdvanceMs + advances * ConsensusAdvanceMs
+          }
     },
     // The tick that opened the current economic epoch flushed the queue last.
     matured = nowMs =>
       landed.request != null &&
       economicAt(nowMs) >= landed.request.eligible_at_economic_epoch &&
       landed.request.consensus_waits.every(
-        wait => consensusAt(wait.chain_code, epochStartMs(economicAt(nowMs))) >= wait.eligible_at_epoch
+        wait => consensusAt(wait.chain_code, epochStartMs(economicAt(nowMs))).epochIndex >= wait.eligible_at_epoch
       ),
     tables = {
       economystate: {
@@ -252,17 +273,32 @@ function fixtureDepot(economicEpochDurationSec) {
       },
       epochstate: {
         query: async () => ({
+          rows: OutpostChainCodenames.map(chain => {
+            const { epochIndex, epochStartMs: startMs } = consensusAt(chain, Date.now())
+            // Kept due: traffic since the epoch opened, so it is due one minimum after that.
+            return {
+              chain_code: String(SlugName.from(chain)),
+              current_epoch_index: epochIndex,
+              current_epoch_start: chainTime(startMs),
+              traffic_since: chainTime(startMs),
+              due_at: chainTime(startMs + Constants.EpochDurationSec * 1_000),
+              is_paused: false
+            }
+          }),
+          more: false
+        })
+      },
+      // The depot accepts each chain's winner only as the chain advances: the epoch before its current one.
+      outpcons: {
+        query: async () => ({
           rows: OutpostChainCodenames.map(chain => ({
             chain_code: String(SlugName.from(chain)),
-            current_epoch_index: consensusAt(chain, Date.now()),
-            // The planned steps read each chain's index and pause only, so its boundaries stay put.
-            current_epoch_start: chainTime(GridStartMs),
-            next_epoch_start: chainTime(GridStartMs + Constants.EpochDurationSec * 1_000),
-            is_paused: false
+            epoch_index: consensusAt(chain, Date.now()).epochIndex - 1
           })),
           more: false
         })
       },
+      disputes: { query: async () => ({ rows: [], more: false }) },
       wtdwqueue: {
         query: async () => ({
           rows: landed.request == null || matured(Date.now()) ? [] : [landed.request],
@@ -297,7 +333,7 @@ function fixtureDepot(economicEpochDurationSec) {
         eligible_at_economic_epoch: economicAt(landed.atMs) + Constants.WithdrawWaitEconomicEpochs,
         consensus_waits: Constants.WithdrawerServedChains.map(chain => ({
           chain_code: chain,
-          eligible_at_epoch: consensusAt(chain, landed.atMs) + WireCollateralTool.WithdrawWaitConsensusEpochs
+          eligible_at_epoch: consensusAt(chain, landed.atMs).epochIndex + WireCollateralTool.WithdrawWaitConsensusEpochs
         }))
       }
     }
@@ -347,17 +383,24 @@ test("with every chain's consensus epochs after the request at the envelope's li
     ),
     flush = WireEconomicClockTool.latestReading(
       ctx.outputs.assert(WireEconomicClockTool.observationKey(Constants.ConsensusFirstFlushObservation))
+    ),
+    released = ctx.outputs.assert(
+      EconomicClockSteps.withdrawalSnapshotKey(Constants.ConsensusFirstWithdrawal, WithdrawalWait.economic)
     )
-  // The guard cleared with every chain at its wait: Ethereum out of phase first, Solana two
-  // near-limit consensus epochs after the request landed...
+  // The guard cleared on every chain's index, no current epoch decided: Ethereum out of phase
+  // first, Solana two near-limit consensus epochs after the request landed...
   Assert.deepEqual(
     EconomicClockSteps.consensusEpochIndices(guard.reading),
     WireCollateralTool.consensusWaitEpochs(request)
   )
+  Assert.deepEqual(EconomicClockSteps.consensusDecisions(guard.reading), mapOutpostChains(() => false))
   Assert.ok(guard.reading.headBlockTimeMs >= requestTickMs + SubmissionMs + 2 * ConsensusAdvanceMs)
-  // ...and the flush the plan checked was the tick one economic epoch after the request's.
+  // ...the flush the plan checked was the tick one economic epoch after the request's...
   Assert.equal(flush.economicEpochIndex, RequestEconomicEpoch + 1)
   Assert.equal(flush.economicEpochStartMs, requestTickMs + Constants.EconomicEpochDurationSec * 1_000)
+  // ...and the tick at eligible_at_economic_epoch released it.
+  Assert.equal(released.reading.economicEpochIndex, request.eligible_at_economic_epoch)
+  Assert.equal(released.queued, false)
 })
 
 test("at three times every chain's consensus epoch the same schedule's first tick after the guards is the maturity tick, so the flush check fails", async t => {
@@ -370,26 +413,36 @@ test("at three times every chain's consensus epoch the same schedule's first tic
   )
 })
 
-test("the second withdrawal is requested under a consensus pause and held by its consensus guard", () => {
-  const { build } = planned(),
-    phase = child(child(build, "WithdrawalWaitsOnBothClocks"), "EconomicWaitPassesFirst"),
+test("the second withdrawal is requested with a chain paused on a decided epoch and matures at its economic wait", () => {
+  const { build, config } = planned(),
+    phase = child(child(build, "WithdrawalWaitsOnBothClocks"), "DecidedPausedChainReleases"),
     names = phase.steps.map(entry => entry.name),
+    decided = step(phase, "await-decided-epoch"),
     pause = step(phase, "pause-consensus"),
     unpause = step(phase, "unpause-consensus"),
     wait = step(phase, "economic-wait-passes"),
-    held = step(phase, "held-by-consensus-guard"),
-    matures = step(phase, "economic-first-matures")
+    released = step(phase, "released-on-decided-epoch"),
+    matures = step(phase, "paused-decided-matures")
+  Assert.equal(decided.runner, EconomicClockSteps.runAwaitEpochDecided)
+  Assert.deepEqual(decided.input, { kind: "EconomicClockSteps.AwaitEpochDecidedInput", chain: Constants.PausedChain })
+  Assert.equal(decided.options.timeoutMs, EconomicClockSteps.epochDecidedStepTimeoutMs(config, Constants.PausedChain))
   Assert.equal(pause.runner, Steps.contracts.sysio.epoch.runPause)
   Assert.equal(unpause.runner, Steps.contracts.sysio.epoch.runUnpause)
   Assert.deepEqual(pause.input.data, { chain_code: Constants.PausedChain })
   Assert.deepEqual(unpause.input.data, { chain_code: Constants.PausedChain })
-  Assert.deepEqual(step(phase, "economic-first-eligibility").input.chains, Constants.WithdrawerServedChains)
-  Assert.ok(names.indexOf("pause-consensus") < names.indexOf("withdraw-economic-first"))
-  Assert.ok(names.indexOf("held-by-consensus-guard") < names.indexOf("unpause-consensus"))
-  Assert.ok(names.indexOf("unpause-consensus") < names.indexOf("economic-first-matures"))
+  Assert.deepEqual(step(phase, "paused-decided-eligibility").input.chains, Constants.WithdrawerServedChains)
+  Assert.ok(names.indexOf("await-decided-epoch") < names.indexOf("pause-consensus"))
+  Assert.ok(names.indexOf("pause-consensus") < names.indexOf("withdraw-paused-decided"))
+  Assert.ok(names.indexOf("economic-wait-passes") < names.indexOf("released-on-decided-epoch"))
+  Assert.ok(names.indexOf("paused-decided-flushed") < names.indexOf("unpause-consensus"))
   Assert.equal(wait.input.wait, WithdrawalWait.economic)
-  Assert.equal(held.input.passed, WithdrawalWait.economic)
-  Assert.equal(held.input.remitClaim, Constants.WithdrawAmount)
+  Assert.deepEqual(released.input, {
+    kind: "EconomicClockSteps.ReleasedOnDecidedEpochInput",
+    withdrawalName: Constants.PausedDecidedWithdrawal,
+    chain: Constants.PausedChain,
+    observationName: Constants.PausedDecidedObservation,
+    remitClaim: Constants.MaturedClaimAmount
+  })
   Assert.equal(matures.input.claim.amount, Constants.MaturedClaimAmount)
 })
 
@@ -421,6 +474,16 @@ test("the treasury drains right after an economic epoch opens and refunds right 
     step(group, "opp-round-trip-during-hold").options.timeoutMs,
     Constants.RoundTripOptions.timeoutMs
   )
+})
+
+test("the hold keeps every chain due while it waits for its economic epoch, and the other economic waits add no traffic", () => {
+  const { build } = planned(),
+    held = step(child(build, "HeldEmissions"), "economic-epoch-during-hold"),
+    drain = step(child(build, "HeldEmissions"), "economic-epoch-before-drain"),
+    cord = step(child(build, "AndonCord"), "economic-epoch-under-cord")
+  Assert.deepEqual(held.input.keepDueChains, OutpostChainCodenames)
+  Assert.deepEqual(drain.input.keepDueChains, [])
+  Assert.deepEqual(cord.input.keepDueChains, [])
 })
 
 test("the andon cord is pulled, verified throughout the claim, then cleared", () => {
@@ -458,8 +521,8 @@ test("every observation, withdrawal, snapshot, hold and release is written befor
         ...(entry.runner === EconomicClockSteps.runVerifyPayClaimPaid
           ? [`pay:${input.snapshotName}`]
           : []),
-        ...(entry.runner === EconomicClockSteps.runVerifyWithdrawalHeld
-          ? [`wait:${input.withdrawalName}.${input.passed}`]
+        ...(entry.runner === EconomicClockSteps.runVerifyWithdrawalMatured
+          ? [`wait:${input.withdrawalName}.${WithdrawalWait.economic}`]
           : [])
       ],
       writes = [
@@ -495,4 +558,26 @@ test("the withdrawer serves every outpost chain, so each request waits on every 
   )
   Assert.deepEqual([...Constants.WithdrawerServedChains], [...OutpostChainCodenames])
   Assert.ok(Constants.WithdrawerServedChains.includes(Constants.PausedChain))
+})
+
+/** The worst real length (s) of one kept-due 60 s consensus epoch: pump latency, relay poll and a block on top. */
+const KeptDueCycleSec = 73
+/** The crank lag the clock-independence bound allows between its two readings (s). */
+const CrankLagSec = 30
+
+test("the clock-independence window proves consensus faster from the envelope, with two epochs of slack", () => {
+  const effectiveEpochSec = ProtocolTiming.effectiveEpochSec(Constants.EpochDurationSec),
+    windowSec = observationEpochs => (observationEpochs - 1) * Constants.EconomicEpochDurationSec - CrankLagSec,
+    slackEpochs = observationEpochs =>
+      windowSec(observationEpochs) / KeptDueCycleSec - windowSec(observationEpochs) / effectiveEpochSec,
+    economicAdvanced = Constants.ClockObservationEpochs - 1,
+    lowerBound = Math.floor(windowSec(Constants.ClockObservationEpochs) / effectiveEpochSec)
+  Assert.equal(Constants.ClockObservationEpochs, 5)
+  // The kept-due lower bound alone exceeds the economic epochs the window opens.
+  Assert.ok(lowerBound > economicAdvanced, `${lowerBound} <= ${economicAdvanced}`)
+  // A healthy kept-due chain closes at least two epochs more than that bound...
+  Assert.ok(Math.floor(windowSec(Constants.ClockObservationEpochs) / KeptDueCycleSec) - lowerBound >= 2)
+  Assert.ok(slackEpochs(Constants.ClockObservationEpochs) >= 2)
+  // ...which one economic epoch fewer would not leave.
+  Assert.ok(slackEpochs(Constants.ClockObservationEpochs - 1) < 2)
 })

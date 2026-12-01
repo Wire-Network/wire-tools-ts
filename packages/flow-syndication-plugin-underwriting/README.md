@@ -21,7 +21,9 @@ Typed verify Steps wait for each effect of the operators and check it exactly:
   right after the request is issued, while the challenge window keeps the bond
   rows unpaid. Each operator's unclaimed bonds across the flow's requests stay
   within its 10 LIQSOL exposure cap.
-- Coverage rounds up to the bond increment. After each syndication the pool
+- Each request's envelope syndicates exactly the user's amount, and the request
+  covers that plus any yield a relay's `LIQ_YIELD` report put in the same
+  envelope, rounded up to the bond increment. After each syndication the pool
   equals the newest attested `total_syndicated`, read across `SYNDICATE_LIQ` and
   `LIQ_YIELD` by outpost sequence once no claimed yield is unreported and that
   sequence is persisted. The attested total grows by exactly the second
@@ -43,7 +45,8 @@ a later envelope WAITING with no request, and an unlinked envelope held before
 its bond. A running underwriter may already have moved each one on.
 
 Each run uses a fresh cluster with mock liquidity pools, the syndication import
-and 60-second epochs. The pair configuration is restored at the end. The run
+and a 60-second minimum epoch (each Solana → depot intake drives its chain itself: the relays
+report the outpost's backlog to the depot). The pair configuration is restored at the end. The run
 requires a nodeop built with the `batch_operator_plugin` underwriter role
 (wire-sysio PR #671: `--batch-underwriter-account`,
 `--batch-underwriter-max-exposure`).

@@ -1,4 +1,4 @@
-import { OperatorType, TokenAmount } from "@wireio/opp-typescript-models"
+import { AttestationType, OperatorType, TokenAmount } from "@wireio/opp-typescript-models"
 import { KeyType, SlugName, SysioContracts } from "@wireio/sdk-core"
 import { Constants } from "@wireio/cluster-tool/Constants"
 import { ClusterConfigProvider } from "@wireio/cluster-tool/config"
@@ -15,6 +15,7 @@ import {
 } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
 import { EthereumSyndicationTool } from "@wireio/cluster-tool/tools/ethereum"
+import { SolanaLiqSyndicationTool } from "@wireio/cluster-tool/tools/solana"
 import { WireSyndicationTool } from "@wireio/cluster-tool/tools/wire"
 import { fixtureContext } from "../../config/clusterBuildContextFixture.js"
 import { bondRequestRow, bondRow, syndEnvelopeRow } from "../../tools/wire/syndicationRowFixture.js"
@@ -403,37 +404,297 @@ describe("BatchOperatorUnderwritingSteps settlement verifies", () => {
       plan
     )
 
-    /** Serve the first envelope released in full, the second `secondReleased`, and the matching balances. */
-    function serveRelease(secondReleased: bigint): void {
+    /** A relay's 1-lamport `LIQ_YIELD` item in each envelope: absent, released (erased) or still held. */
+    interface YieldState {
+      readonly total: bigint
+      readonly released: bigint
+      readonly items: SysioContracts.SysioSyndItemRowType[]
+    }
+    const Yields: Record<string, YieldState> = {
+      "no yield": { total: 0n, released: 0n, items: [] },
+      "a released 1-lamport yield": { total: 1n, released: 1n, items: [] },
+      "a held 1-lamport yield": {
+        total: 1n,
+        released: 0n,
+        items: [{ kind: SysioContracts.SysioSyndItemKind.YIELD, remaining: "1" } as SysioContracts.SysioSyndItemRowType]
+      }
+    }
+
+    /**
+     * Serve the first envelope's syndication released in full, the second's `secondReleased`, each
+     * beside `yieldState`, and the matching balances: a yield pays no fee and credits no user.
+     */
+    function serveRelease(secondReleased: bigint, yieldState: YieldState = Yields["no yield"]): void {
       const firstFee = SyndicationScenario.feeOf(plan.amount, plan.feeBps),
         secondFee = SyndicationScenario.feeOf(secondReleased, plan.feeBps),
         released = (amount: bigint, released: bigint): SysioContracts.SysioSyndEnvelopeRowType => ({
           ...syndEnvelopeRow(SyndicationScenario.Chain, SyndicationScenario.Token, 0, SysioContracts.SysioSyndEnvelopeState.DONE),
           synd_total: amount.toString(),
-          released: released.toString()
+          yield_total: yieldState.total.toString(),
+          released: (released + yieldState.released).toString()
         })
       jest
-        .spyOn(SyndicationScenario, "readEnvelope")
-        .mockImplementation(async (_ctx, key) =>
-          key === plan.firstEpoch ? released(plan.amount, plan.amount) : released(plan.laterAmount, secondReleased)
+        .spyOn(WireSyndicationTool, "readEnvelope")
+        .mockImplementation(async (_ctx, _chain, _token, epochIndex) =>
+          epochIndex === 4 ? released(plan.amount, plan.amount) : released(plan.laterAmount, secondReleased)
         )
+      jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue(yieldState.items)
       jest
         .spyOn(SyndicationScenario, "readBalance")
         .mockResolvedValue(plan.amount - firstFee + secondReleased - secondFee)
       jest.spyOn(SyndicationScenario, "readFees").mockResolvedValue(firstFee + secondFee)
     }
 
-    it.each([
-      ["nothing", 0n],
-      ["all of it", plan.laterAmount]
-    ])("accepts a second envelope that released %s alongside the first", async (_label, secondReleased) => {
-      serveRelease(secondReleased)
-      await run(step, settlementContext())
-    })
+    describe.each(Object.entries(Yields))("beside %s", (_name, yieldState) => {
+      it.each([
+        ["nothing", 0n],
+        ["all of it", plan.laterAmount]
+      ])("accepts a second envelope that released %s alongside the first", async (_label, secondReleased) => {
+        serveRelease(secondReleased, yieldState)
+        await run(step, settlementContext())
+      })
 
-    it("refuses a second envelope released in part", async () => {
-      serveRelease(1n)
-      await expect(run(step, settlementContext())).rejects.toThrow(/neither nothing nor all/)
+      it("refuses a second envelope released in part", async () => {
+        serveRelease(1n, yieldState)
+        await expect(run(step, settlementContext())).rejects.toThrow(/neither nothing nor all/)
+      })
     })
+  })
+})
+
+/**
+ * The covered-custody verifies: `sysio.synd` covers an envelope's syndication AND yield, so a
+ * relay's `LIQ_YIELD` report sharing the syndication's envelope raises its request's coverage.
+ */
+describe("BatchOperatorUnderwritingSteps covered custody", () => {
+  const plan = BatchOperatorUnderwritingSteps.createPlan("covered"),
+    { REQUESTED } = SysioContracts.SysioSyndEnvelopeState,
+    { BONDED } = SysioContracts.SysioBondRequestState,
+    // The 1-lamport LIQ_YIELD the relay's paced crank can put into a syndication's open envelope.
+    LamportYield = 1n,
+    first = BatchOperatorUnderwritingSteps.planVerifyFirstCoveredCustody(
+      Report.Actor.Sysio,
+      "first-covered-custody",
+      "first coverage and custody",
+      {},
+      plan
+    ),
+    second = BatchOperatorUnderwritingSteps.planVerifySecondCoveredCustody(
+      Report.Actor.Sysio,
+      "second-covered-custody",
+      "second coverage and custody",
+      {},
+      plan
+    )
+
+  /** An envelope of `epoch` syndicating `syndicated` and carrying `yieldTotal` of yield. */
+  function envelope(epoch: number, syndicated: bigint, yieldTotal: bigint): SysioContracts.SysioSyndEnvelopeRowType {
+    return {
+      ...syndEnvelopeRow(SyndicationScenario.Chain, SyndicationScenario.Token, epoch, REQUESTED),
+      synd_total: syndicated.toString(),
+      yield_total: yieldTotal.toString()
+    }
+  }
+
+  /**
+   * Serve the first and second envelopes, both requests at `covered`, and settled custody: the
+   * first syndication, the 1-lamport yield claim, then the second syndication.
+   */
+  function serve(
+    firstEnvelope: SysioContracts.SysioSyndEnvelopeRowType,
+    secondEnvelope: SysioContracts.SysioSyndEnvelopeRowType,
+    covered: bigint
+  ): ReturnType<typeof fixtureContext> {
+    const ctx = fixtureContext(),
+      base = 7_000_000_000n,
+      attestations = [
+        { type: AttestationType.SYNDICATE_LIQ, sequence: 1n, amount: plan.amount, totalSyndicated: base + plan.amount },
+        {
+          type: AttestationType.LIQ_YIELD,
+          sequence: 2n,
+          amount: LamportYield,
+          totalSyndicated: base + plan.amount + LamportYield
+        },
+        {
+          type: AttestationType.SYNDICATE_LIQ,
+          sequence: 3n,
+          amount: plan.laterAmount,
+          totalSyndicated: base + plan.amount + LamportYield + plan.laterAmount
+        }
+      ]
+    ctx.outputs.set(plan.firstEpoch, 4)
+    ctx.outputs.set(plan.firstRequest, 1)
+    ctx.outputs.set(plan.secondEpoch, 6)
+    ctx.outputs.set(plan.secondRequest, 2)
+    jest
+      .spyOn(SyndicationScenario, "readEnvelope")
+      .mockImplementation(async (_ctx, key) => (key === plan.firstEpoch ? firstEnvelope : secondEnvelope))
+    jest
+      .spyOn(WireSyndicationTool, "readRequest")
+      .mockResolvedValue(bondRequestRow(covered.toString(), covered.toString(), BONDED))
+    jest.spyOn(SolanaLiqSyndicationTool, "readLiqYieldState").mockResolvedValue({
+      yieldAccumulatedLiqsol: LamportYield,
+      liqYieldReported: LamportYield,
+      liqSequence: 3n
+    } as never)
+    jest.spyOn(SyndicationScenario, "readCustodyAttestations").mockResolvedValue(attestations as never)
+    jest.spyOn(SolanaLiqSyndicationTool, "readPoolBalance").mockResolvedValue(attestations[2].totalSyndicated)
+    jest
+      .spyOn(SyndicationScenario, "readDecodedSyndications")
+      .mockImplementation(
+        async (_ctx, _user, amount) =>
+          attestations.filter(attestation => attestation.amount === amount).map(({ sequence }) => ({ sequence })) as never
+      )
+    return ctx
+  }
+
+  /** Run a verify Step. */
+  function run(step: ClusterBuildStep, ctx: ReturnType<typeof fixtureContext>): Promise<void> {
+    return step.runner(ctx, step.input, new AbortController().signal)
+  }
+
+  it("covers the second syndication and the 1-lamport yield sharing its envelope", async () => {
+    // A whole number of increments plus one lamport rounds up one increment.
+    expect(SyndicationScenario.coveredOf(plan.laterAmount + LamportYield)).toBe(
+      plan.laterAmount + SyndicationScenario.Increment
+    )
+    const ctx = serve(
+      envelope(4, plan.amount, 0n),
+      envelope(6, plan.laterAmount, LamportYield),
+      SyndicationScenario.coveredOf(plan.laterAmount + LamportYield)
+    )
+    await run(second, ctx)
+  })
+
+  it("refuses the second request covering only the syndication when its envelope carries yield", async () => {
+    const ctx = serve(
+      envelope(4, plan.amount, 0n),
+      envelope(6, plan.laterAmount, LamportYield),
+      SyndicationScenario.coveredOf(plan.laterAmount)
+    )
+    await expect(run(second, ctx)).rejects.toThrow(/Expected values to be strictly equal/)
+  })
+
+  it("refuses an envelope whose syndicated total is not the syndication, whatever its coverage", async () => {
+    const ctx = serve(
+      envelope(4, plan.amount, 0n),
+      envelope(6, plan.laterAmount + LamportYield, 0n),
+      SyndicationScenario.coveredOf(plan.laterAmount + LamportYield)
+    )
+    await expect(run(second, ctx)).rejects.toThrow(/envelope syndicates 500000001, not 500000000/)
+  })
+
+  it.each([
+    ["no yield", 0n],
+    ["the 1-lamport yield", LamportYield],
+    ["a whole increment of yield", SyndicationScenario.Increment]
+  ])("covers the first syndication and %s in its envelope", async (_label, yieldTotal) => {
+    const ctx = serve(
+      envelope(4, plan.amount, yieldTotal),
+      envelope(6, plan.laterAmount, 0n),
+      SyndicationScenario.coveredOf(plan.amount + yieldTotal)
+    )
+    await run(first, ctx)
+  })
+
+  it("refuses the first request covering less than its envelope's syndication and yield", async () => {
+    const ctx = serve(
+      envelope(4, plan.amount, SyndicationScenario.Increment),
+      envelope(6, plan.laterAmount, 0n),
+      SyndicationScenario.coveredOf(plan.amount)
+    )
+    await expect(run(first, ctx)).rejects.toThrow(/Expected values to be strictly equal/)
+  })
+})
+
+describe("BatchOperatorUnderwritingSteps waits on outpost -> depot intake add no traffic", () => {
+  /** The epoch-state read and the traffic push, spied on. */
+  interface TrafficSpies {
+    /** `EpochContractSteps.readEpochStates`. */
+    readonly states: jest.SpyInstance
+    /** `EpochContractSteps.runNotetraffic`. */
+    readonly push: jest.SpyInstance
+  }
+
+  /**
+   * Spy on the epoch-state read and the traffic push: the outpost's backlog report drives these
+   * waits, so neither may run.
+   */
+  function watchTraffic(): TrafficSpies {
+    return {
+      states: jest.spyOn(Steps.contracts.sysio.epoch, "readEpochStates"),
+      push: jest.spyOn(Steps.contracts.sysio.epoch, "runNotetraffic").mockResolvedValue(undefined)
+    }
+  }
+
+  it("the recorded-request wait reads on until the envelope's request is issued, pushing no traffic", async () => {
+    const { states, push } = watchTraffic(),
+      epoch = outputKey<number>("test.recorded.epoch", "epoch"),
+      request = outputKey<SysioContracts.SysioBondApproveAction["request_id"]>("test.recorded.request", "request"),
+      issued = {
+        ...syndEnvelopeRow(Constants.ETHEREUM_CHAIN_CODENAME, "LIQETH", 7, SysioContracts.SysioSyndEnvelopeState.REQUESTED),
+        synd_total: "5",
+        request_id: 11
+      },
+      step = BatchOperatorUnderwritingSteps.planVerifyRecorded(
+        Report.Actor.Sysio,
+        "recorded",
+        "recorded",
+        {},
+        5n,
+        null,
+        epoch,
+        request,
+        Constants.ETHEREUM_CHAIN_CODENAME,
+        "LIQETH"
+      ),
+      ctx = fixtureContext()
+    // The first read finds nothing; the second finds the envelope's request issued.
+    const read = jest
+      .spyOn(WireSyndicationTool, "readEnvelopes")
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([issued] as never)
+    await step.runner(ctx, null, new AbortController().signal)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(ctx.outputs.assert(epoch)).toBe(7)
+    expect(push).not.toHaveBeenCalled()
+    expect(states).not.toHaveBeenCalled()
+  })
+
+  it("the settled-custody read reads on while a custody attestation is in flight, pushing no traffic", async () => {
+    const { states, push } = watchTraffic(),
+      state = { yieldAccumulatedLiqsol: 0n, liqYieldReported: 0n, liqSequence: 3n },
+      attestation = { type: 0, sequence: 3n, amount: 1n, totalSyndicated: 1n }
+    jest.spyOn(SolanaLiqSyndicationTool, "readLiqYieldState").mockResolvedValue(state as never)
+    const attestations = jest
+      .spyOn(SyndicationScenario, "readCustodyAttestations")
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([attestation] as never)
+    jest.spyOn(SolanaLiqSyndicationTool, "readPoolBalance").mockResolvedValue(9n)
+    await expect(
+      BatchOperatorUnderwritingSteps.readSettledCustody(fixtureContext(), "custody")
+    ).resolves.toEqual({ pool: 9n, attestations: [attestation] })
+    expect(attestations).toHaveBeenCalledTimes(2)
+    expect(push).not.toHaveBeenCalled()
+    expect(states).not.toHaveBeenCalled()
+  })
+
+  it("the settled-custody read waits out yield claimed but not yet reported", async () => {
+    const { push } = watchTraffic(),
+      attestation = { type: 0, sequence: 4n, amount: 1n, totalSyndicated: 1n },
+      unreported = { yieldAccumulatedLiqsol: 5n, liqYieldReported: 0n, liqSequence: 3n },
+      reported = { yieldAccumulatedLiqsol: 5n, liqYieldReported: 5n, liqSequence: 4n }
+    const yieldState = jest
+      .spyOn(SolanaLiqSyndicationTool, "readLiqYieldState")
+      .mockResolvedValueOnce(unreported as never)
+      .mockResolvedValue(reported as never)
+    jest.spyOn(SyndicationScenario, "readCustodyAttestations").mockResolvedValue([attestation] as never)
+    jest.spyOn(SolanaLiqSyndicationTool, "readPoolBalance").mockResolvedValue(9n)
+    await expect(
+      BatchOperatorUnderwritingSteps.readSettledCustody(fixtureContext(), "custody")
+    ).resolves.toEqual({ pool: 9n, attestations: [attestation] })
+    // One read finds the yield unreported; the next poll's two bracket the pool.
+    expect(yieldState).toHaveBeenCalledTimes(3)
+    expect(push).not.toHaveBeenCalled()
   })
 })

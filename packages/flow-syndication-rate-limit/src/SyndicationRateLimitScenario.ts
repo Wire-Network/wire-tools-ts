@@ -5,6 +5,7 @@ import { ABICache, SysioContracts } from "@wireio/sdk-core"
 import {
   assetUnits,
   ClusterBuildPhase,
+  matchesProtoEnum,
   ProtocolTiming,
   Report,
   SolanaLiqSyndicationTool,
@@ -26,18 +27,25 @@ import { SyndicationRateLimitScenarioConstants as Constants } from "./Syndicatio
 import { SyndicationRateLimitSteps } from "./steps/index.js"
 
 const { Actor } = Report,
-  { SysioSyndBucketDirection, SysioContractName, SysioContractAccount } =
+  { SysioSyndBucketDirection, SysioSyndItemKind, SysioContractName, SysioContractAccount } =
     SysioContracts
 
-/** Wait for a new epoch so consecutive confirmed writes have a full epoch to execute. */
-async function waitNewEpoch(ctx: ClusterBuildContext): Promise<void> {
-  const before = await SyndicationScenario.readEpoch(ctx)
-  await pollUntil(
-    "next consensus epoch",
-    async () => (await SyndicationScenario.readEpoch(ctx)) > before,
-    ProtocolTiming.SingleHopBudgetMs,
-    SyndicationScenario.PollMs
-  )
+/**
+ * Wait until the syndication's chain is decided and idle (`EpochAdvanceSteps.awaitDecidedAndIdle`),
+ * so both Solana writes that follow share one outpost envelope. The outpost answers a depot
+ * envelope only after the advance that ships it, so a wait for a new epoch returns before that
+ * answer and the two writes could straddle it. Once the current epoch is decided the outpost has
+ * answered, and it emits its next envelope only on the depot's next one, which needs traffic and
+ * then at least the chain's traffic wait (half its minimum) from it: both writes land first, and
+ * the relays' report of the outpost's backlog to the depot (`sysio.msgch::reportqueue`), made only
+ * after the first write, gives the chain that traffic.
+ *
+ * @param ctx - The build context.
+ * @param signal - Abort signal.
+ */
+export async function waitDecidedAndIdle(ctx: ClusterBuildContext, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  await Steps.epochAdvance.awaitDecidedAndIdle(ctx, SyndicationScenario.Chain, SyndicationScenario.PollMs)
 }
 
 /** Whole seconds between two bucket ticks — the span tick_bucket refills by. */
@@ -65,21 +73,27 @@ function grossOf(release: BurstRelease): bigint {
   )
 }
 
-/** The burst bucket and the envelope's cumulative release, as a release left them. */
+/** The burst bucket and what the envelope released to its syndications, as a release left them. */
 interface BurstState {
   /** Bucket level. */
   readonly level: bigint
   /** Bucket tick. */
   readonly lastRefill: SysioContracts.SysioSyndBucketRowType["last_refill"]
-  /** Cumulative amount released from the envelope. */
+  /** Cumulative amount released to the envelope's syndications. */
   readonly released: bigint
 }
 
-/** The burst bucket, the envelope's cumulative release and both users' balances, read from one chain state. */
+/**
+ * The burst bucket, what the envelope released to its syndications and both users' balances, read from one
+ * chain state.
+ */
 interface BurstSnapshot {
   /** The pair's syndication bucket. */
   readonly bucket: SysioContracts.SysioSyndBucketRowType
-  /** Cumulative amount released from the envelope. */
+  /**
+   * Cumulative amount released to the envelope's syndications: a yield item sharing the envelope releases
+   * into `released` with no `logrelease` and no bucket tick, so it is excluded.
+   */
   readonly released: bigint
   /** A's liquid shadow. */
   readonly balanceA: bigint
@@ -89,7 +103,9 @@ interface BurstSnapshot {
 
 /**
  * Read a {@link BurstSnapshot}. Every syndication release ticks the bucket and changes its row, so the bucket
- * is read again last and the snapshot taken only when it is unchanged; otherwise the reads are repeated.
+ * is read again last and the snapshot taken only when it is unchanged; otherwise the reads are repeated. A
+ * yield release ticks nothing, and the syndication part ({@link SyndicationScenario.readSyndicationReleased})
+ * excludes it.
  */
 async function readBurstSnapshot(
   ctx: ClusterBuildContext
@@ -105,9 +121,9 @@ async function readBurstSnapshot(
     "the syndication bucket to hold still across one read of it, the envelope and both balances",
     async () => {
       const bucket = await readBucket(),
-        released = BigInt(
-          (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
-            .released
+        released = await SyndicationScenario.readSyndicationReleased(
+          ctx,
+          Constants.Epoch
         ),
         balanceA = await SyndicationScenario.readBalance(
           ctx,
@@ -342,8 +358,8 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "align-intake",
-        "wait for the next epoch before both Solana writes",
-        waitNewEpoch,
+        "wait until the Solana epoch is decided and the chain idle, so both Solana writes share its next outpost envelope",
+        waitDecidedAndIdle,
         SyndicationScenario.VerifyOptions
       ),
       SolanaLiqSyndicationTool.planSynd(
@@ -385,7 +401,7 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "shared-envelope",
-        "both ordered items share one request covering exactly the intake, none of it released yet",
+        "both ordered syndication items share one request, syndicating exactly the intake, none of it released yet",
         async ctx => {
           Assert.strictEqual(
             ctx.outputs.assert(Constants.Epoch),
@@ -395,29 +411,39 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
             ctx.outputs.assert(Constants.Request),
             ctx.outputs.assert(Constants.SecondRequest)
           )
+          // A relay's LIQ_YIELD report may share the envelope; only the syndications are ordered here.
           const block = (await ctx.wire.getInfo()).head_block_num,
             envelope = await SyndicationScenario.readEnvelope(
               ctx,
               Constants.Epoch
             ),
-            items = await WireSyndicationTool.readItems(
-              ctx,
-              SyndicationScenario.Chain,
-              SyndicationScenario.Token,
-              ctx.outputs.assert(Constants.Epoch)
+            syndications = (
+              await WireSyndicationTool.readItems(
+                ctx,
+                SyndicationScenario.Chain,
+                SyndicationScenario.Token,
+                ctx.outputs.assert(Constants.Epoch)
+              )
+            ).filter(item =>
+              matchesProtoEnum(
+                item.kind,
+                SysioSyndItemKind,
+                SysioSyndItemKind.SYNDICATION
+              )
             )
           Assert.strictEqual(BigInt(envelope.synd_total), Constants.Intake)
+          // No item, a yield included, releases before the envelope is bonded.
           Assert.strictEqual(BigInt(envelope.released), 0n)
-          Assert.strictEqual(items.length, 2)
+          Assert.strictEqual(syndications.length, 2)
           Assert.strictEqual(
-            items[0].pubkey,
+            syndications[0].pubkey,
             SyndicationScenario.publicKey(ctx, Constants.UserA)
           )
           Assert.strictEqual(
-            items[1].pubkey,
+            syndications[1].pubkey,
             SyndicationScenario.publicKey(ctx, Constants.UserB)
           )
-          Assert.ok(BigInt(items[0].id) < BigInt(items[1].id))
+          Assert.ok(BigInt(syndications[0].id) < BigInt(syndications[1].id))
           ctx.outputs.set(Constants.IntakeBlock, block)
         }
       )

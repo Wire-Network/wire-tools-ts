@@ -398,9 +398,10 @@ export class EmergencyStopScenario extends SyndicationScenario {
       verifyStep(
         Actor.BatchOperator,
         "frozen-epochs-and-buckets",
-        "envelopes keep circulating and bucket levels stay fixed",
-        async ctx => {
-          // The depot accepts the outpost's answer to the advanced epoch after the advance: wait for both.
+        "kept due, envelopes keep circulating and bucket levels stay fixed",
+        async (ctx, signal) => {
+          // Nothing is queued to Solana under the cord: keep-due traffic keeps it due until it
+          // advances and the depot accepts the outpost's answer.
           const readAudit = async () => {
             const audit = await ctx.wire
               .getSysioContract(SysioContractName.msgch)
@@ -408,7 +409,9 @@ export class EmergencyStopScenario extends SyndicationScenario {
             Assert.ok(!audit.more)
             return audit.rows
           }
-          await pollUntil(
+          await Steps.epochAdvance.pollUntilKeepingDue(
+            ctx,
+            [SyndicationScenario.Chain],
             "epoch advance and an accepted Solana envelope under depot cord",
             async () =>
               (await SyndicationScenario.readEpoch(ctx)) >
@@ -418,7 +421,8 @@ export class EmergencyStopScenario extends SyndicationScenario {
                 ctx.outputs.assert(Constants.EnvelopeLogId)
               ),
             ProtocolTiming.SingleHopBudgetMs,
-            SyndicationScenario.PollMs
+            SyndicationScenario.PollMs,
+            signal
           )
           const { rows, more } = await ctx.wire
             .getSysioContract(SysioContractName.synd)
@@ -543,9 +547,9 @@ export class EmergencyStopScenario extends SyndicationScenario {
         "held principal released and payout not repeated",
         async ctx => {
           Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.HeldEpoch))
-                .released
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.HeldEpoch
             ),
             Constants.HeldAmount
           )
@@ -744,6 +748,8 @@ export class EmergencyStopScenario extends SyndicationScenario {
             )
           Assert.ok(message, "missing post-repair syndication attestation")
           ctx.outputs.set(Constants.RecoverySequence, message.sequence)
+          // Traffic: the post-repair syndication already circulated, with the pre-repair messages
+          // ahead of it; the relays report any still queued as the outpost's backlog.
           await pollUntil(
             "depot cursor reaches post-repair Solana sequence",
             async () => {
