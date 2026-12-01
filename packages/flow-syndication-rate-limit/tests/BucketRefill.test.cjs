@@ -152,29 +152,66 @@ test("burst-drained refuses a block the node has not traced", async () => {
   )
 })
 
+// The first burst emptied the bucket at this second.
+const FirstTick = 5
+
+/** The envelope's cumulative release and both balances, in arrival order, after `released` of refill. */
+function refillState(released) {
+  const toA = released < Constants.Overflow ? released : Constants.Overflow
+  return { released: Constants.Burst + released, balanceA: Constants.Burst + toA, balanceB: released - toA }
+}
+
+/**
+ * Plan `refill-exact` after the first burst: the n-th bucket read returns `bucketAtRead(n)`, every envelope and
+ * balance read reports `state`, and each head read is one block past the previous.
+ */
+function planRefill(bucketAtRead, state) {
+  let head = RefillBlock,
+    read = 0
+  const ctx = {
+      outputs: new OutputStore(),
+      config: { dataPath: "/tmp/unused-unit-wallet" },
+      wire: { getInfo: async () => ({ head_block_num: head++ }) }
+    },
+    build = ClusterBuild.forContext(ctx)
+  new SyndicationRateLimitScenario().plan(build)
+  const step = steps(build).find(value => value.name === "refill-exact")
+  Assert.ok(step)
+  ctx.outputs.set(Constants.FirstBucket, bucketAt(0, FirstTick))
+  ctx.outputs.set(Constants.Epoch, 1)
+  mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
+    account === Constants.UserA.account ? state.balanceA : state.balanceB)
+  mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(state.released) }))
+  return {
+    ctx,
+    bucketReads: mock.method(WireSyndicationTool, "readBucket", async () => bucketAtRead(read++)),
+    run: () => step.runner(ctx, step.input, new AbortController().signal)
+  }
+}
+
+/** Settle `run` on a mocked clock, advancing it one poll interval each time the step waits. */
+async function onMockClock(t, run) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+  const pending = run()
+  let settled = false
+  pending.then(
+    () => (settled = true),
+    () => (settled = true)
+  )
+  while (!settled) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(SyndicationScenario.PollMs)
+  }
+  return pending
+}
+
 // 40 s refills past A's overflow, so B receives the rest; 150 s saturates at one burst and still
 // leaves work behind.
 for (const elapsed of [0, 1, 40, 150])
   test(`partial refill releases exactly R per elapsed second, capped at a burst, in arrival order: ${elapsed}s`, async () => {
-    const ctx = {
-      outputs: new OutputStore(),
-      config: { dataPath: "/tmp/unused-unit-wallet" },
-      wire: { getInfo: async () => ({ head_block_num: RefillBlock }) }
-    }
-    const build = ClusterBuild.forContext(ctx)
-    new SyndicationRateLimitScenario().plan(build)
-    const step = steps(build).find(value => value.name === "refill-exact")
-    Assert.ok(step)
     const available = Constants.Refill * BigInt(elapsed),
       released = available < Constants.Burst ? available : Constants.Burst,
-      toA = released < Constants.Overflow ? released : Constants.Overflow
-    ctx.outputs.set(Constants.FirstBucket, { level: "0", last_refill: tickAt(5) })
-    ctx.outputs.set(Constants.Epoch, 1)
-    mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
-      account === Constants.UserA.account ? Constants.Burst + toA : released - toA)
-    mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(Constants.Burst + released) }))
-    mock.method(WireSyndicationTool, "readBucket", async () => ({ level: "0", last_refill: tickAt(5 + elapsed) }))
-    const run = () => step.runner(ctx, step.input, new AbortController().signal)
+      { ctx, run, bucketReads } = planRefill(() => bucketAt(0, FirstTick + elapsed), refillState(released))
     // A crank in the first bucket tick's second refills nothing, which the step refuses as no refill at all.
     if (elapsed === 0) await Assert.rejects(run)
     else {
@@ -183,4 +220,36 @@ for (const elapsed of [0, 1, 40, 150])
       Assert.ok(ctx.outputs.assert(Constants.RefillReleased) < Constants.Intake)
       Assert.equal(ctx.outputs.assert(Constants.RefillBlock), RefillBlock)
     }
+    // An unchanged bucket takes the first snapshot.
+    Assert.equal(bucketReads.mock.callCount(), 2)
   })
+
+// The bucket is read at a 10 s refill; a closeenv's inline crank then releases one more second before the
+// envelope and balances are read, which report the 11 s.
+test("refill-exact reads again when a release lands between its bucket and envelope reads", async t => {
+  const { ctx, run, bucketReads } = planRefill(
+    read => bucketAt(0, FirstTick + (read === 0 ? 10 : 11)),
+    refillState(11n * R)
+  )
+  await onMockClock(t, run)
+  Assert.equal(bucketReads.mock.callCount(), 4)
+  Assert.equal(ctx.outputs.assert(Constants.RefillReleased), Constants.Burst + 11n * R)
+  Assert.deepEqual(ctx.outputs.assert(Constants.RefillBucket), bucketAt(0, FirstTick + 11))
+  // The head read before the taken snapshot's bucket read, where the final check's trace scan starts.
+  Assert.equal(ctx.outputs.assert(Constants.RefillBlock), RefillBlock + 1)
+})
+
+test("refill-exact refuses a release beyond the refill its unchanged bucket shows", async () => {
+  const { run, bucketReads } = planRefill(() => bucketAt(0, FirstTick + 10), refillState(11n * R))
+  await Assert.rejects(run, { actual: Constants.Burst + 11n * R, expected: Constants.Burst + 10n * R })
+  Assert.equal(bucketReads.mock.callCount(), 2)
+})
+
+test("refill-exact gives up when the bucket never holds still across its reads", async t => {
+  const { run, bucketReads } = planRefill(read => bucketAt(0, FirstTick + 10 + read), refillState(10n * R))
+  await Assert.rejects(
+    onMockClock(t, run),
+    /Timed out waiting for: the syndication bucket to hold still across one read of it, the envelope and both balances/
+  )
+  Assert.ok(bucketReads.mock.callCount() > 2)
+})
