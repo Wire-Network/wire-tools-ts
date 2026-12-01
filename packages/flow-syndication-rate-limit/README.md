@@ -2,15 +2,23 @@
 
 A then B syndicate in one consensus envelope, totaling two bursts and one second of
 refill. A's item exceeds the burst, making arrival order observable. After bonding,
-the first crank releases exactly the burst to A. The next crank releases exactly
-min(refill × elapsed seconds, burst), using the bucket's actual `last_refill`
-difference; since it can release at most one burst, it always leaves work behind.
-A crank a full refill later drains the remainder. A `closeenv` runs the queue inline
-and can release some or all of it first, so the flow reads every release since the
-partial refill from the trace API and replays the bucket through them: each must take
-exactly the remaining intake up to the capped refill since the previous tick, at its
-own transaction's block second, and the replay must end at the bucket's level and
-last refill.
+the first release takes exactly the burst, all to A. A `closeenv` runs the queue
+inline, so it can release before or after any crank: the flow reads the releases from
+the trace API, starting from a block at which the envelope had released nothing, and
+checks the first release's own transaction rather than the live envelope.
+Every later check replays the bucket from that first burst through each traced
+release: each must take exactly the remaining intake up to the capped refill since the
+previous tick, at its own transaction's block second.
+A crank at least a second after the first burst refills part of a burst. The flow
+then reads the bucket, the envelope and both balances from one chain state (every
+release ticks the bucket, so it reads the bucket again last and repeats the reads
+until it is unchanged), waits until every block of the bucket's last tick is
+irreversible, and requires the replay through that tick to match the bucket's level
+and last refill, what the envelope released to its syndications (a relay's yield item
+in it releases with no `logrelease` or bucket tick, so it is left out) and both
+balances in arrival order.
+A crank a full refill later drains the remainder, and the replay through the final
+state must complete the intake and match it the same way.
 
 A redemption above even a full desyndication bucket is refused without a balance,
 supply or queue change; a smaller redemption burns and queues the exact amount.

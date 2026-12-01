@@ -345,14 +345,16 @@ chain's group on duty, a strict majority of which records the chain's traffic), 
 envelopes, `data/opp-debugging/` per-direction artifact counts, and the aggregate
 cluster log (FATAL vs NOISE classified), printing one `HB …` line per cycle — and it
 **bails loudly** on the fatal conditions (a chain that is due and still at its epoch
-about twice its own minimum past `due_at`, a chain that never starts epoch 1,
-zero-delta opp-debugging while a chain has been due for a whole beat, plugin-layer
-failures) instead of letting a dead run burn its full `pollUntil` deadline. Epochs
-are depot-paced, so an idle chain (no traffic) legitimately stays in its epoch and
-an idle cluster grows no artifacts: idle is never a stall. It self-concludes when
-the flow exits. `--interval-seconds` / `--epoch-duration-seconds` (every chain's
-minimum; default each chain's `outpostEpochDurationSec`) are the only tuning knobs;
-everything else derives from the cluster's `cluster-config.json`.
+about twice its own minimum past `due_at`, a chain that never starts epoch 1, no
+opp-debugging growth, plugin-layer failures) instead of letting a dead run burn its
+full `pollUntil` deadline. Epochs are depot-paced, so an idle chain (no traffic)
+legitimately stays in its epoch and an idle cluster grows no artifacts: idle is never
+a stall. The zero-growth bail needs both a chain due for a whole beat and no growth
+for more than twice the slowest chain's duration, counted only while a chain is due:
+a quiet beat between deliveries never bails, and an idle period never counts. It
+self-concludes when the flow exits. `--interval-seconds` / `--epoch-duration-seconds`
+(every chain's minimum; default each chain's `outpostEpochDurationSec`) are the only
+tuning knobs; everything else derives from the cluster's `cluster-config.json`.
 
 OutpostFrozen (`custom program error: 0x17c7`) and `EnforcedPause()` are FATAL
 by default. **Only `flow-emergency-stop` passes `--expect-freeze` to the monitor**

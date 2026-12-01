@@ -1,4 +1,7 @@
-import type { SyndicationRateLimitSnapshot } from "./outputs/index.js"
+import type {
+  BurstRelease,
+  SyndicationRateLimitSnapshot
+} from "./outputs/index.js"
 import { SysioContracts } from "@wireio/sdk-core"
 import {
   outputKey,
@@ -87,26 +90,31 @@ export namespace SyndicationRateLimitScenarioConstants {
   export const SecondRequest = outputKey<
     SysioContracts.SysioBondApproveAction["request_id"]
   >("rate.secondRequest", "second arrival request")
-  /** Bucket after the initial burst, before any refill. */
-  export const FirstBucket = outputKey<SysioContracts.SysioSyndBucketRowType>(
-    "rate.firstBucket",
-    "bucket after initial release"
+  /** Head block read before the shared envelope showed nothing released: every release lands in a later block. */
+  export const IntakeBlock = outputKey<number>(
+    "rate.intakeBlock",
+    "head block before the unreleased envelope read"
+  )
+  /** The traced transaction that released the initial burst, where every later check's replay starts. */
+  export const FirstBurst = outputKey<BurstRelease>(
+    "rate.firstBurst",
+    "initial burst release"
   )
   /** Bucket after the partial refill, before the full one. */
   export const RefillBucket = outputKey<SysioContracts.SysioSyndBucketRowType>(
     "rate.refillBucket",
     "bucket after refill release"
   )
-  /** What the envelope released to its syndications through the partial refill; yield is excluded. */
-  export const RefillReleased = outputKey<bigint>(
-    "rate.refillReleased",
-    "syndications released after first refill"
-  )
-  /** Head block read before the partial refill's bucket; the final check traces the releases after it. */
-  export const RefillBlock = outputKey<number>(
-    "rate.refillBlock",
-    "head block before the refill read"
-  )
+  /**
+   * A replay check's ceiling: one consistent read within a single hop, then the chain head passing the read's
+   * tick and finality reaching that head, each within an irreversibility budget.
+   */
+  export const ReplayVerifyOptions = {
+    timeoutMs:
+      ProtocolTiming.SingleHopBudgetMs +
+      2 * ProtocolTiming.IrreversibilityBaseMs +
+      ProtocolTiming.PollDeadlineBufferMs
+  }
   /** The inline action logging each syndication release, typed as its literal, which selects its generated data type. */
   export const ReleaseAction =
     "logrelease" satisfies WireClient.ActionName<SysioContracts.SysioContractName.synd>

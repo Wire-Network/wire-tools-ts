@@ -28,6 +28,7 @@ import {
   isStallReprobeDue,
   monitoredChains,
   networkGrowthDeadlineMs,
+  oppFrozenSinceMs,
   oppGrowthBailReason,
   overdueChains,
   plateauDirection,
@@ -301,17 +302,112 @@ test("a re-probed chain still at its previous epoch is the stall; one that advan
   Assert.equal(stalledChain(["ETHEREUM"], {}, beat, previous), "ETHEREUM")
 })
 
-test("zero growth bails only once the network has started, its deadline passed and a chain is overdue", () => {
-  const overdue = ["ETHEREUM"]
-  Assert.equal(oppGrowthBailReason(false, 0, 0, 2_000, 1_000, false, overdue), null)
-  Assert.equal(oppGrowthBailReason(true, 0, 3, 500, 1_000, false, overdue), null)
-  Assert.equal(oppGrowthBailReason(true, 1, 3, 2_000, 1_000, false, overdue), null)
-  Assert.equal(oppGrowthBailReason(true, 0, 3, 2_000, 1_000, true, overdue), null)
-  Assert.match(oppGrowthBailReason(true, 0, 3, 2_000, 1_000, false, overdue), /zero growth \(total=3\).*ETHEREUM is due/)
-  Assert.match(oppGrowthBailReason(true, 0, 3, 2_000, null, false, overdue), /zero growth/)
-  // An idle cluster grows nothing and is healthy.
-  Assert.equal(oppGrowthBailReason(true, 0, 3, 2_000, 1_000), null)
-  Assert.equal(oppGrowthBailReason(true, 0, 3, 2_000, 1_000, false, []), null)
+test("zero growth bails only once the network started, its deadline passed, a chain is overdue and the window ran out", () => {
+  const durations = { ETHEREUM: 300, SOLANA: 450 },
+    duration = chain => durations[chain],
+    overdue = ["ETHEREUM"]
+  // The window is 2 x the slowest chain's 450 s: 900 s standing still while a chain is due.
+  Assert.equal(oppGrowthBailReason(false, 0, 901, Chains, duration, 2_000, 1_000, false, overdue), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 901, Chains, duration, 500, 1_000, false, overdue), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 0, Chains, duration, 2_000, 1_000, false, overdue), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 900, Chains, duration, 2_000, 1_000, false, overdue), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, 1_000, true, overdue), null)
+  Assert.match(
+    oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, 1_000, false, overdue),
+    /zero growth \(total=3\) for 901s.*ETHEREUM is due and overdue/
+  )
+  Assert.match(oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, null, false, overdue), /zero growth/)
+  // The slowest watched chain sets the window: 601 s is past Ethereum's alone, within Solana's.
+  Assert.match(oppGrowthBailReason(true, 3, 601, ["ETHEREUM"], duration, 2_000, 1_000, false, overdue), /zero growth/)
+  Assert.equal(oppGrowthBailReason(true, 3, 601, Chains, duration, 2_000, 1_000, false, overdue), null)
+  // No chain due for a whole beat: an idle cluster grows nothing and is healthy, past any window.
+  Assert.equal(oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, 1_000), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, 1_000, false, []), null)
+})
+
+test("the total's frozen clock runs only while some chain is due and the total stands still", () => {
+  // Due and standing still: it starts now, then keeps its start whichever chain is due.
+  Assert.equal(oppFrozenSinceMs(null, 0, ["ETHEREUM"], 1_000), 1_000)
+  Assert.equal(oppFrozenSinceMs(1_000, 0, ["SOLANA"], 91_000), 1_000)
+  // Growth clears it, even while due.
+  Assert.equal(oppFrozenSinceMs(1_000, 2, ["ETHEREUM"], 91_000), null)
+  // No chain due (idle or waiting) clears it, however long the total stands still.
+  Assert.equal(oppFrozenSinceMs(1_000, 0, [], 91_000), null)
+  Assert.equal(oppFrozenSinceMs(null, 0, [], 91_000), null)
+})
+
+/**
+ * The zero-growth gate over successive beats, as the monitor runs it past every deadline: the
+ * total's frozen clock ({@link oppFrozenSinceMs}), then {@link oppGrowthBailReason}.
+ *
+ * @param {(chain: string) => number} durationSeconds each chain's minimum duration.
+ * @return {(nowMs: number, total: number, due: string[], overdue?: string[]) => string | null} one beat.
+ */
+function growthGate(durationSeconds) {
+  let previousTotal = 0,
+    frozenSinceMs = null
+  return (nowMs, total, due, overdue = due) => {
+    frozenSinceMs = oppFrozenSinceMs(frozenSinceMs, total - previousTotal, due, nowMs)
+    previousTotal = total
+    return oppGrowthBailReason(
+      true, total, frozenSinceMs == null ? 0 : (nowMs - frozenSinceMs) / 1_000, Chains, durationSeconds, nowMs, 0,
+      false, overdue
+    )
+  }
+}
+
+test("mixed cadences: quiet 90 s beats between 300 s Ethereum and 450 s Solana deliveries never bail", () => {
+  const durations = { ETHEREUM: 300, SOLANA: 450 },
+    intervalSeconds = 90,
+    deliveriesUntil = seconds =>
+      Chains.reduce((total, chain) => total + Math.floor(seconds / durations[chain]), 0),
+    gate = growthGate(chain => durations[chain]),
+    state = { previousTotal: 0, quietBeats: 0 },
+    beat = (index, deliveriesStopSeconds) => {
+      const nowSeconds = index * intervalSeconds,
+        total = deliveriesUntil(Math.min(nowSeconds, deliveriesStopSeconds))
+      if (total <= state.previousTotal) state.quietBeats += 1
+      state.previousTotal = total
+      // Both chains kept due: every quiet beat counts toward the window (the strictest case).
+      return gate(nowSeconds * 1_000, total, Chains)
+    }
+  // Healthy: each chain delivers once per epoch, so many beats see no new artifact.
+  Array.from({ length: 30 }, (_, offset) => offset + 1).forEach(index =>
+    Assert.equal(beat(index, Infinity), null, `healthy beat ${index}`)
+  )
+  Assert.ok(state.quietBeats > 0, "the healthy run includes quiet beats")
+  // Deliveries stop after the beat-30 growth (2700 s). The total stands still from beat 31 (2790 s):
+  // within the 900 s window through beat 41, past it at beat 42.
+  Array.from({ length: 11 }, (_, offset) => offset + 31).forEach(index =>
+    Assert.equal(beat(index, 2_700), null, `stopped beat ${index}`)
+  )
+  Assert.match(beat(42, 2_700), /zero growth .* for 990s/)
+})
+
+test("idle then due: an idle spell never counts toward the window, and a real stall after it still bails", () => {
+  // A 60 s minimum on both chains: a 120 s window.
+  const duration = () => 60,
+    gate = growthGate(duration),
+    beatMs = index => index * 90_000
+  // A delivery, then an hour with no chain due: the total stands still and nothing bails.
+  Assert.equal(gate(beatMs(1), 4, Chains), null)
+  Array.from({ length: 40 }, (_, offset) => offset + 2).forEach(index =>
+    Assert.equal(gate(beatMs(index), 4, []), null, `idle beat ${index}`)
+  )
+  // Ethereum falls due (not yet for a whole beat), then is overdue: the window starts at its first due beat.
+  Assert.equal(gate(beatMs(42), 4, ["ETHEREUM"], []), null)
+  Assert.equal(gate(beatMs(43), 4, ["ETHEREUM"]), null)
+  // Measured from the last growth instead, that first overdue beat would bail.
+  Assert.match(
+    oppGrowthBailReason(true, 4, (beatMs(43) - beatMs(1)) / 1_000, Chains, duration, beatMs(43), 0, false, ["ETHEREUM"]),
+    /zero growth/
+  )
+  // Ethereum delivers: the window restarts.
+  Assert.equal(gate(beatMs(44), 6, ["ETHEREUM"]), null)
+  // Due again and nothing arrives: the stall bails once 180 s passes the 120 s window.
+  Assert.equal(gate(beatMs(45), 6, ["ETHEREUM"], []), null)
+  Assert.equal(gate(beatMs(46), 6, ["ETHEREUM"]), null)
+  Assert.match(gate(beatMs(47), 6, ["ETHEREUM"]), /zero growth \(total=6\) for 180s.*ETHEREUM is due and overdue/)
 })
 
 test("the first growth deadline is the genesis epoch start plus the minimum, 0 past it, null before it", () => {
@@ -408,7 +504,8 @@ test("a live head with idle chains never bails", () => {
     []
   )
   Assert.equal(undecidedEpochBailReason(Chains, states, consensus, since, headTimeMs, duration), null)
-  Assert.equal(oppGrowthBailReason(true, 0, 9, headTimeMs, 0, false, []), null)
+  Assert.equal(oppFrozenSinceMs(null, 0, [], headTimeMs), null)
+  Assert.equal(oppGrowthBailReason(true, 9, 0, Chains, duration, headTimeMs, 0, false, []), null)
 })
 
 // ── undecided too long ─────────────────────────────────────────────────────

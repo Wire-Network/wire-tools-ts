@@ -89,15 +89,22 @@ function item(id, kind, pubkey, amount) {
   return { id: String(id), kind, pubkey, amount: String(amount), remaining: String(amount) }
 }
 
+/** The head block `shared-envelope` reads before the unreleased envelope. */
+const IntakeBlock = 100
+
 /** A's and B's syndications in arrival order, as the chain may spell the kind (number or name). */
 const SyndicationA = item(3, SysioSyndItemKind.SYNDICATION, "key-a", Constants.AmountA),
   SyndicationB = item(5, "SYNDICATION", "key-b", Constants.AmountB),
   // The 1-lamport LIQ_YIELD the relay's paced crank can put into the still-open envelope.
   Yield = item(4, "YIELD", "key-pool", 1n)
 
-/** Run the `shared-envelope` verify against `items` in an envelope syndicating `syndicated`. */
+/** Run the `shared-envelope` verify against `items` in an unreleased envelope syndicating `syndicated`. */
 async function runSharedEnvelope(items, syndicated = Constants.Intake) {
-  const ctx = { outputs: new OutputStore(), config: { dataPath: "/tmp/unused-unit-wallet" } },
+  const ctx = {
+      outputs: new OutputStore(),
+      config: { dataPath: "/tmp/unused-unit-wallet" },
+      wire: { getInfo: async () => ({ head_block_num: IntakeBlock }) }
+    },
     build = ClusterBuild.forContext(ctx)
   new SyndicationRateLimitScenario().plan(build)
   const step = steps(build).find(value => value.name === "shared-envelope")
@@ -106,14 +113,17 @@ async function runSharedEnvelope(items, syndicated = Constants.Intake) {
   ctx.outputs.set(Constants.SecondEpoch, 7)
   ctx.outputs.set(Constants.Request, 11)
   ctx.outputs.set(Constants.SecondRequest, 11)
+  // Nothing releases before the envelope is bonded, so a held yield leaves `released` at zero too.
   mock.method(SyndicationScenario, "readEnvelope", async () => ({
     synd_total: String(syndicated),
-    yield_total: String(items.filter(row => row === Yield).length)
+    yield_total: String(items.filter(row => row === Yield).length),
+    released: "0"
   }))
   mock.method(WireSyndicationTool, "readItems", async () => items)
   mock.method(SyndicationScenario, "publicKey", (_ctx, user) =>
     user.account === Constants.UserA.account ? "key-a" : "key-b")
   await step.runner(ctx, step.input, new AbortController().signal)
+  return ctx
 }
 
 test("the shared envelope holds A's and B's syndications in arrival order", async () => {
@@ -126,7 +136,9 @@ for (const [label, items] of [
   ["after both", [SyndicationA, SyndicationB, Yield]]
 ])
   test(`a 1-lamport yield item ${label} is not counted among the syndications`, async () => {
-    await runSharedEnvelope(items)
+    const ctx = await runSharedEnvelope(items)
+    // The first burst's trace scan still starts after the block the unreleased envelope was read at.
+    Assert.equal(ctx.outputs.assert(Constants.IntakeBlock), IntakeBlock)
   })
 
 test("refuses a third syndication item, even beside a yield item", async () => {

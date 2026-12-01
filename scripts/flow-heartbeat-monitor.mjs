@@ -69,13 +69,16 @@
  *   - epoch stall — a chain at the same epoch as the previous beat whose `due_at` is set
  *     and lies about 2 x its own minimum duration behind the head, AND still at that
  *     epoch after a re-probe
- *   - opp-debugging zero delta on a beat at/past the first epoch boundary of
+ *   - opp-debugging zero growth on a beat at/past the first epoch boundary of
  *     every chain (the latest of each chain's first epoch start + its duration,
- *     controller ruling for self-check 6) while some chain has been due for at
- *     least a whole beat. Before that wall-clock boundary, zero delta is marked
- *     growth=first-epoch-boundary in HB and does not bail. The boundary never
- *     resets on epoch advance. It comes from each chain's
- *     epochstate.current_epoch_start and its duration (or
+ *     controller ruling for self-check 6) once BOTH some chain has been due for
+ *     at least a whole beat AND the total has stood still while a chain is due
+ *     for longer than 2 x the slowest chain's epoch duration (the window restarts
+ *     whenever the total grows or no chain is due, so neither a quiet beat
+ *     between deliveries nor an idle spell counts). Before that wall-clock
+ *     boundary, zero delta is marked growth=first-epoch-boundary in HB and does
+ *     not bail. The boundary never resets on epoch advance. It comes from each
+ *     chain's epochstate.current_epoch_start and its duration (or
  *     --epoch-duration-seconds).
  *   - one direction unchanged while its chain is due for longer than that chain's
  *     epoch-stall window (2 x its epoch duration) while the total advances (the
@@ -128,9 +131,10 @@ import {
 
 /**
  * Seconds between heartbeats. Raising it slows detection of every bail;
- * it is also the time a chain must have been due before a zero-delta beat
- * bails (a due chain ships an envelope within its delivery extension).
- * Overridable via `--interval-seconds`.
+ * it is also the time a chain must have been due before a zero-growth beat
+ * may bail (a due chain ships an envelope within its delivery extension). A
+ * beat shorter than an epoch can see no new artifact on a healthy cluster,
+ * which the zero-growth window allows for. Overridable via `--interval-seconds`.
  */
 const DefaultIntervalSeconds = 90
 
@@ -163,7 +167,8 @@ const NoEpochStateLabel = "(no epochstate row)"
  * minimum durations behind the depot head with no advance
  * (`epoch-stall-is-fatal.md`: about 2 ×). An idle chain is never stalled.
  * Raising it delays the stall bail; lowering it below the delivery extension
- * (~30 s past due) false-bails a healthy chain.
+ * (~30 s past due) false-bails a healthy chain. It also sizes the
+ * direction-plateau and zero-growth windows.
  */
 const EpochStallDurations = 2
 
@@ -1495,6 +1500,24 @@ export function directionFrozenSinceMs(frozenSinceMs, previousCounts, counts, du
 }
 
 /**
+ * When the opp-debugging total started standing still while some chain is due (monitor
+ * clock, ms): a total that did not grow since the previous beat while a chain is due keeps
+ * its start, or starts now. Null once it grows or no chain is due (depot pacing: an idle or
+ * waiting cluster legitimately grows nothing), so the zero-growth window restarts the next
+ * time the total stands still while a chain is due — the total's counterpart of
+ * {@link directionFrozenSinceMs}.
+ *
+ * @param {number | null} frozenSinceMs the start before this beat, or null.
+ * @param {number} oppDelta artifacts added since the previous beat.
+ * @param {string[]} dueChains the chains due this beat ({@link chainTraffic}).
+ * @param {number} nowMs this beat's monitor clock.
+ * @return {number | null} the start, or null while the total grows or no chain is due.
+ */
+export function oppFrozenSinceMs(frozenSinceMs, oppDelta, dueChains, nowMs) {
+  return oppDelta > 0 || dueChains.length === 0 ? null : frozenSinceMs ?? nowMs
+}
+
+/**
  * The first direction, in heartbeat order, that has stood still while its chain is due for
  * longer than that chain's epoch-stall window ({@link EpochStallDurations} x its epoch
  * duration, the window the epoch-stall bail allows the chain) while the total advanced.
@@ -1648,8 +1671,9 @@ ${chalk.bold("Output")} (line-oriented on stdout; each line is a Monitor event):
                             max(${UndecidedEpochFloorSeconds}s, ${UndecidedEpochDurations} x its minimum)
   growth=first-epoch-boundary(until=<UTC>): zero delta before every chain's first
                             epoch start + configured duration; reported without a bail.
-                            Past it, zero delta bails only while a chain has been due
-                            for a whole beat
+                            Past it, zero growth bails only once a chain has been due
+                            for a whole beat AND the total has stood still while a
+                            chain is due for over ${EpochStallDurations} x the slowest chain's duration
   NOISE-TAIL: / FAIL-TAIL:  quote lines when the class deltas are positive
   BAIL: <reason>            a red flag fired → SIGINTs the flow, exits 1
                             (cluster dir preserved for forensics)
@@ -1719,16 +1743,22 @@ export function firstEpochGrowthDeadlineMs(epochState, epochDurationSeconds) {
 }
 
 /**
- * Self-check 6 under depot pacing: mark the initial partial-epoch cycle, then
- * bail on a zero-growth cycle at/past its chain-time boundary ONLY while some
- * chain has been due for a whole beat (`overdue`) — an idle cluster grows no
- * artifacts and is healthy. The caller retains the first deadline across epoch
- * changes. Before the network has started (some chain's epoch still null/0)
- * the bootstrap rule applies instead.
+ * Self-check 6 under depot pacing: mark the initial partial-epoch cycle, then,
+ * at/past its chain-time boundary, bail only when BOTH some chain has been due
+ * for a whole beat (`overdue`) AND the opp-debugging total has stood still while
+ * a chain is due ({@link oppFrozenSinceMs}) for longer than
+ * {@link EpochStallDurations} x the slowest watched chain's epoch duration — by
+ * then no due chain could still deliver, while a quiet beat between deliveries
+ * stays healthy and an idle cluster, which grows no artifacts, never counts. The
+ * caller retains the first deadline across epoch changes. Before the network has
+ * started (some chain's epoch still null/0) the bootstrap rule applies instead.
  *
  * @param {boolean} networkStarted whether every watched chain has reached epoch >= 1.
- * @param {number} oppDelta opp-debugging artifacts added since the previous beat.
  * @param {number} oppTotal opp-debugging artifacts in total.
+ * @param {number} frozenSeconds seconds the total has stood still while a chain is due
+ *   ({@link oppFrozenSinceMs}); 0 when it has not.
+ * @param {string[]} chains the watched chains.
+ * @param {(chain: string) => number} durationSeconds a chain's monitored duration.
  * @param {number} nowMs the beat's wall clock (ms).
  * @param {number | null} deadlineMs the first-epoch growth deadline (ms), or null
  *   before it is known.
@@ -1737,12 +1767,15 @@ export function firstEpochGrowthDeadlineMs(epochState, epochDurationSeconds) {
  * @return {string | null} the bail reason, or null when the beat is healthy.
  */
 export function oppGrowthBailReason(
-  networkStarted, oppDelta, oppTotal, nowMs, deadlineMs, expectEpochFreeze = false, overdue = []
+  networkStarted, oppTotal, frozenSeconds, chains, durationSeconds, nowMs, deadlineMs, expectEpochFreeze = false,
+  overdue = []
 ) {
-  if (!networkStarted || oppDelta > 0 || expectEpochFreeze || overdue.length === 0) return null
+  if (!networkStarted || expectEpochFreeze || overdue.length === 0) return null
   if (deadlineMs != null && nowMs < deadlineMs) return null
-  return `opp-debugging zero growth (total=${oppTotal}) on a post-bootstrap heartbeat while ${overdue.join(", ")} ` +
-    "is due and overdue"
+  const windowSeconds = EpochStallDurations * Math.max(...chains.map(chain => durationSeconds(chain)))
+  if (frozenSeconds <= windowSeconds) return null
+  return `opp-debugging zero growth (total=${oppTotal}) for ${Math.round(frozenSeconds)}s while a chain is due ` +
+    `(past ${EpochStallDurations} x the slowest chain's epoch duration); ${overdue.join(", ")} is due and overdue`
 }
 
 /** Run the CLI heartbeat; importing the log probe does not start a monitor. */
@@ -1801,6 +1834,8 @@ async function main() {
   let previousDirectionCounts = Object.fromEntries(OppDirections.map(direction => [direction.name, 0]))
   /** When each OPP direction started standing still while its chain is due (monitor clock, ms). */
   let directionFrozenSince = {}
+  /** When the opp-debugging total started standing still while some chain is due (monitor clock, ms), or null. */
+  let oppFrozenSince = null
   const startTimestamp = Date.now()
 
   while (true) {
@@ -1880,6 +1915,9 @@ async function main() {
     // An idle or waiting chain's directions never count: its clock restarts.
     const opp = await probeOppArtifacts(oppDebuggingDir)
     const oppDelta = opp.total - previousOppTotal
+    // The zero-growth window counts only while some chain is due, like a direction's
+    // plateau clock: an idle spell never counts toward it.
+    oppFrozenSince = oppFrozenSinceMs(oppFrozenSince, oppDelta, dueChains, now)
     directionFrozenSince = directionFrozenSinceMs(
       directionFrozenSince, previousDirectionCounts, opp.byDirection, dueChains, now
     )
@@ -1957,7 +1995,8 @@ async function main() {
       if (bootstrapBail != null) await bail(bootstrapBail, clusterPath)
     }
     const growthBail = oppGrowthBailReason(
-      networkStarted, oppDelta, opp.total, growthNowMs, firstGrowthDeadlineMs, expectEpochFreeze, overdueForBeat
+      networkStarted, opp.total, oppFrozenSince == null ? 0 : (now - oppFrozenSince) / 1000, chains,
+      monitoredDuration, growthNowMs, firstGrowthDeadlineMs, expectEpochFreeze, overdueForBeat
     )
     if (growthBail != null) await bail(growthBail, clusterPath)
     if (networkStarted) {
