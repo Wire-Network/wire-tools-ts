@@ -25,6 +25,69 @@ function bucketAt(level, seconds) {
   }
 }
 
+/** B's item, unreleased: what a syndication still holds is never yield. */
+const PendingSyndication = {
+  id: "5",
+  kind: "SYNDICATION",
+  amount: String(Constants.AmountB),
+  remaining: String(Constants.AmountB)
+}
+
+/**
+ * The 1-lamport LIQ_YIELD a relay's paced crank can put into the envelope: absent, released (whole into
+ * `released`, its item erased) or still held (its item left, nothing in `released`).
+ */
+const Yields = {
+  "no yield": { total: 0n, released: 0n, items: [] },
+  "a released 1-lamport yield": { total: 1n, released: 1n, items: [] },
+  "a held 1-lamport yield": {
+    total: 1n,
+    released: 0n,
+    items: [{ id: "4", kind: "YIELD", amount: "1", remaining: "1" }]
+  }
+}
+
+/** A genuine release error: the syndications released one base unit fewer or more than the check expects. */
+const ReleaseErrors = [-1n, 1n]
+
+/** Serve the scenario envelope, whose syndications released `syndicated`, beside `yieldState`, and its items. */
+function serveEnvelope(syndicated, yieldState = Yields["no yield"]) {
+  mock.method(SyndicationScenario, "readEnvelope", async () => ({
+    released: String(syndicated + yieldState.released),
+    yield_total: String(yieldState.total)
+  }))
+  mock.method(WireSyndicationTool, "readItems", async () => [PendingSyndication, ...yieldState.items])
+}
+
+/** Run `first-burst-exact` after a first crank whose syndications released `syndicated` beside `yieldState`. */
+async function runFirstBurst(syndicated, yieldState) {
+  const ctx = { outputs: new OutputStore(), config: { dataPath: "/tmp/unused-unit-wallet" } },
+    build = ClusterBuild.forContext(ctx)
+  new SyndicationRateLimitScenario().plan(build)
+  const step = steps(build).find(value => value.name === "first-burst-exact")
+  Assert.ok(step)
+  ctx.outputs.set(Constants.Epoch, 1)
+  mock.method(WireSyndicationTool, "readBucket", async () => bucketAt(0, 5))
+  mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
+    account === Constants.UserA.account ? Constants.Burst : 0n)
+  serveEnvelope(syndicated, yieldState)
+  await step.runner(ctx, step.input, new AbortController().signal)
+  Assert.deepEqual(ctx.outputs.assert(Constants.FirstBucket), bucketAt(0, 5))
+}
+
+for (const [name, yieldState] of Object.entries(Yields)) {
+  test(`first-burst-exact counts only the syndications' release: ${name}`, async () => {
+    await runFirstBurst(Constants.Burst, yieldState)
+  })
+  for (const error of ReleaseErrors)
+    test(`first-burst-exact refuses a release off by ${error}: ${name}`, async () => {
+      await Assert.rejects(runFirstBurst(Constants.Burst + error, yieldState), {
+        actual: Constants.Burst + error,
+        expected: Constants.Burst
+      })
+    })
+}
+
 const Synd = "sysio.synd"
 
 /** A traced crank half a second past `seconds`, logging one release of `token` per gross. */
@@ -66,8 +129,15 @@ const R = Constants.Refill,
   // The final crank alone, a full refill later: the refill caps at one burst.
   Capped = Constants.Burst - Remaining
 
-/** Run `burst-drained` over `transactions`, one per block after the refill block, with `bucket` read last. */
-async function runDrained(transactions, bucket, traced = () => true) {
+/**
+ * Run `burst-drained` over `transactions`, one per block after the refill block, with `bucket` read last,
+ * blocks the node has `traced`, and an envelope whose syndications released `syndicated` beside `yieldState`.
+ */
+async function runDrained(
+  transactions,
+  bucket,
+  { traced = () => true, syndicated = Constants.Intake, yieldState = Yields["no yield"] } = {}
+) {
   const ctx = {
       outputs: new OutputStore(),
       config: { dataPath: "/tmp/unused-unit-wallet" },
@@ -92,7 +162,7 @@ async function runDrained(transactions, bucket, traced = () => true) {
   ctx.outputs.set(Constants.RefillBlock, RefillBlock)
   ctx.outputs.set(Constants.Epoch, 1)
   mock.method(WireSyndicationTool, "readBucket", async () => bucket)
-  mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(Constants.Intake) }))
+  serveEnvelope(syndicated, yieldState)
   mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
     account === Constants.UserA.account ? Constants.AmountA : Constants.AmountB)
   return step.runner(ctx, step.input, new AbortController().signal)
@@ -147,40 +217,91 @@ for (const [name, [transactions, bucket, error]] of Object.entries(Refused))
 
 test("burst-drained refuses a block the node has not traced", async () => {
   await Assert.rejects(
-    () => runDrained([releasing(202, [Remaining])], bucketAt(Capped, 202), number => number !== RefillBlock + 2),
+    () =>
+      runDrained([releasing(202, [Remaining])], bucketAt(Capped, 202), {
+        traced: number => number !== RefillBlock + 2
+      }),
     /no trace of block 102/
   )
 })
+
+// The yield logs no `logrelease`, so the replay, seeded with the syndications' release, never sees it.
+for (const [name, yieldState] of Object.entries(Yields)) {
+  test(`burst-drained counts only the syndications' release: ${name}`, async () => {
+    await runDrained([releasing(202, [Remaining])], bucketAt(Capped, 202), { yieldState })
+  })
+  for (const error of ReleaseErrors)
+    test(`burst-drained refuses a release off by ${error}: ${name}`, async () => {
+      await Assert.rejects(
+        () =>
+          runDrained([releasing(202, [Remaining])], bucketAt(Capped, 202), {
+            syndicated: Constants.Intake + error,
+            yieldState
+          }),
+        { actual: Constants.Intake + error, expected: Constants.Intake }
+      )
+    })
+}
+
+/** The partial refill's release `elapsed` seconds past the first tick: R per second, capped at a burst. */
+function refillRelease(elapsed) {
+  const available = Constants.Refill * BigInt(elapsed)
+  return available < Constants.Burst ? available : Constants.Burst
+}
+
+/**
+ * Run `refill-exact` `elapsed` seconds past the first tick, balances in arrival order, with an envelope
+ * whose syndications released the burst and the refill off by `error`, beside `yieldState`.
+ */
+async function runRefill(elapsed, yieldState = Yields["no yield"], error = 0n) {
+  const ctx = {
+      outputs: new OutputStore(),
+      config: { dataPath: "/tmp/unused-unit-wallet" },
+      wire: { getInfo: async () => ({ head_block_num: RefillBlock }) }
+    },
+    build = ClusterBuild.forContext(ctx)
+  new SyndicationRateLimitScenario().plan(build)
+  const step = steps(build).find(value => value.name === "refill-exact")
+  Assert.ok(step)
+  const released = refillRelease(elapsed),
+    toA = released < Constants.Overflow ? released : Constants.Overflow
+  ctx.outputs.set(Constants.FirstBucket, { level: "0", last_refill: tickAt(5) })
+  ctx.outputs.set(Constants.Epoch, 1)
+  mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
+    account === Constants.UserA.account ? Constants.Burst + toA : released - toA)
+  serveEnvelope(Constants.Burst + released + error, yieldState)
+  mock.method(WireSyndicationTool, "readBucket", async () => ({ level: "0", last_refill: tickAt(5 + elapsed) }))
+  await step.runner(ctx, step.input, new AbortController().signal)
+  return ctx
+}
 
 // 40 s refills past A's overflow, so B receives the rest; 150 s saturates at one burst and still
 // leaves work behind.
 for (const elapsed of [0, 1, 40, 150])
   test(`partial refill releases exactly R per elapsed second, capped at a burst, in arrival order: ${elapsed}s`, async () => {
-    const ctx = {
-      outputs: new OutputStore(),
-      config: { dataPath: "/tmp/unused-unit-wallet" },
-      wire: { getInfo: async () => ({ head_block_num: RefillBlock }) }
-    }
-    const build = ClusterBuild.forContext(ctx)
-    new SyndicationRateLimitScenario().plan(build)
-    const step = steps(build).find(value => value.name === "refill-exact")
-    Assert.ok(step)
-    const available = Constants.Refill * BigInt(elapsed),
-      released = available < Constants.Burst ? available : Constants.Burst,
-      toA = released < Constants.Overflow ? released : Constants.Overflow
-    ctx.outputs.set(Constants.FirstBucket, { level: "0", last_refill: tickAt(5) })
-    ctx.outputs.set(Constants.Epoch, 1)
-    mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
-      account === Constants.UserA.account ? Constants.Burst + toA : released - toA)
-    mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(Constants.Burst + released) }))
-    mock.method(WireSyndicationTool, "readBucket", async () => ({ level: "0", last_refill: tickAt(5 + elapsed) }))
-    const run = () => step.runner(ctx, step.input, new AbortController().signal)
     // A crank in the first bucket tick's second refills nothing, which the step refuses as no refill at all.
-    if (elapsed === 0) await Assert.rejects(run)
+    if (elapsed === 0) await Assert.rejects(runRefill(elapsed))
     else {
-      await run()
-      Assert.equal(ctx.outputs.assert(Constants.RefillReleased), Constants.Burst + released)
+      const ctx = await runRefill(elapsed)
+      Assert.equal(ctx.outputs.assert(Constants.RefillReleased), Constants.Burst + refillRelease(elapsed))
       Assert.ok(ctx.outputs.assert(Constants.RefillReleased) < Constants.Intake)
       Assert.equal(ctx.outputs.assert(Constants.RefillBlock), RefillBlock)
     }
   })
+
+// The replay seeds from the recorded release, so it records the syndications' release alone.
+const RefillElapsed = 40,
+  RefillExpected = Constants.Burst + refillRelease(RefillElapsed)
+for (const [name, yieldState] of Object.entries(Yields)) {
+  test(`refill-exact counts and records only the syndications' release: ${name}`, async () => {
+    const ctx = await runRefill(RefillElapsed, yieldState)
+    Assert.equal(ctx.outputs.assert(Constants.RefillReleased), RefillExpected)
+  })
+  for (const error of ReleaseErrors)
+    test(`refill-exact refuses a release off by ${error}: ${name}`, async () => {
+      await Assert.rejects(runRefill(RefillElapsed, yieldState, error), {
+        actual: RefillExpected + error,
+        expected: RefillExpected
+      })
+    })
+}

@@ -97,10 +97,10 @@ export namespace SyndicationRateLimitScenarioConstants {
     "rate.refillBucket",
     "bucket after refill release"
   )
-  /** Cumulative released amount after the partial refill. */
+  /** What the envelope released to its syndications through the partial refill; yield is excluded. */
   export const RefillReleased = outputKey<bigint>(
     "rate.refillReleased",
-    "released after first refill"
+    "syndications released after first refill"
   )
   /** Head block read before the partial refill's bucket; the final check traces the releases after it. */
   export const RefillBlock = outputKey<number>(
