@@ -76,6 +76,7 @@ export class LIQSyndicationScenario extends FlowScenario {
     "Real liqsol syndication reaches the destination wallet; reported yield is released on the depot"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,

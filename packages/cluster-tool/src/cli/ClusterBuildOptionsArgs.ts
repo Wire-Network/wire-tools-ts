@@ -49,9 +49,9 @@ import { LogFileAppender } from "../logging/LogFileAppender.js"
  * NOTE: the topology members are intentionally the *CLI* defaults and are distinct
  * from `ClusterConfigProvider.Default*` (the resolve-time fallbacks used when an
  * option is fully unset), which differ for producer count (21). Changing them would
- * silently alter the topology of every flow. The epoch durations have no CLI default:
- * `ClusterConfigProvider.resolve` is their one author, and every flow pins its own in
- * `Scenario.defaults`.
+ * silently alter the topology of every flow. The epoch durations and the syndication
+ * challenge window have no CLI default: `ClusterConfigProvider.resolve` is their one
+ * author, and every flow pins its own in `Scenario.defaults`.
  */
 const CliDefault = {
   nodeCount: 1,
@@ -584,6 +584,12 @@ export function buildOptionShape(
     economicStartTime: optionalLeaf(
       OptionLeafType.string,
       "start of economic epoch 1, an ISO-8601 UTC timestamp (a past start is caught up); omit to anchor it at the chain head"
+    ),
+    // optionalLeaf: omitting it must resolve to the deployed default, which only
+    // `ClusterConfigProvider.resolve` applies.
+    syndicationChallengeWindowSec: optionalLeaf(
+      OptionLeafType.number,
+      `syndication challenge window in seconds — sysio.synd::setconfig window_sec of every shadow pair; omit for ${ClusterConfigProvider.DefaultSyndicationChallengeWindowSec}; a flow refuses a value other than its scenario's pin`
     ),
     operatorsPerEpoch: optionalLeaf(
       OptionLeafType.number,

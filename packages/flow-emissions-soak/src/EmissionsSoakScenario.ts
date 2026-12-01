@@ -16,7 +16,8 @@ import {
   verifyStep,
   type ClusterBuild,
   type ClusterBuildContext,
-  type ClusterBuildOptions
+  type ClusterBuildOptions,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { EmissionsSoakScenarioConstants as Constants } from "./EmissionsSoakScenarioConstants.js"
 import {
@@ -80,6 +81,7 @@ export class EmissionsSoakScenario extends FlowScenario {
     "Emissions accrue monotonically over a multi-epoch soak while importseed-seeded stakers link and claim exact WIRE payouts"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,

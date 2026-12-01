@@ -890,11 +890,13 @@ export namespace ProtocolTiming {
   export const OutpostWriteBudgetMs = 60_000
 
   /**
-   * The challenge window of every `sysio.synd` pair the bootstrap configures (s): a fixed
-   * span, not a count of the pair's chain's epochs (one epoch at the 60 s every syndication
-   * flow pins, two at the 30 s Solana default). A flow that bonds an envelope waits this
+   * The challenge window every syndication FLOW pins for every `sysio.synd` pair (s): a
+   * fixed span, not a count of the pair's chain's epochs (one epoch at the 60 s the flows
+   * pin, two at the 30 s Solana default). A flow that bonds an envelope waits this
    * long after the request is fully bonded before `sysio.bond::approve` succeeds, and a
-   * challenge must land within it. The contract refuses 0.
+   * challenge must land within it. The contract refuses 0. A deployed cluster runs at
+   * `ClusterConfigProvider.DefaultSyndicationChallengeWindowSec` instead; every flow
+   * pins this value in its `Scenario.defaults`, the way it pins `epochDurationSec`.
    */
   export const SyndicationChallengeWindowSec = 60
 

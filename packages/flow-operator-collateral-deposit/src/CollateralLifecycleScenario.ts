@@ -14,7 +14,8 @@ import {
   verifyStep,
   type ClusterBuild,
   type ClusterBuildContext,
-  type ClusterBuildOptions
+  type ClusterBuildOptions,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { CollateralLifecycleScenarioConstants as Constants } from "./CollateralLifecycleScenarioConstants.js"
 
@@ -75,6 +76,7 @@ export class CollateralLifecycleScenario extends FlowScenario {
     "Operator bonds WIRE on the depot, withdraws half the bond, and claims the matured withdrawal"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     // One daemon started outside `NodeConfig.plan` — its ports are reserved with every planned
     // node so they reach the port registry, rather than being picked when it spawns.

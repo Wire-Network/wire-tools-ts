@@ -241,7 +241,10 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
   })
 
   describe("syndicationConfigRegistrations", () => {
-    const rows = Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))
+    const rows = Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )
 
     it("configures every shadow pair: ETHEREUM/LIQETH and SOLANA/LIQSOL", () => {
       expect(rows.map(row => [row.chain_code, row.token_code])).toEqual([
@@ -359,7 +362,8 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
       "SyndicationConfig",
       "configure sysio.bond + sysio.synd",
       {},
-      createUniformOutpostEpochDurations(EpochDurationSec)
+      createUniformOutpostEpochDurations(EpochDurationSec),
+      ProtocolTiming.SyndicationChallengeWindowSec
     )
 
     it("returns one Sysio phase: bond config, one synd config per pair, then the verifies", () => {
@@ -390,11 +394,17 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
       const [, ethereum, solana] = phase.steps
       expect(ethereum.input).toEqual({
         kind: "SyndContractSteps.SetconfigInput",
-        data: Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))[0]
+        data: Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[0]
       })
       expect(solana.input).toEqual({
         kind: "SyndContractSteps.SetconfigInput",
-        data: Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))[1]
+        data: Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[1]
       })
     })
 

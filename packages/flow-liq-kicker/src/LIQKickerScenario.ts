@@ -643,6 +643,7 @@ export class LIQKickerScenario extends FlowScenario {
     // epoch-0-gated by the depot, so the pools (and the kicker pools after them)
     // ride the bootstrap.
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,

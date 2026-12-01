@@ -38,6 +38,7 @@ export class BatchRosterReplacementScenario extends EthereumRoundTripScenario {
   readonly description =
     "A nonbootstrap batch replacement reaches both outposts and delivers fresh principal"
   override readonly defaults = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 1,
     batchOperatorCount: DefaultBatchOperatorGroupCount,

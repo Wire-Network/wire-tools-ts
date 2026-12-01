@@ -16,6 +16,7 @@ import {
   isKMSCustodied,
   KMSCustodiedKeyTypes,
   mapOutpostChains,
+  MaximumUint32,
   OutpostChainCodename,
   OutpostChainCodenames,
   SignatureProviderKeyPolicy,
@@ -534,6 +535,38 @@ export namespace ClusterConfigProvider {
   export const MinimumEconomicEpochDurationSec = 60
 
   /**
+   * The challenge window (`sysio.synd::setconfig.window_sec`) of every shadow pair when a
+   * caller names none — 15 minutes, the cadence a deployed cluster runs at. A flow pins
+   * its own, shorter, window in its `Scenario.defaults`
+   * (`ProtocolTiming.SyndicationChallengeWindowSec`).
+   */
+  export const DefaultSyndicationChallengeWindowSec = 900
+
+  /**
+   * The syndication challenge window — a positive `uint32`, the range of
+   * `sysio.synd::setconfig.window_sec`. Exported so `ClusterManager.create`
+   * rejects a bad window BEFORE `--force` removes an existing cluster directory;
+   * {@link resolve} re-runs it for every other construction path.
+   *
+   * @param options - The caller's options (its `syndicationChallengeWindowSec`, if any).
+   * @returns The window to configure, seconds.
+   */
+  export function assertSyndicationChallengeWindowSec(
+    options: ClusterBuildOptions
+  ): number {
+    const {
+      syndicationChallengeWindowSec = DefaultSyndicationChallengeWindowSec
+    } = options
+    Assert.ok(
+      Number.isInteger(syndicationChallengeWindowSec) &&
+        syndicationChallengeWindowSec > 0 &&
+        syndicationChallengeWindowSec <= MaximumUint32,
+      `ClusterConfigProvider: syndicationChallengeWindowSec must be a positive uint32 — got ${syndicationChallengeWindowSec}`
+    )
+    return syndicationChallengeWindowSec
+  }
+
+  /**
    * Resolve defaults → validate → return a ready config (the only forward
    * construction path; reload uses {@link ClusterConfigProvider.load}).
    *
@@ -554,6 +587,7 @@ export namespace ClusterConfigProvider {
       batchOperatorCount = assertBatchOperatorSchedule(options),
       apiCount = assertApiCount(options),
       economicStartTime = resolveEconomicStartTime(options),
+      syndicationChallengeWindowSec = assertSyndicationChallengeWindowSec(options),
       { epochDurationSec = null } = options,
       queryEngine = QueryEngineConfigProvider.resolve(
         assertQueryEngineUse(apiCount, options.queryEngine)
@@ -593,6 +627,7 @@ export namespace ClusterConfigProvider {
       outpostEpochDurationSec: resolveOutpostEpochDurations(options),
       economicEpochDurationSec: resolveEconomicEpochDurationSec(options),
       economicStartTime,
+      syndicationChallengeWindowSec,
       operatorsPerEpoch: options.operatorsPerEpoch ?? null,
       batchOpGroups: options.batchOpGroups ?? null,
       epochRetentionEnvelopeLogCount:

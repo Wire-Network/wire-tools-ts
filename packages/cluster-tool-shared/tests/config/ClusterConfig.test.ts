@@ -36,6 +36,7 @@ describe("ClusterConfig shape", () => {
     outpostEpochDurationSec: createUniformOutpostEpochDurations(60),
     economicEpochDurationSec: 60,
     economicStartTime: null,
+    syndicationChallengeWindowSec: 60,
     operatorsPerEpoch: null,
     batchOpGroups: null,
     epochRetentionEnvelopeLogCount: null,

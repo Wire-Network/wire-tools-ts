@@ -761,6 +761,7 @@ export class GovernanceHandoffScenario extends FlowScenario {
     "Tier-1 node owners take sysio through sysio.nodes, govern it by msig, absorb a late owner, then hand it to a stand-in council"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
