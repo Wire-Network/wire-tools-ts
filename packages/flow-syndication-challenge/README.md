@@ -4,7 +4,9 @@ A preliminary syndication pays a real fee to fund a nonzero bounty. The challeng
 syndication releases one tranche and keeps the remainder held (refill is zero).
 An independently funded, newly created account posts the hold bond plus extra.
 Governance rules INVALID and the crank burns both the held remainder and the
-released amount out of the forfeited bond. Supply returns to its pre-intake value;
+released amount out of the forfeited bond. A relay's yield report may share the
+envelope: its released yield is burned too, and the bond and forfeit cover it.
+Outstanding shadow (supply plus pending yield) returns to its pre-intake value;
 the holder retains the net payment and the unused forfeit enters the fee pot.
 The challenger claims its hold bond and bounty. The bonder receives no shadow;
 its claim can either refuse as empty or settle forfeited WIRE yield to the protocol.
