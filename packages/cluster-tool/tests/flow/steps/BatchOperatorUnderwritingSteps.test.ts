@@ -10,9 +10,11 @@ import {
   ClusterBuild,
   type ClusterBuildPhase,
   type ClusterBuildStep,
-  outputKey
+  outputKey,
+  Steps
 } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
+import { EthereumSyndicationTool } from "@wireio/cluster-tool/tools/ethereum"
 import { WireSyndicationTool } from "@wireio/cluster-tool/tools/wire"
 import { fixtureContext } from "../../config/clusterBuildContextFixture.js"
 import { bondRequestRow, bondRow, syndEnvelopeRow } from "../../tools/wire/syndicationRowFixture.js"
@@ -259,6 +261,69 @@ describe("BatchOperatorUnderwritingSteps.shortestRetainingEpochSec", () => {
     expect(BatchOperatorUnderwritingSteps.shortestRetainingEpochSec(windowFixedSec, 45, 1)).toBeGreaterThan(
       SyndicationScenario.EpochDurationSec
     )
+  })
+})
+
+describe("BatchOperatorUnderwritingSteps.findRecordedEnvelope", () => {
+  const { REQUESTED, WAITING } = SysioContracts.SysioSyndEnvelopeState,
+    amount = 2_000_000_000n
+
+  /** An Ethereum LIQETH envelope of `epoch` crediting `total`, in `state`. */
+  function envelope(epoch: number, total: bigint, state = REQUESTED): SysioContracts.SysioSyndEnvelopeRowType {
+    return {
+      ...syndEnvelopeRow(Constants.ETHEREUM_CHAIN_CODENAME, "LIQETH", epoch, state),
+      synd_total: total.toString()
+    }
+  }
+
+  it("allows one depot unit: a liqETH share rounding loss floors the credit one unit lower", () => {
+    expect(BatchOperatorUnderwritingSteps.SyndicationCreditRoundingLoss).toBe(1n)
+  })
+
+  it("one unit covers the liqETH rounding bound while a share is worth under one depot unit", () => {
+    const weiPerUnit = Steps.mockShadowBacking.EthereumWeiPerDepotUnit,
+      unit = 10n ** 18n,
+      boundAt = (index: bigint) => EthereumSyndicationTool.liqEthShareRoundingLossWei({ index, unit })
+    // A live liqETH rate (one share worth about one wei) and the last rate the unit still covers.
+    expect(boundAt(1_001_100_000_000_000_000n)).toBeLessThanOrEqual(weiPerUnit)
+    expect(boundAt((weiPerUnit - 1n) * unit)).toBe(weiPerUnit)
+    // A share worth one whole depot unit could lose more than the unit covers.
+    expect(boundAt(weiPerUnit * unit)).toBeGreaterThan(weiPerUnit)
+  })
+
+  it.each([
+    ["the exact amount", amount],
+    ["the credit one unit short, the whole rounding loss", amount - 1n]
+  ])("matches an envelope crediting %s", (_label, total) => {
+    const row = envelope(4, total)
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([row], amount, -1)).toBe(row)
+  })
+
+  it.each([
+    ["two units short", amount - 2n],
+    ["one unit over", amount + 1n]
+  ])("refuses an envelope crediting %s", (_label, total) => {
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(4, total)], amount, -1)).toBeUndefined()
+  })
+
+  it("matches a recorded credit, which has no rounding loss, exactly", () => {
+    const row = envelope(4, amount)
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([row], amount, -1, 0n)).toBe(row)
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(4, amount - 1n)], amount, -1, 0n)).toBeUndefined()
+  })
+
+  it("refuses an envelope at or before the floor epoch, or with no issued request", () => {
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(4, amount)], amount, 4)).toBeUndefined()
+    expect(
+      BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(5, amount, WAITING)], amount, 4)
+    ).toBeUndefined()
+  })
+
+  it("returns the first matching envelope after the floor", () => {
+    const later = envelope(6, amount - 1n)
+    expect(
+      BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(3, amount), later, envelope(7, amount)], amount, 3)
+    ).toBe(later)
   })
 })
 

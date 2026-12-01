@@ -1,15 +1,35 @@
 import { SysioContracts } from "@wireio/sdk-core"
-import { outputKey, ProtocolTiming, producerName } from "@wireio/cluster-tool"
+
+import { OutpostChainCodenames } from "@wireio/cluster-tool-shared"
+import {
+  Constants,
+  outputKey,
+  ProtocolTiming,
+  producerName,
+  WireCollateralTool
+} from "@wireio/cluster-tool"
 
 /**
- * Constants for the economic-clock flow. The cluster runs the consensus epoch at its 60 s floor
- * and the economic clock at four times that, so the two clocks tick on visibly different grids
- * while every phase stays a few economic epochs long. Every wait derives from the two durations
- * through `ProtocolTiming`.
+ * Constants for the economic-clock flow. The cluster runs every outpost chain's consensus epoch at
+ * 60 s and the economic clock at four times that, so the two clocks tick on visibly different
+ * grids while every phase stays a few economic epochs long. Every wait derives from the two
+ * durations through `ProtocolTiming`.
  */
 export namespace EconomicClockScenarioConstants {
-  /** Consensus epoch duration (s) — the `sysio.epoch::setconfig` floor. */
+  /** Consensus epoch duration (s) of every outpost chain. */
   export const EpochDurationSec = 60
+
+  /**
+   * Economic epoch duration (s): two effective consensus epochs plus one consensus epoch, 240 s.
+   * A withdrawal requested as an economic epoch opens passes every chain's consensus guard within
+   * two effective epochs of that chain (180 s at most), a consensus epoch before the next tick, so
+   * that tick's flush runs with only the guards passed. The spare consensus epoch covers submitting
+   * the request and observing the guards. Every phase lengthens with it.
+   */
+  export const EconomicEpochDurationSec =
+    WireCollateralTool.WithdrawWaitConsensusEpochs *
+      ProtocolTiming.effectiveEpochSec(EpochDurationSec) +
+    EpochDurationSec
 
   /** Producers in the bootstrap roster: one, the producer whose pay the flow claims. */
   export const ProducerCount = 1
@@ -19,10 +39,10 @@ export namespace EconomicClockScenarioConstants {
 
   /**
    * Economic epochs the clock-independence phase observes. Its window spans the two economic
-   * epochs between the first and the last, 480 s, in which the consensus envelope (a consensus
-   * epoch closes within 90 s) guarantees at least five consensus advances even with 30 s of
-   * crank lag between the two readings — so "consensus advances more often" follows from the
-   * envelope, not from a fast run.
+   * epochs between the first and the last, 480 s, in which each chain's consensus envelope (an
+   * epoch of the chain closes within 90 s) guarantees at least five advances of every chain even
+   * with 30 s of crank lag between the two readings — so "every chain's consensus advances more
+   * often" follows from the envelope, not from a fast run.
    */
   export const ClockObservationEpochs = 3
 
@@ -37,24 +57,6 @@ export namespace EconomicClockScenarioConstants {
    * and its release.
    */
   export const WithdrawWaitEconomicEpochs = 2
-
-  /**
-   * `sysio.opreg::WITHDRAW_WAIT_EPOCHS` — consensus epochs that must also close after the
-   * request (the consensus guard).
-   */
-  export const WithdrawWaitConsensusEpochs = 2
-
-  /**
-   * Economic epoch duration (s): two effective consensus epochs plus one consensus epoch, 240 s.
-   * A withdrawal requested as an economic epoch opens passes its consensus guard within two
-   * effective consensus epochs (180 s at most), a consensus epoch before the next tick, so that
-   * tick's flush runs with only the guard passed. The spare consensus epoch covers submitting the
-   * request and observing the guard. Every phase lengthens with it.
-   */
-  export const EconomicEpochDurationSec =
-    WithdrawWaitConsensusEpochs *
-      ProtocolTiming.effectiveEpochSec(EpochDurationSec) +
-    EpochDurationSec
 
   /**
    * Epochs a withdrawal wait spends in the epoch its request fell in, which the wait does not
@@ -75,6 +77,18 @@ export namespace EconomicClockScenarioConstants {
    * schedule never seats it, so it needs no relay daemon, and `withdraw` still accepts it.
    */
   export const WithdrawerLabel = "withdrawer"
+
+  /**
+   * The outpost chains the withdrawer serves: every one, so each request waits on every chain's
+   * consensus guard. Joining needs no ACTIVE status, and an UNKNOWN operator is never seated.
+   */
+  export const WithdrawerServedChains = OutpostChainCodenames
+
+  /**
+   * The outpost chain governance pauses for the second withdrawal: that chain's consensus guard
+   * holds the request after its economic wait passes, while the other chain keeps advancing.
+   */
+  export const PausedChain = Constants.ETHEREUM_CHAIN_CODENAME
 
   /** WIRE the withdrawer bonds — 2 WIRE. */
   export const BondAmount = 2_000_000_000n

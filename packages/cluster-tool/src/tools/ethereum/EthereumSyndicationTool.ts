@@ -1073,6 +1073,27 @@ export namespace EthereumSyndicationTool {
   }
 
   /**
+   * The most wei a liqETH transfer can move short of its value at `rate` (it never moves more) —
+   * pure. `RewardsERC20._update` moves `floor(value · totalShares / totalPooledEth)` shares and emits
+   * `from`'s balance reduction, so the shortfall is under one share's worth plus one wei. `index` is
+   * `floor(totalPooledEth · unit / totalShares)`, so a share is worth less than `(index + 1) / unit`
+   * wei and the shortfall is at most `floor(index / unit) + 1`: `ceil(index / unit)`, or one more
+   * when `unit` divides `index`, since the floored index can hide a share worth just over a whole wei.
+   * The bound behind `BatchOperatorUnderwritingSteps.SyndicationCreditRoundingLoss`.
+   *
+   * @param rate - The share rate the transfer ran at.
+   * @returns The bound, in wei.
+   * @throws If the rate's `unit` is not positive.
+   */
+  export function liqEthShareRoundingLossWei(rate: LiqEthRate): bigint {
+    Assert.ok(
+      rate.unit > 0n,
+      `EthereumSyndicationTool: liqETH unit ${rate.unit} is not positive`
+    )
+    return rate.index / rate.unit + 1n
+  }
+
+  /**
    * The balance a liqETH holder ends with after receiving `value` wei, by the
    * token's own share arithmetic: the holder's shares are recovered from its
    * balance, `ceil(value · unit / index)` shares are added, and the result is

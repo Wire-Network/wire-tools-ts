@@ -166,4 +166,39 @@ describe("BatchOperatorUnderwritingSteps Ethereum syndication", () => {
       expect(ctx.outputs.assert(plan.firstRequest)).toBe(matching.request_id)
     }
   )
+
+  it("matches a recorded credit exactly, never an envelope one unit below it", async () => {
+    const ctx = fixtureContext(),
+      plan = Steps.createPlan("ethereumTest"),
+      chain = Constants.ETHEREUM_CHAIN_CODENAME,
+      token = Constants.liqTokenCode(chain),
+      { REQUESTED } = SysioContracts.SysioSyndEnvelopeState,
+      oneShort = {
+        ...syndEnvelopeRow(chain, token, 1, REQUESTED, 1),
+        synd_total: (Amount - 1n).toString()
+      },
+      matching = {
+        ...syndEnvelopeRow(chain, token, 2, REQUESTED, 2),
+        synd_total: Amount.toString()
+      },
+      step = Steps.planVerifyRecorded(
+        Report.Actor.Sysio,
+        "ethereum-requested",
+        "record the issued request",
+        {},
+        CreditedAmount,
+        null,
+        plan.firstEpoch,
+        plan.firstRequest,
+        chain,
+        token
+      )
+    ctx.outputs.set(CreditedAmount, Amount)
+    jest
+      .spyOn(WireSyndicationTool, "readEnvelopes")
+      .mockResolvedValue([oneShort, matching])
+    await step.runner(ctx, step.input, new AbortController().signal)
+    expect(ctx.outputs.assert(plan.firstEpoch)).toBe(matching.epoch_index)
+    expect(ctx.outputs.assert(plan.firstRequest)).toBe(matching.request_id)
+  })
 })

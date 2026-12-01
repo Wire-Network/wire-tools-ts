@@ -1,6 +1,5 @@
 import Assert from "node:assert"
 
-import { identity } from "lodash"
 import { match, P } from "ts-pattern"
 
 import type { BatchOperatorUnderwritingConfig } from "@wireio/cluster-tool-shared"
@@ -424,7 +423,9 @@ export namespace BatchOperatorUnderwritingSteps {
    * @param name - Step name.
    * @param description - Step description.
    * @param options - Step options (above the request budget).
-   * @param amount - The envelope's syndicated total, or its key when a Step records it.
+   * @param amount - The syndicated amount, whose credit {@link findRecordedEnvelope} matches up to
+   *   {@link SyndicationCreditRoundingLoss} below it, or the key of the credit a Step recorded,
+   *   matched exactly.
    * @param after - The epoch the envelope must follow, or `null` for the first.
    * @param epoch - Where the envelope's epoch is recorded.
    * @param request - Where its request id is recorded.
@@ -450,9 +451,9 @@ export namespace BatchOperatorUnderwritingSteps {
       description,
       async ctx => {
         const floor = after == null ? -1 : ctx.outputs.assert(after),
-          syndicatedTotal = match(amount)
-            .with(P.bigint, identity)
-            .with({ name: P.string }, key => ctx.outputs.assert(key))
+          [syndicatedTotal, roundingLoss] = match(amount)
+            .with(P.bigint, planned => [planned, SyndicationCreditRoundingLoss])
+            .with({ name: P.string }, credit => [ctx.outputs.assert(credit), 0n])
             .exhaustive(),
           envelope = await pollFor(
             `${name}: the envelope has an issued request`,
@@ -460,7 +461,8 @@ export namespace BatchOperatorUnderwritingSteps {
               findRecordedEnvelope(
                 await WireSyndicationTool.readEnvelopes(ctx, chain, token),
                 syndicatedTotal,
-                floor
+                floor,
+                roundingLoss
               ),
             UnderwriterRequestIssuedBudgetMs,
             SyndicationScenario.PollMs
@@ -473,23 +475,40 @@ export namespace BatchOperatorUnderwritingSteps {
   }
 
   /**
-   * The envelope a syndication of `amount` landed in: after the `floor` epoch, with exactly
-   * that syndicated total and an issued request.
+   * Depot units a syndication's credit may fall short of its planned amount: one. The Ethereum pool
+   * credits the liqETH it measured arriving, floored to the depot frame, and a liqETH transfer falls
+   * short of its value by at most `EthereumSyndicationTool.liqEthShareRoundingLossWei` of the rate it
+   * ran at (`floor(index / unit) + 1` wei, 2 wei while a share is worth under 2 wei). One unit stays
+   * correct while that bound is at most one depot unit
+   * (`Steps.mockShadowBacking.EthereumWeiPerDepotUnit` wei), that is while a liqETH share is worth
+   * under one depot unit; raising this allows more loss. A credit a Step recorded
+   * (`EthereumSyndicationTool.planSyndicate`'s `creditedAmount`) is matched exactly.
+   */
+  export const SyndicationCreditRoundingLoss = 1n
+
+  /**
+   * The envelope a syndication of `amount` landed in: after the `floor` epoch, with an issued
+   * request and a syndicated total of the credit the outpost recorded for it — `amount`, or up to
+   * `roundingLoss` below it.
    *
    * @param envelopes - The pair's envelope rows.
-   * @param amount - The syndicated total.
+   * @param amount - The syndicated amount, or the credit a Step recorded for it.
    * @param floor - The epoch the envelope must follow (-1 for none).
+   * @param roundingLoss - Depot units the credit may fall short of `amount`:
+   *   {@link SyndicationCreditRoundingLoss} for a planned amount, zero for a recorded credit.
    * @return The envelope, or nothing yet.
    */
   export function findRecordedEnvelope(
     envelopes: readonly SysioContracts.SysioSyndEnvelopeRowType[],
     amount: bigint,
-    floor: number
+    floor: number,
+    roundingLoss: bigint = SyndicationCreditRoundingLoss
   ): SysioContracts.SysioSyndEnvelopeRowType {
     return envelopes.find(
       row =>
         row.epoch_index > floor &&
-        BigInt(row.synd_total) === amount &&
+        BigInt(row.synd_total) <= amount &&
+        amount - BigInt(row.synd_total) <= roundingLoss &&
         WireSyndicationTool.isRequestIssued(row)
     )
   }

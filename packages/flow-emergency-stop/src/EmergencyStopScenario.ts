@@ -24,7 +24,6 @@ import {
   SyndicationScenario,
   WireSyndicationTool,
   pollUntil,
-  matchesProtoEnum,
   readEnvelopeAttestations,
   verifyStep,
   type ClusterBuild,
@@ -401,11 +400,23 @@ export class EmergencyStopScenario extends SyndicationScenario {
         "frozen-epochs-and-buckets",
         "envelopes keep circulating and bucket levels stay fixed",
         async ctx => {
+          // The depot accepts the outpost's answer to the advanced epoch after the advance: wait for both.
+          const readAudit = async () => {
+            const audit = await ctx.wire
+              .getSysioContract(SysioContractName.msgch)
+              .tables.envlog.query({ limit: SyndicationScenario.QueryLimit })
+            Assert.ok(!audit.more)
+            return audit.rows
+          }
           await pollUntil(
-            "epoch advance under depot cord",
+            "epoch advance and an accepted Solana envelope under depot cord",
             async () =>
               (await SyndicationScenario.readEpoch(ctx)) >
-              ctx.outputs.assert(Constants.FreezeEpoch),
+                ctx.outputs.assert(Constants.FreezeEpoch) &&
+              EmergencyStopSteps.hasSolanaEnvelopeSince(
+                await readAudit(),
+                ctx.outputs.assert(Constants.EnvelopeLogId)
+              ),
             ProtocolTiming.SingleHopBudgetMs,
             SyndicationScenario.PollMs
           )
@@ -414,19 +425,10 @@ export class EmergencyStopScenario extends SyndicationScenario {
             .tables.buckets.query({ limit: SyndicationScenario.QueryLimit })
           Assert.ok(!more)
           Assert.deepStrictEqual(rows, ctx.outputs.assert(Constants.Buckets))
-          const audit = await ctx.wire
-            .getSysioContract(SysioContractName.msgch)
-            .tables.envlog.query({ limit: SyndicationScenario.QueryLimit })
-          Assert.ok(!audit.more)
           Assert.ok(
-            audit.rows.some(
-              row =>
-                BigInt(row.id) > ctx.outputs.assert(Constants.EnvelopeLogId) &&
-                matchesProtoEnum(
-                  row.endpoints.start.kind,
-                  SysioContracts.SysioMsgchChainkind,
-                  SysioContracts.SysioMsgchChainkind.CHAIN_KIND_SVM
-                )
+            EmergencyStopSteps.hasSolanaEnvelopeSince(
+              await readAudit(),
+              ctx.outputs.assert(Constants.EnvelopeLogId)
             ),
             "msgch accepted no new Solana envelope while pulled"
           )
