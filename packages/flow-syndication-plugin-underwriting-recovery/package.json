@@ -14,9 +14,9 @@
     "@coral-xyz/anchor": "^0.31.0",
     "@solana/web3.js": "^1.98.0",
     "@wireio/cluster-tool": "workspace:*",
-    "@wireio/outpost-solana-artifacts": "0.4.5",
-    "@wireio/sdk-core": "^1.0.110",
-    "@wireio/shared": "^1.0.109",
+    "@wireio/outpost-solana-artifacts": "0.4.7",
+    "@wireio/sdk-core": "^1.0.115",
+    "@wireio/shared": "^1.0.115",
     "source-map-support": "^0.5.21"
   },
   "devDependencies": {
