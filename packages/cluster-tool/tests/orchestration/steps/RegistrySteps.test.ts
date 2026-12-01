@@ -301,10 +301,13 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
     })
 
     it("sizes each pair's refill from its own chain's consensus epoch duration", () => {
-      const perChain = Steps.registry.syndicationConfigRegistrations({
-        ...createUniformOutpostEpochDurations(EpochDurationSec),
-        [Constants.SOLANA_CHAIN_CODENAME]: 300
-      })
+      const perChain = Steps.registry.syndicationConfigRegistrations(
+        {
+          ...createUniformOutpostEpochDurations(EpochDurationSec),
+          [Constants.SOLANA_CHAIN_CODENAME]: 300
+        },
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )
       perChain.forEach(row => {
         const refill = Steps.registry.syndicationRefillPerSecond(
           row.chain_code === Constants.SOLANA_CHAIN_CODENAME ? 300 : EpochDurationSec
@@ -315,10 +318,24 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
     })
 
     it("sizes the refill from the epoch duration it is given", () => {
-      Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(300)).forEach(row => {
-        expect(row.synd_refill).toBe(3_333_333_333_334)
-        expect(row.desynd_refill).toBe(3_333_333_333_334)
-      })
+      Steps.registry
+        .syndicationConfigRegistrations(
+          createUniformOutpostEpochDurations(300),
+          ProtocolTiming.SyndicationChallengeWindowSec
+        )
+        .forEach(row => {
+          expect(row.synd_refill).toBe(3_333_333_333_334)
+          expect(row.desynd_refill).toBe(3_333_333_333_334)
+        })
+    })
+
+    it("writes the challenge window it is given", () => {
+      Steps.registry
+        .syndicationConfigRegistrations(
+          createUniformOutpostEpochDurations(EpochDurationSec),
+          900
+        )
+        .forEach(row => expect(row.window_sec).toBe(900))
     })
 
     it("pins pair-specific flat fees below the gross minimum", () => {

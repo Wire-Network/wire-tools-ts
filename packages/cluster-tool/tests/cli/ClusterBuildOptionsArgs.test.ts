@@ -393,6 +393,19 @@ describe("applyClusterBuildOptionsArgs registration", () => {
     )
   })
 
+  it("registers --syndication-challenge-window-sec with NO seeded default, a scenario pin seeding it", () => {
+    const flag = "syndication-challenge-window-sec",
+      registered = register(RequiredPaths)
+    expect(registered.get(flag)).toMatchObject({ type: "number", demandOption: false })
+    expect(registered.get(flag)?.default).toBeUndefined()
+    expect(registered.get(flag)?.describe).toContain(
+      `omit for ${ClusterConfigProvider.DefaultSyndicationChallengeWindowSec}`
+    )
+    expect(
+      register({ ...RequiredPaths, syndicationChallengeWindowSec: 60 }).get(flag)?.default
+    ).toBe(60)
+  })
+
   it("registers --chain-state-db-size-mb with NO seeded default (SHARED-31)", () => {
     // An `optionalLeaf`, deliberately: a seeded default would make yargs ALWAYS
     // supply a value, so ClusterConfigProvider.resolve's
