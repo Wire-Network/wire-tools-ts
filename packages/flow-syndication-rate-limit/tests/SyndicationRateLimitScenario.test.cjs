@@ -1,9 +1,12 @@
 const Assert = require("node:assert/strict")
 const { test, afterEach, mock } = require("node:test")
-const { SlugName } = require("@wireio/sdk-core")
-const { Steps, SyndicationScenario } = require("@wireio/cluster-tool")
+const { SlugName, SysioContracts } = require("@wireio/sdk-core")
+const { ClusterBuild, OutputStore, Steps, SyndicationScenario, WireSyndicationTool } = require("@wireio/cluster-tool")
 const StepTools = require("@wireio/cluster-tool/lib/cjs/orchestration/StepTools.js")
-const { waitDecidedAndIdle } = require("../lib/SyndicationRateLimitScenario.js")
+const { SyndicationRateLimitScenario, waitDecidedAndIdle } = require("../lib/SyndicationRateLimitScenario.js")
+const { SyndicationRateLimitScenarioConstants: Constants } = require("../lib/SyndicationRateLimitScenarioConstants.js")
+
+const { SysioSyndItemKind } = SysioContracts
 
 afterEach(() => mock.restoreAll())
 
@@ -74,4 +77,76 @@ test("an aborted wait reads nothing", async () => {
   const reads = serveReads({ states: epochStates(9), consensus: consensus(9) })
   await Assert.rejects(waitDecidedAndIdle(context, AbortSignal.abort()))
   Assert.equal(reads.mock.callCount(), 0)
+})
+
+/** Every Step of a planned build, depth first. */
+function steps(node) {
+  return node.steps ? [...node.steps] : node.children.flatMap(steps)
+}
+
+/** One `sysio.synd::items` row of the shared envelope. */
+function item(id, kind, pubkey, amount) {
+  return { id: String(id), kind, pubkey, amount: String(amount), remaining: String(amount) }
+}
+
+/** A's and B's syndications in arrival order, as the chain may spell the kind (number or name). */
+const SyndicationA = item(3, SysioSyndItemKind.SYNDICATION, "key-a", Constants.AmountA),
+  SyndicationB = item(5, "SYNDICATION", "key-b", Constants.AmountB),
+  // The 1-lamport LIQ_YIELD the relay's paced crank can put into the still-open envelope.
+  Yield = item(4, "YIELD", "key-pool", 1n)
+
+/** Run the `shared-envelope` verify against `items` in an envelope syndicating `syndicated`. */
+async function runSharedEnvelope(items, syndicated = Constants.Intake) {
+  const ctx = { outputs: new OutputStore(), config: { dataPath: "/tmp/unused-unit-wallet" } },
+    build = ClusterBuild.forContext(ctx)
+  new SyndicationRateLimitScenario().plan(build)
+  const step = steps(build).find(value => value.name === "shared-envelope")
+  Assert.ok(step)
+  ctx.outputs.set(Constants.Epoch, 7)
+  ctx.outputs.set(Constants.SecondEpoch, 7)
+  ctx.outputs.set(Constants.Request, 11)
+  ctx.outputs.set(Constants.SecondRequest, 11)
+  mock.method(SyndicationScenario, "readEnvelope", async () => ({
+    synd_total: String(syndicated),
+    yield_total: String(items.filter(row => row === Yield).length)
+  }))
+  mock.method(WireSyndicationTool, "readItems", async () => items)
+  mock.method(SyndicationScenario, "publicKey", (_ctx, user) =>
+    user.account === Constants.UserA.account ? "key-a" : "key-b")
+  await step.runner(ctx, step.input, new AbortController().signal)
+}
+
+test("the shared envelope holds A's and B's syndications in arrival order", async () => {
+  await runSharedEnvelope([SyndicationA, SyndicationB])
+})
+
+for (const [label, items] of [
+  ["before both", [Yield, SyndicationA, SyndicationB]],
+  ["between them", [SyndicationA, Yield, SyndicationB]],
+  ["after both", [SyndicationA, SyndicationB, Yield]]
+])
+  test(`a 1-lamport yield item ${label} is not counted among the syndications`, async () => {
+    await runSharedEnvelope(items)
+  })
+
+test("refuses a third syndication item, even beside a yield item", async () => {
+  await Assert.rejects(
+    runSharedEnvelope([SyndicationA, Yield, SyndicationB, item(6, SysioSyndItemKind.SYNDICATION, "key-c", 1n)]),
+    /3 !== 2/
+  )
+})
+
+test("refuses a yield item in place of a syndication", async () => {
+  await Assert.rejects(runSharedEnvelope([SyndicationA, Yield]), /1 !== 2/)
+})
+
+test("refuses syndications out of arrival order", async () => {
+  await Assert.rejects(runSharedEnvelope([SyndicationB, Yield, SyndicationA]), /'key-b' !== 'key-a'/)
+})
+
+test("refuses an envelope whose syndicated total is not the intake", async () => {
+  await Assert.rejects(
+    runSharedEnvelope([SyndicationA, Yield, SyndicationB], Constants.Intake + 1n),
+    { actual: Constants.Intake + 1n, expected: Constants.Intake }
+  )
 })

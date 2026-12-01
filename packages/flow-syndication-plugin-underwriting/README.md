@@ -21,7 +21,9 @@ Typed verify Steps wait for each effect of the operators and check it exactly:
   right after the request is issued, while the challenge window keeps the bond
   rows unpaid. Each operator's unclaimed bonds across the flow's requests stay
   within its 10 LIQSOL exposure cap.
-- Coverage rounds up to the bond increment. After each syndication the pool
+- Each request's envelope syndicates exactly the user's amount, and the request
+  covers that plus any yield a relay's `LIQ_YIELD` report put in the same
+  envelope, rounded up to the bond increment. After each syndication the pool
   equals the newest attested `total_syndicated`, read across `SYNDICATE_LIQ` and
   `LIQ_YIELD` by outpost sequence once no claimed yield is unreported and that
   sequence is persisted. The attested total grows by exactly the second

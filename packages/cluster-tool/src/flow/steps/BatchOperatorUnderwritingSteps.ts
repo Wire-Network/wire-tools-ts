@@ -590,28 +590,38 @@ export namespace BatchOperatorUnderwritingSteps {
     return found
   }
 
-  /** Assert `request`'s coverage is `amount` rounded up to the bond increment. */
+  /**
+   * Assert the envelope recorded at `epoch` syndicates exactly `amount`, and `request`'s coverage
+   * is that total plus the envelope's yield, rounded up to the bond increment, as `sysio.synd`
+   * requests it: a relay's `LIQ_YIELD` report may share the syndication's envelope.
+   */
   async function assertCovered(
     ctx: ClusterBuildContext,
+    epoch: OutputKey<number>,
     request: WireSyndicationTool.RequestKey,
     amount: bigint
   ): Promise<void> {
+    const envelope = await SyndicationScenario.readEnvelope(ctx, epoch),
+      syndicated = BigInt(envelope.synd_total),
+      { covered } = await WireSyndicationTool.readRequest(
+        ctx,
+        ctx.outputs.assert(request)
+      )
     Assert.strictEqual(
-      BigInt(
-        (
-          await WireSyndicationTool.readRequest(
-            ctx,
-            ctx.outputs.assert(request)
-          )
-        ).covered
-      ),
-      SyndicationScenario.coveredOf(amount)
+      syndicated,
+      amount,
+      `the epoch ${envelope.epoch_index} envelope syndicates ${syndicated}, not ${amount}`
+    )
+    Assert.strictEqual(
+      BigInt(covered),
+      SyndicationScenario.coveredOf(syndicated + BigInt(envelope.yield_total))
     )
   }
 
   /**
-   * Verify the first request's coverage rounds up to the bond increment, its custody
-   * attestation is persisted, and the pool equals the newest attested `total_syndicated`.
+   * Verify the first request's coverage is its envelope's syndication and yield rounded up to the
+   * bond increment, its custody attestation is persisted, and the pool equals the newest attested
+   * `total_syndicated`.
    *
    * @param actor - Report actor.
    * @param name - Step name.
@@ -632,7 +642,12 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
-        await assertCovered(ctx, plan.firstRequest, plan.amount)
+        await assertCovered(
+          ctx,
+          plan.firstEpoch,
+          plan.firstRequest,
+          plan.amount
+        )
         const observation = await readSettledCustody(ctx, name)
         await findUserAttestation(
           ctx,
@@ -670,7 +685,12 @@ export namespace BatchOperatorUnderwritingSteps {
       name,
       description,
       async ctx => {
-        await assertCovered(ctx, plan.secondRequest, plan.laterAmount)
+        await assertCovered(
+          ctx,
+          plan.secondEpoch,
+          plan.secondRequest,
+          plan.laterAmount
+        )
         const observation = await readSettledCustody(ctx, name),
           first = await findUserAttestation(
             ctx,

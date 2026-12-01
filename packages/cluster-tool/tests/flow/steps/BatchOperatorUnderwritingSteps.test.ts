@@ -1,4 +1,4 @@
-import { OperatorType, TokenAmount } from "@wireio/opp-typescript-models"
+import { AttestationType, OperatorType, TokenAmount } from "@wireio/opp-typescript-models"
 import { KeyType, SlugName, SysioContracts } from "@wireio/sdk-core"
 import { Constants } from "@wireio/cluster-tool/Constants"
 import { ClusterConfigProvider } from "@wireio/cluster-tool/config"
@@ -430,6 +430,151 @@ describe("BatchOperatorUnderwritingSteps settlement verifies", () => {
       serveRelease(1n)
       await expect(run(step, settlementContext())).rejects.toThrow(/neither nothing nor all/)
     })
+  })
+})
+
+/**
+ * The covered-custody verifies: `sysio.synd` covers an envelope's syndication AND yield, so a
+ * relay's `LIQ_YIELD` report sharing the syndication's envelope raises its request's coverage.
+ */
+describe("BatchOperatorUnderwritingSteps covered custody", () => {
+  const plan = BatchOperatorUnderwritingSteps.createPlan("covered"),
+    { REQUESTED } = SysioContracts.SysioSyndEnvelopeState,
+    { BONDED } = SysioContracts.SysioBondRequestState,
+    // The 1-lamport LIQ_YIELD the relay's paced crank can put into a syndication's open envelope.
+    LamportYield = 1n,
+    first = BatchOperatorUnderwritingSteps.planVerifyFirstCoveredCustody(
+      Report.Actor.Sysio,
+      "first-covered-custody",
+      "first coverage and custody",
+      {},
+      plan
+    ),
+    second = BatchOperatorUnderwritingSteps.planVerifySecondCoveredCustody(
+      Report.Actor.Sysio,
+      "second-covered-custody",
+      "second coverage and custody",
+      {},
+      plan
+    )
+
+  /** An envelope of `epoch` syndicating `syndicated` and carrying `yieldTotal` of yield. */
+  function envelope(epoch: number, syndicated: bigint, yieldTotal: bigint): SysioContracts.SysioSyndEnvelopeRowType {
+    return {
+      ...syndEnvelopeRow(SyndicationScenario.Chain, SyndicationScenario.Token, epoch, REQUESTED),
+      synd_total: syndicated.toString(),
+      yield_total: yieldTotal.toString()
+    }
+  }
+
+  /**
+   * Serve the first and second envelopes, both requests at `covered`, and settled custody: the
+   * first syndication, the 1-lamport yield claim, then the second syndication.
+   */
+  function serve(
+    firstEnvelope: SysioContracts.SysioSyndEnvelopeRowType,
+    secondEnvelope: SysioContracts.SysioSyndEnvelopeRowType,
+    covered: bigint
+  ): ReturnType<typeof fixtureContext> {
+    const ctx = fixtureContext(),
+      base = 7_000_000_000n,
+      attestations = [
+        { type: AttestationType.SYNDICATE_LIQ, sequence: 1n, amount: plan.amount, totalSyndicated: base + plan.amount },
+        {
+          type: AttestationType.LIQ_YIELD,
+          sequence: 2n,
+          amount: LamportYield,
+          totalSyndicated: base + plan.amount + LamportYield
+        },
+        {
+          type: AttestationType.SYNDICATE_LIQ,
+          sequence: 3n,
+          amount: plan.laterAmount,
+          totalSyndicated: base + plan.amount + LamportYield + plan.laterAmount
+        }
+      ]
+    ctx.outputs.set(plan.firstEpoch, 4)
+    ctx.outputs.set(plan.firstRequest, 1)
+    ctx.outputs.set(plan.secondEpoch, 6)
+    ctx.outputs.set(plan.secondRequest, 2)
+    jest
+      .spyOn(SyndicationScenario, "readEnvelope")
+      .mockImplementation(async (_ctx, key) => (key === plan.firstEpoch ? firstEnvelope : secondEnvelope))
+    jest
+      .spyOn(WireSyndicationTool, "readRequest")
+      .mockResolvedValue(bondRequestRow(covered.toString(), covered.toString(), BONDED))
+    jest.spyOn(SolanaLiqSyndicationTool, "readLiqYieldState").mockResolvedValue({
+      yieldAccumulatedLiqsol: LamportYield,
+      liqYieldReported: LamportYield,
+      liqSequence: 3n
+    } as never)
+    jest.spyOn(SyndicationScenario, "readCustodyAttestations").mockResolvedValue(attestations as never)
+    jest.spyOn(SolanaLiqSyndicationTool, "readPoolBalance").mockResolvedValue(attestations[2].totalSyndicated)
+    jest
+      .spyOn(SyndicationScenario, "readDecodedSyndications")
+      .mockImplementation(
+        async (_ctx, _user, amount) =>
+          attestations.filter(attestation => attestation.amount === amount).map(({ sequence }) => ({ sequence })) as never
+      )
+    return ctx
+  }
+
+  /** Run a verify Step. */
+  function run(step: ClusterBuildStep, ctx: ReturnType<typeof fixtureContext>): Promise<void> {
+    return step.runner(ctx, step.input, new AbortController().signal)
+  }
+
+  it("covers the second syndication and the 1-lamport yield sharing its envelope", async () => {
+    // A whole number of increments plus one lamport rounds up one increment.
+    expect(SyndicationScenario.coveredOf(plan.laterAmount + LamportYield)).toBe(
+      plan.laterAmount + SyndicationScenario.Increment
+    )
+    const ctx = serve(
+      envelope(4, plan.amount, 0n),
+      envelope(6, plan.laterAmount, LamportYield),
+      SyndicationScenario.coveredOf(plan.laterAmount + LamportYield)
+    )
+    await run(second, ctx)
+  })
+
+  it("refuses the second request covering only the syndication when its envelope carries yield", async () => {
+    const ctx = serve(
+      envelope(4, plan.amount, 0n),
+      envelope(6, plan.laterAmount, LamportYield),
+      SyndicationScenario.coveredOf(plan.laterAmount)
+    )
+    await expect(run(second, ctx)).rejects.toThrow(/Expected values to be strictly equal/)
+  })
+
+  it("refuses an envelope whose syndicated total is not the syndication, whatever its coverage", async () => {
+    const ctx = serve(
+      envelope(4, plan.amount, 0n),
+      envelope(6, plan.laterAmount + LamportYield, 0n),
+      SyndicationScenario.coveredOf(plan.laterAmount + LamportYield)
+    )
+    await expect(run(second, ctx)).rejects.toThrow(/envelope syndicates 500000001, not 500000000/)
+  })
+
+  it.each([
+    ["no yield", 0n],
+    ["the 1-lamport yield", LamportYield],
+    ["a whole increment of yield", SyndicationScenario.Increment]
+  ])("covers the first syndication and %s in its envelope", async (_label, yieldTotal) => {
+    const ctx = serve(
+      envelope(4, plan.amount, yieldTotal),
+      envelope(6, plan.laterAmount, 0n),
+      SyndicationScenario.coveredOf(plan.amount + yieldTotal)
+    )
+    await run(first, ctx)
+  })
+
+  it("refuses the first request covering less than its envelope's syndication and yield", async () => {
+    const ctx = serve(
+      envelope(4, plan.amount, SyndicationScenario.Increment),
+      envelope(6, plan.laterAmount, 0n),
+      SyndicationScenario.coveredOf(plan.amount)
+    )
+    await expect(run(first, ctx)).rejects.toThrow(/Expected values to be strictly equal/)
   })
 })
 

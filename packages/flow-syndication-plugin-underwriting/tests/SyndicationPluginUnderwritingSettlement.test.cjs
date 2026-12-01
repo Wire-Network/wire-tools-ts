@@ -356,6 +356,15 @@ for (const status of [
   })
 }
 
+/** Mock the request's envelope at `epoch`: it syndicates `syndicated` and carries `yieldTotal` of yield. */
+function mockEnvelope(epoch, syndicated, yieldTotal) {
+  mock.method(SyndicationScenario, "readEnvelope", async () => ({
+    epoch_index: epoch,
+    synd_total: syndicated.toString(),
+    yield_total: yieldTotal.toString()
+  }))
+}
+
 /** Mock the outpost's settled custody: GlobalState, persisted attestations and the pool. */
 function mockCustody({ state, attestations, pool, decoded }) {
   mock.method(SolanaLiqSyndicationTool, "readLiqYieldState", async () => state)
@@ -372,14 +381,18 @@ function mockCustody({ state, attestations, pool, decoded }) {
   )
 }
 
-for (const fault of ["none", "pool", "covered", "unpersisted-user"]) {
+for (const fault of ["none", "envelope-yield", "pool", "covered", "syndicated", "unpersisted-user"]) {
   test(`first custody equals the newest total_syndicated: ${fault}`, async () => {
     const { ctx, all } = planned(),
-      total = 410_000_000_000n + Constants.Plan.amount
+      total = 410_000_000_000n + Constants.Plan.amount,
+      // A whole increment of yield in the envelope raises the coverage by one increment.
+      envelopeYield = fault === "envelope-yield" ? SyndicationScenario.Increment : 0n
+    ctx.outputs.set(Constants.Plan.firstEpoch, 4)
     ctx.outputs.set(Constants.Plan.firstRequest, 1)
+    mockEnvelope(4, Constants.Plan.amount + (fault === "syndicated" ? 1n : 0n), envelopeYield)
     mock.method(WireSyndicationTool, "readRequest", async () => ({
       covered: (
-        SyndicationScenario.coveredOf(Constants.Plan.amount) -
+        SyndicationScenario.coveredOf(Constants.Plan.amount + envelopeYield) -
         (fault === "covered" ? 1n : 0n)
       ).toString()
     }))
@@ -401,12 +414,13 @@ for (const fault of ["none", "pool", "covered", "unpersisted-user"]) {
       decoded: () => (fault === "unpersisted-user" ? [] : [{ sequence: 4n }])
     })
     const run = runner(ctx, all, "first-covered-custody")
-    if (fault === "none") await run()
+    if (fault === "none" || fault === "envelope-yield") await run()
+    else if (fault === "syndicated") await Assert.rejects(run, /envelope syndicates/)
     else await Assert.rejects(run)
   })
 }
 
-for (const fault of ["none", "no-yield", "attested", "pool"]) {
+for (const fault of ["none", "no-yield", "envelope-yield", "uncovered-yield", "attested", "pool"]) {
   test(`second custody is exact across a LIQ_YIELD claim: ${fault}`, async () => {
     const { ctx, all } = planned(),
       firstTotal = 410_000_000_000n + Constants.Plan.amount,
@@ -443,10 +457,15 @@ for (const fault of ["none", "no-yield", "attested", "pool"]) {
         },
         { type: YIELD, sequence: 7n, amount: 1n, totalSyndicated: lastTotal }
       ]
+    // The relay's paced crank can put a 1-lamport LIQ_YIELD into the second syndication's open
+    // envelope: sysio.synd covers it too, one increment more for a whole-increment syndication.
+    const envelopeYield = fault === "envelope-yield" || fault === "uncovered-yield" ? 1n : 0n
+    ctx.outputs.set(Constants.Plan.secondEpoch, 6)
     ctx.outputs.set(Constants.Plan.secondRequest, 2)
+    mockEnvelope(6, Constants.Plan.laterAmount, envelopeYield)
     mock.method(WireSyndicationTool, "readRequest", async () => ({
       covered: SyndicationScenario.coveredOf(
-        Constants.Plan.laterAmount
+        Constants.Plan.laterAmount + (fault === "uncovered-yield" ? 0n : envelopeYield)
       ).toString()
     }))
     mockCustody({
@@ -462,7 +481,12 @@ for (const fault of ["none", "no-yield", "attested", "pool"]) {
       ]
     })
     const run = runner(ctx, all, "second-covered-custody")
-    if (fault === "none" || fault === "no-yield") await run()
+    if (fault === "none" || fault === "no-yield" || fault === "envelope-yield") await run()
+    else if (fault === "uncovered-yield")
+      await Assert.rejects(run, {
+        actual: Constants.Plan.laterAmount,
+        expected: Constants.Plan.laterAmount + SyndicationScenario.Increment
+      })
     else await Assert.rejects(run)
   })
 }

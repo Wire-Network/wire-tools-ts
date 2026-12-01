@@ -4,6 +4,7 @@ import { SysioContracts } from "@wireio/sdk-core"
 import {
   assetUnits,
   ClusterBuildPhase,
+  matchesProtoEnum,
   ProtocolTiming,
   Report,
   SolanaLiqSyndicationTool,
@@ -21,7 +22,8 @@ import { SyndicationRateLimitScenarioConstants as Constants } from "./Syndicatio
 import { SyndicationRateLimitSteps } from "./steps/index.js"
 
 const { Actor } = Report,
-  { SysioSyndBucketDirection, SysioContractName } = SysioContracts
+  { SysioSyndBucketDirection, SysioSyndItemKind, SysioContractName } =
+    SysioContracts
 
 /**
  * Wait until the syndication's chain is decided and idle (`EpochAdvanceSteps.awaitDecidedAndIdle`),
@@ -161,7 +163,7 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "shared-envelope",
-        "both ordered items share one request covering exactly the intake",
+        "both ordered syndication items share one request, syndicating exactly the intake",
         async ctx => {
           Assert.strictEqual(
             ctx.outputs.assert(Constants.Epoch),
@@ -171,27 +173,36 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
             ctx.outputs.assert(Constants.Request),
             ctx.outputs.assert(Constants.SecondRequest)
           )
+          // A relay's LIQ_YIELD report may share the envelope; only the syndications are ordered here.
           const envelope = await SyndicationScenario.readEnvelope(
               ctx,
               Constants.Epoch
             ),
-            items = await WireSyndicationTool.readItems(
-              ctx,
-              SyndicationScenario.Chain,
-              SyndicationScenario.Token,
-              ctx.outputs.assert(Constants.Epoch)
+            syndications = (
+              await WireSyndicationTool.readItems(
+                ctx,
+                SyndicationScenario.Chain,
+                SyndicationScenario.Token,
+                ctx.outputs.assert(Constants.Epoch)
+              )
+            ).filter(item =>
+              matchesProtoEnum(
+                item.kind,
+                SysioSyndItemKind,
+                SysioSyndItemKind.SYNDICATION
+              )
             )
           Assert.strictEqual(BigInt(envelope.synd_total), Constants.Intake)
-          Assert.strictEqual(items.length, 2)
+          Assert.strictEqual(syndications.length, 2)
           Assert.strictEqual(
-            items[0].pubkey,
+            syndications[0].pubkey,
             SyndicationScenario.publicKey(ctx, Constants.UserA)
           )
           Assert.strictEqual(
-            items[1].pubkey,
+            syndications[1].pubkey,
             SyndicationScenario.publicKey(ctx, Constants.UserB)
           )
-          Assert.ok(BigInt(items[0].id) < BigInt(items[1].id))
+          Assert.ok(BigInt(syndications[0].id) < BigInt(syndications[1].id))
         }
       )
     )
