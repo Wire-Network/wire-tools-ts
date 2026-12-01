@@ -277,11 +277,13 @@ test("the withdrawal is requested and matures under the Ethereum pause, which is
     chain: OutpostChainCodename.ETHEREUM,
     observationNames: [Constants.PausedStartObservation, Constants.PausedEndObservation]
   })
-  Assert.equal(advanced.runner, WireEconomicClockTool.runVerifyConsensusAdvanced)
-  Assert.equal(advanced.input.kind, "WireEconomicClockTool.VerifyConsensusAdvancedInput")
-  Assert.equal(advanced.input.chain, OutpostChainCodename.SOLANA)
-  Assert.equal(advanced.input.fromObservationName, Constants.PausedStartObservation)
-  Assert.equal(advanced.input.toObservationName, Constants.SolanaAdvancedObservation)
+  Assert.equal(advanced.runner, PerChainEpochsSteps.runVerifyChainAdvanced)
+  Assert.deepEqual(advanced.input, {
+    kind: "PerChainEpochsSteps.VerifyChainAdvancedInput",
+    chain: OutpostChainCodename.SOLANA,
+    fromObservationName: Constants.PausedStartObservation,
+    toObservationName: Constants.SolanaAdvancedObservation
+  })
 })
 
 test("Solana, kept due, advances under the pause before the withdrawal matures", () => {

@@ -411,6 +411,105 @@ export namespace PerChainEpochsSteps {
     return advanced
   }
 
+  // ── Verify: a chain advanced between two readings ─────────────────────────
+
+  /** Input for {@link planVerifyChainAdvanced}. */
+  export interface VerifyChainAdvancedInput extends StepInput {
+    readonly kind: "PerChainEpochsSteps.VerifyChainAdvancedInput"
+    /** The outpost chain that must have advanced. */
+    readonly chain: OutpostChainCodename
+    /** The clock reading the span starts at (`WireEconomicClockTool.observationKey`). */
+    readonly fromObservationName: string
+    /** The clock reading the span ends at. */
+    readonly toObservationName: string
+  }
+
+  /**
+   * Assert one chain ran unpaused and advanced between two clock readings
+   * ({@link assertChainAdvanced}).
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param chain - The outpost chain that must have advanced.
+   * @param fromObservationName - The reading the span starts at.
+   * @param toObservationName - The reading the span ends at.
+   * @returns The verify step.
+   */
+  export function planVerifyChainAdvanced<C extends ClusterBuildContext = ClusterBuildContext>(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    chain: OutpostChainCodename,
+    fromObservationName: string,
+    toObservationName: string
+  ): ClusterBuildStep<C, VerifyChainAdvancedInput> {
+    return ClusterBuildStep.create<C, VerifyChainAdvancedInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "PerChainEpochsSteps.VerifyChainAdvancedInput", chain, fromObservationName, toObservationName },
+      runVerifyChainAdvanced
+    )
+  }
+
+  /**
+   * Named runner — assert the two stored readings' latest values for the chain.
+   *
+   * @param ctx - The build context.
+   * @param input - The chain and the two readings.
+   * @param signal - Abort signal.
+   * @throws When a reading was never recorded or {@link assertChainAdvanced} fails.
+   */
+  export async function runVerifyChainAdvanced<C extends ClusterBuildContext>(
+    ctx: C,
+    input: VerifyChainAdvancedInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const advanced = assertChainAdvanced(
+      WireEconomicClockTool.latestReading(
+        ctx.outputs.assert(WireEconomicClockTool.observationKey(input.fromObservationName))
+      ),
+      WireEconomicClockTool.latestReading(
+        ctx.outputs.assert(WireEconomicClockTool.observationKey(input.toObservationName))
+      ),
+      input.chain
+    )
+    log.info(`[per-chain-epochs] the ${input.chain} consensus advanced ${advanced} epoch(s) between the readings`)
+  }
+
+  /**
+   * Assert `chain` ran unpaused at both readings and advanced at least one epoch between them.
+   * Unlike `WireEconomicClockTool.assertConsensusAdvanced` it sets no cadence floor: readings
+   * that bracket an event (a claim landing) rather than a fixed window can span less than one
+   * effective epoch of the chain.
+   *
+   * @param from - The earlier reading.
+   * @param to - The later reading.
+   * @param chain - The outpost chain measured.
+   * @returns The epochs the chain advanced.
+   * @throws When either reading shows the chain paused, or it did not advance.
+   */
+  export function assertChainAdvanced(
+    from: WireEconomicClockTool.Reading,
+    to: WireEconomicClockTool.Reading,
+    chain: OutpostChainCodename
+  ): number {
+    const before = from.consensus[chain],
+      after = to.consensus[chain],
+      advanced = after.epochIndex - before.epochIndex
+    Assert.ok(
+      !before.paused && !after.paused,
+      `the ${chain} consensus was paused between its epochs ${before.epochIndex} and ${after.epochIndex}`
+    )
+    Assert.ok(advanced >= 1, `the ${chain} consensus did not advance past epoch ${before.epochIndex}`)
+    return advanced
+  }
+
   // ── Step: await a chain's consensus advancing ─────────────────────────────
 
   /** Input for {@link planAwaitConsensusAdvanced}. */

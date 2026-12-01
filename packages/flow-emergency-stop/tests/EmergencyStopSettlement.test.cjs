@@ -54,6 +54,7 @@ for (const accepted of [true, false]) test(`under the cord the frozen-epoch wait
   new EmergencyStopScenario().plan(build)
   const step = steps(build).find(value => value.name === "frozen-epochs-and-buckets")
   ctx.outputs.set(Constants.FreezeEpoch, 5).set(Constants.EnvelopeLogId, 10n).set(Constants.Buckets, [])
+  // The epoch has advanced; only the accepted Solana envelope decides the wait.
   mock.method(SyndicationScenario, "readEpoch", async () => 6)
   mock.method(SyndicationScenario, "readEnvelope", async () => ({released: "0"}))
   mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({ETHEREUM: idle, SOLANA: idle}))

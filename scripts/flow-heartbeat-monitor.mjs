@@ -77,9 +77,10 @@
  *     resets on epoch advance. It comes from each chain's
  *     epochstate.current_epoch_start and its duration (or
  *     --epoch-duration-seconds).
- *   - one direction frozen for 2 consecutive beats while the total advances —
- *     a direction counts only while its chain is due, and only after all four
- *     directions have a non-zero baseline
+ *   - one direction unchanged while its chain is due for longer than that chain's
+ *     epoch-stall window (2 x its epoch duration) while the total advances (the
+ *     window restarts whenever the chain is not due; only after all four
+ *     directions have a non-zero baseline)
  *   - FATAL count growing across 2 consecutive beats
  *
  * A chain's epoch duration is its minimum, `sysio.epoch::epochcfg.epoch_duration_sec`,
@@ -237,15 +238,6 @@ const UndecidedEpochDurations = 5
 const UndecidedEpochFloorSeconds = 420
 
 /**
- * Consecutive frozen beats (a direction's count unchanged while the total
- * advances AND the direction's chain is due) before the direction-plateau bail.
- * Evaluated only once EVERY direction has a non-zero baseline; an idle chain's
- * directions never count. Lowering to 1 flags the normal post-baseline ramp as
- * a plateau.
- */
-const DirectionFreezeBailStreak = 2
-
-/**
  * Consecutive FATAL-count-growth beats before the failure-signature bail.
  * One-off transients (nonce retries, momentary table-read races) occur in
  * PASSING runs; persistent plugin breakage grows every cycle. Lowering to 1
@@ -276,7 +268,7 @@ const TableQueryLimit = 50
  * The four OPP directions in heartbeat-line order, with their short labels and
  * the outpost chain each runs on (the chain whose traffic paces it).
  */
-export const OppDirections = [
+const OppDirections = [
   { name: "DEPOT_OUTPOST_ETHEREUM", short: "D>E", chain: "ETHEREUM" },
   { name: "OUTPOST_ETHEREUM_DEPOT", short: "E>D", chain: "ETHEREUM" },
   { name: "DEPOT_OUTPOST_SOLANA", short: "D>S", chain: "SOLANA" },
@@ -1250,43 +1242,6 @@ export function stallReprobeDueChains(chains, epochIndices, previousEpochIndices
 }
 
 /**
- * Each OPP direction's freeze streak after this beat: a direction whose count did not move
- * while the total advanced grows its streak, but only while EVERY direction has a non-zero
- * baseline and the direction's chain is due — an idle or waiting chain's directions
- * legitimately stand still while the other chain flows. Any other direction resets to 0.
- *
- * @param {Record<string, number>} streaks each direction's streak before this beat.
- * @param {Record<string, number>} previousCounts each direction's count at the previous beat.
- * @param {Record<string, number>} counts each direction's count this beat.
- * @param {number} oppDelta artifacts added since the previous beat.
- * @param {string[]} dueChains the chains due this beat ({@link chainTraffic}).
- * @return {Record<string, number>} each direction's streak after this beat.
- */
-export function directionFreezeStreaks(streaks, previousCounts, counts, oppDelta, dueChains) {
-  const allDirectionsHaveBaseline = OppDirections.every(direction => counts[direction.name] > 0)
-  return Object.fromEntries(
-    OppDirections.map(direction => {
-      const frozenWhileDue =
-        allDirectionsHaveBaseline &&
-        oppDelta > 0 &&
-        dueChains.includes(direction.chain) &&
-        counts[direction.name] === previousCounts[direction.name]
-      return [direction.name, frozenWhileDue ? (streaks[direction.name] ?? 0) + 1 : 0]
-    })
-  )
-}
-
-/**
- * The first direction frozen for {@link DirectionFreezeBailStreak} beats, in heartbeat order.
- *
- * @param {Record<string, number>} streaks each direction's streak ({@link directionFreezeStreaks}).
- * @return {string | null} the plateaued direction's name, or null.
- */
-export function plateauDirection(streaks) {
-  return OppDirections.find(direction => streaks[direction.name] >= DirectionFreezeBailStreak)?.name ?? null
-}
-
-/**
  * The first due chain still at its previous epoch after the re-probe — a true
  * stall. A chain the re-probe could not read keeps its beat index, so a failed
  * re-probe never clears a stall.
@@ -1515,6 +1470,53 @@ async function probeOppArtifacts(oppDebuggingDir) {
     ])
   )
   return { total: metadataNames.length, byDirection }
+}
+
+/**
+ * When each OPP direction started standing still while its chain is due (monitor clock, ms),
+ * by direction name: a direction whose count did not move since the previous beat while its
+ * chain is due keeps its start, or starts now. A direction that grew, or whose chain is idle
+ * or waiting (depot pacing: such a chain legitimately stands still), is left out, so its
+ * clock restarts the next time it stands still while due.
+ *
+ * @param {Record<string, number>} frozenSinceMs each direction's start before this beat.
+ * @param {Record<string, number>} previousCounts each direction's count at the previous beat.
+ * @param {Record<string, number>} counts each direction's count this beat.
+ * @param {string[]} dueChains the chains due this beat ({@link chainTraffic}).
+ * @param {number} nowMs this beat's monitor clock.
+ * @return {Record<string, number>} each standing direction's start.
+ */
+export function directionFrozenSinceMs(frozenSinceMs, previousCounts, counts, dueChains, nowMs) {
+  return Object.fromEntries(
+    OppDirections.filter(
+      direction => dueChains.includes(direction.chain) && counts[direction.name] === previousCounts[direction.name]
+    ).map(direction => [direction.name, frozenSinceMs[direction.name] ?? nowMs])
+  )
+}
+
+/**
+ * The first direction, in heartbeat order, that has stood still while its chain is due for
+ * longer than that chain's epoch-stall window ({@link EpochStallDurations} x its epoch
+ * duration, the window the epoch-stall bail allows the chain) while the total advanced.
+ * Evaluated only once EVERY direction has a non-zero baseline. A direction grows about once
+ * per epoch of its own chain, so the window scales with the chain: a long-epoch chain's
+ * directions may stand still across beats while a short-epoch chain's grow.
+ *
+ * @param {Record<string, number>} counts each direction's count this beat.
+ * @param {number} oppDelta artifacts added since the previous beat.
+ * @param {(direction: string) => number} frozenSeconds seconds a direction has stood still
+ *   while its chain is due ({@link directionFrozenSinceMs}); 0 for one that has not.
+ * @param {(chain: string) => number} durationSeconds a chain's monitored duration.
+ * @return {string | null} the plateaued direction's name, or null.
+ */
+export function plateauDirection(counts, oppDelta, frozenSeconds, durationSeconds) {
+  const allDirectionsHaveBaseline = OppDirections.every(direction => counts[direction.name] > 0)
+  if (!allDirectionsHaveBaseline || oppDelta <= 0) return null
+  return (
+    OppDirections.find(
+      direction => frozenSeconds(direction.name) > EpochStallDurations * durationSeconds(direction.chain)
+    )?.name ?? null
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -1797,7 +1799,8 @@ async function main() {
   let fatalGrowthStreak = 0
   let firstLivenessTimestamp = null
   let previousDirectionCounts = Object.fromEntries(OppDirections.map(direction => [direction.name, 0]))
-  let freezeStreaks = Object.fromEntries(OppDirections.map(direction => [direction.name, 0]))
+  /** When each OPP direction started standing still while its chain is due (monitor clock, ms). */
+  let directionFrozenSince = {}
   const startTimestamp = Date.now()
 
   while (true) {
@@ -1870,17 +1873,20 @@ async function main() {
     // Probe 4 — msgch outbound envelopes.
     const envelopeCount = await probeEnvelopes(clioExecutable, producerUrl)
 
-    // Probe 5 — opp-debugging artifacts + per-direction freeze accounting.
-    // A plateau = a direction FROZEN for DirectionFreezeBailStreak consecutive
-    // beats while the total advances and its chain is due — evaluated only once
-    // EVERY direction has a non-zero baseline. A single same-count beat right
-    // after the baselines appear is normal ramp, not a plateau, and an idle
-    // chain's directions never count.
+    // Probe 5 — opp-debugging artifacts + per-direction plateau accounting.
+    // A plateau = a direction standing still while its chain is due for longer
+    // than that chain's epoch-stall window while the total advances, evaluated
+    // only once EVERY direction has a non-zero baseline ({@link plateauDirection}).
+    // An idle or waiting chain's directions never count: its clock restarts.
     const opp = await probeOppArtifacts(oppDebuggingDir)
     const oppDelta = opp.total - previousOppTotal
-    freezeStreaks = directionFreezeStreaks(freezeStreaks, previousDirectionCounts, opp.byDirection, oppDelta, dueChains)
+    directionFrozenSince = directionFrozenSinceMs(
+      directionFrozenSince, previousDirectionCounts, opp.byDirection, dueChains, now
+    )
     previousDirectionCounts = { ...opp.byDirection }
-    const plateaued = plateauDirection(freezeStreaks)
+    const directionFrozenSeconds = direction =>
+      directionFrozenSince[direction] == null ? 0 : (now - directionFrozenSince[direction]) / 1000
+    const plateaued = plateauDirection(opp.byDirection, oppDelta, directionFrozenSeconds, monitoredDuration)
 
     // Probe 6 — aggregate cluster log.
     const clusterLogFile = await resolveClusterLogFile(clusterPath)
@@ -2002,7 +2008,8 @@ async function main() {
       }
       if (!expectEpochFreeze && plateaued != null) {
         await bail(
-          `direction ${plateaued} frozen for ${DirectionFreezeBailStreak}+ heartbeats while its chain was due and total advanced`,
+          `direction ${plateaued} unchanged for ${Math.round(directionFrozenSeconds(plateaued))}s while its chain ` +
+            `was due and total advanced (past ${EpochStallDurations} x its chain's epoch duration)`,
           clusterPath
         )
       }

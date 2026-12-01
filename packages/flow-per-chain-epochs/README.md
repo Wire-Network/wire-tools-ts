@@ -44,8 +44,8 @@ Each phase group asserts its own claim, so a failure names the phase:
    pauses Ethereum (`sysio.epoch::pause`, signed `sysio.chalg@active`, as an open dispute on
    Ethereum does). The operator withdraws 0.25 WIRE: the queue row's `consensus_waits` name Solana
    alone, two Solana epochs past the request (a wait that also passes once Solana's current epoch is
-   decided). Solana, kept due, advances those two epochs under the pause, within its minimum's bounds,
-   and the request matures into `remitclaims{solwithdraw, WIRE}` while Ethereum is still paused.
+   decided). Solana, kept due, runs unpaused and advances those two epochs under the pause, and the
+   request matures into `remitclaims{solwithdraw, WIRE}` while Ethereum is still paused.
    Ethereum stayed paused at one index while the economic clock kept opening epochs. After `unpause`
    Ethereum, given traffic, advances again.
 

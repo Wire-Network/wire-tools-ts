@@ -4,7 +4,8 @@ import {
   outputKey,
   ProtocolTiming,
   Steps,
-  SyndicationScenario
+  SyndicationScenario,
+  type WireClient
 } from "@wireio/cluster-tool"
 
 /** Token-bucket parameters and exact runtime snapshots. */
@@ -96,11 +97,19 @@ export namespace SyndicationRateLimitScenarioConstants {
     "rate.refillBucket",
     "bucket after refill release"
   )
-  /** Cumulative released amount before the final refill. */
+  /** Cumulative released amount after the partial refill. */
   export const RefillReleased = outputKey<bigint>(
     "rate.refillReleased",
     "released after first refill"
   )
+  /** Head block read before the partial refill's bucket; the final check traces the releases after it. */
+  export const RefillBlock = outputKey<number>(
+    "rate.refillBlock",
+    "head block before the refill read"
+  )
+  /** The inline action logging each syndication release, typed as its literal, which selects its generated data type. */
+  export const ReleaseAction =
+    "logrelease" satisfies WireClient.ActionName<SysioContracts.SysioContractName.synd>
   /** Expected refusal, verified separately. */
   export const Refusal = outputKey<string>(
     "rate.refusal",

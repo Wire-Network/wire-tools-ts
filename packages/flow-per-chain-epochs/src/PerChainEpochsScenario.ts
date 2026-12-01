@@ -558,10 +558,12 @@ export class PerChainEpochsScenario extends FlowScenario {
         OutpostChainCodename.ETHEREUM,
         [Constants.PausedStartObservation, Constants.PausedEndObservation]
       ),
-      WireEconomicClockTool.planVerifyConsensusAdvanced(
+      // The end reading lands with Solana's second advance, so the span can be shorter than one
+      // effective Solana epoch: assert the advance itself, not a cadence floor.
+      PerChainEpochsSteps.planVerifyChainAdvanced(
         Actor.Sysio,
         "solana-advanced",
-        "Solana ran unpaused and, kept due, advanced within its minimum's bounds while Ethereum was held",
+        "Solana ran unpaused and, kept due, advanced while Ethereum was held",
         {},
         OutpostChainCodename.SOLANA,
         Constants.PausedStartObservation,

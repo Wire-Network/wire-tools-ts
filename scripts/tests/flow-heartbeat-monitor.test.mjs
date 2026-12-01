@@ -21,14 +21,13 @@ import {
   completeTableValues,
   describeBacklogReports,
   describeChainEpochs,
-  directionFreezeStreaks,
+  directionFrozenSinceMs,
   firstEpochGrowthDeadlineMs,
   headStallBailReason,
   isHeadFrozen,
   isStallReprobeDue,
   monitoredChains,
   networkGrowthDeadlineMs,
-  OppDirections,
   oppGrowthBailReason,
   overdueChains,
   plateauDirection,
@@ -325,21 +324,25 @@ test("the first growth deadline is the genesis epoch start plus the minimum, 0 p
   Assert.equal(firstEpochGrowthDeadlineMs(undefined, 60), null)
 })
 
-test("a direction's freeze streak grows only while its chain is due, every direction has a baseline and the total moved", () => {
-  const zero = Object.fromEntries(OppDirections.map(direction => [direction.name, 0])),
-    counts = { DEPOT_OUTPOST_ETHEREUM: 4, OUTPOST_ETHEREUM_DEPOT: 4, DEPOT_OUTPOST_SOLANA: 2, OUTPOST_SOLANA_DEPOT: 2 },
+test("a direction's frozen clock runs only while its chain is due and its count stands still", () => {
+  const counts = { DEPOT_OUTPOST_ETHEREUM: 4, OUTPOST_ETHEREUM_DEPOT: 4, DEPOT_OUTPOST_SOLANA: 2, OUTPOST_SOLANA_DEPOT: 2 },
     moved = { ...counts, DEPOT_OUTPOST_SOLANA: 3, OUTPOST_SOLANA_DEPOT: 3 }
-  // Ethereum due and frozen while Solana flows: both Ethereum directions grow their streak.
-  const once = directionFreezeStreaks(zero, counts, moved, 2, ["ETHEREUM"])
-  Assert.deepEqual(once, { DEPOT_OUTPOST_ETHEREUM: 1, OUTPOST_ETHEREUM_DEPOT: 1, DEPOT_OUTPOST_SOLANA: 0, OUTPOST_SOLANA_DEPOT: 0 })
-  Assert.equal(plateauDirection(once), null)
-  const twice = directionFreezeStreaks(once, moved, { ...moved, OUTPOST_SOLANA_DEPOT: 4 }, 1, ["ETHEREUM"])
-  Assert.equal(plateauDirection(twice), "DEPOT_OUTPOST_ETHEREUM")
-  // An idle (or waiting) Ethereum never counts, however long it stands still.
-  Assert.deepEqual(directionFreezeStreaks(once, counts, moved, 2, []), zero)
-  // No baseline on every direction, or no total growth: nothing counts.
-  Assert.deepEqual(directionFreezeStreaks(once, counts, { ...moved, DEPOT_OUTPOST_ETHEREUM: 0 }, 2, ["ETHEREUM"]), zero)
-  Assert.deepEqual(directionFreezeStreaks(once, counts, counts, 0, ["ETHEREUM"]), zero)
+  // Ethereum due and frozen while Solana flows: both Ethereum directions start now.
+  const once = directionFrozenSinceMs({}, counts, moved, ["ETHEREUM"], 1_000)
+  Assert.deepEqual(once, { DEPOT_OUTPOST_ETHEREUM: 1_000, OUTPOST_ETHEREUM_DEPOT: 1_000 })
+  // Still due and frozen, each keeps its start; one that grew drops out.
+  Assert.deepEqual(directionFrozenSinceMs(once, moved, { ...moved, OUTPOST_ETHEREUM_DEPOT: 5 }, ["ETHEREUM"], 91_000), {
+    DEPOT_OUTPOST_ETHEREUM: 1_000
+  })
+  // Solana due and frozen too: its directions start at this beat.
+  Assert.deepEqual(directionFrozenSinceMs(once, moved, moved, ["ETHEREUM", "SOLANA"], 91_000), {
+    DEPOT_OUTPOST_ETHEREUM: 1_000,
+    OUTPOST_ETHEREUM_DEPOT: 1_000,
+    DEPOT_OUTPOST_SOLANA: 91_000,
+    OUTPOST_SOLANA_DEPOT: 91_000
+  })
+  // An idle (or waiting) Ethereum clears its clocks, however long it stands still.
+  Assert.deepEqual(directionFrozenSinceMs(once, moved, moved, [], 91_000), {})
 })
 
 test("the network growth deadline waits for every chain's first boundary", () => {
@@ -640,4 +643,108 @@ test("a truncated, unparseable or failed read is unknown, never a short table", 
   Assert.equal(completeTableValues("{\"rows\": ["), null)
   Assert.equal(completeTableValues(JSON.stringify({ more: false })), null)
   Assert.equal(completeTableValues(null), null)
+})
+
+/** Every OPP direction at a non-zero count: each has its baseline. */
+const BaselineCounts = {
+  DEPOT_OUTPOST_ETHEREUM: 1,
+  OUTPOST_ETHEREUM_DEPOT: 1,
+  DEPOT_OUTPOST_SOLANA: 1,
+  OUTPOST_SOLANA_DEPOT: 1
+}
+
+test("a direction plateaus once frozen while due past twice its own chain's epoch while the total advances", () => {
+  const durations = { ETHEREUM: 60, SOLANA: 300 },
+    duration = chain => durations[chain],
+    unchanged = seconds => direction => seconds[direction] ?? 0
+  // 60 s Ethereum: one frozen 90 s beat is within 120 s; the second (180 s) is past it.
+  Assert.equal(plateauDirection(BaselineCounts, 2, unchanged({ OUTPOST_ETHEREUM_DEPOT: 90 }), duration), null)
+  Assert.equal(
+    plateauDirection(BaselineCounts, 2, unchanged({ OUTPOST_ETHEREUM_DEPOT: 180 }), duration),
+    "OUTPOST_ETHEREUM_DEPOT"
+  )
+  // 300 s Solana: 540 s is within its 600 s window; 630 s is past it.
+  Assert.equal(plateauDirection(BaselineCounts, 2, unchanged({ DEPOT_OUTPOST_SOLANA: 540 }), duration), null)
+  Assert.equal(
+    plateauDirection(BaselineCounts, 2, unchanged({ DEPOT_OUTPOST_SOLANA: 630 }), duration),
+    "DEPOT_OUTPOST_SOLANA"
+  )
+})
+
+test("no direction plateaus before every direction has a baseline or while the total stands still", () => {
+  const duration = () => 60,
+    longUnchanged = () => 900
+  Assert.equal(plateauDirection({ ...BaselineCounts, OUTPOST_SOLANA_DEPOT: 0 }, 2, longUnchanged, duration), null)
+  Assert.equal(plateauDirection(BaselineCounts, 0, longUnchanged, duration), null)
+})
+
+/**
+ * One beat of the main loop's plateau accounting: the frozen clocks advance to `counts`, then
+ * the plateau is evaluated over them.
+ */
+function plateauBeat(state, nowMs, counts, dueChains, duration) {
+  const total = values => Object.values(values).reduce((sum, count) => sum + count, 0),
+    oppDelta = total(counts) - total(state.counts)
+  state.frozenSince = directionFrozenSinceMs(state.frozenSince, state.counts, counts, dueChains, nowMs)
+  state.counts = { ...counts }
+  const frozenSeconds = direction =>
+    state.frozenSince[direction] == null ? 0 : (nowMs - state.frozenSince[direction]) / 1000
+  return plateauDirection(counts, oppDelta, frozenSeconds, duration)
+}
+
+/** `counts` with each named direction one higher. */
+function grown(counts, directions) {
+  return { ...counts, ...Object.fromEntries(directions.map(direction => [direction, counts[direction] + 1])) }
+}
+
+const EthereumDirections = ["DEPOT_OUTPOST_ETHEREUM", "OUTPOST_ETHEREUM_DEPOT"],
+  SolanaDirections = ["DEPOT_OUTPOST_SOLANA", "OUTPOST_SOLANA_DEPOT"]
+
+test("mixed cadences: a 300 s Solana due across 90 s beats is no plateau until past its 600 s window", () => {
+  const durations = { ETHEREUM: 60, SOLANA: 300 },
+    duration = chain => durations[chain],
+    state = { counts: { ...BaselineCounts }, frozenSince: {} },
+    // Each beat Ethereum grows; Solana waits, is due without having advanced yet, or grows.
+    beat = (index, solana) =>
+      plateauBeat(
+        state,
+        index * 90_000,
+        grown(state.counts, solana === "grows" ? [...EthereumDirections, ...SolanaDirections] : EthereumDirections),
+        solana === "due" ? ["ETHEREUM", "SOLANA"] : ["ETHEREUM"],
+        duration
+      ),
+    healthy = index => ["grows", "waits", "due", "due"][index % 4]
+  // Healthy: Solana waits a beat and is due for two (180 s, inside its 600 s window) before it advances.
+  Array.from({ length: 12 }, (_, offset) => offset + 1).forEach(index =>
+    Assert.equal(beat(index, healthy(index)), null, `healthy beat ${index}`)
+  )
+  // Solana stops: due from beat 14 without growing, within 600 s through beat 20 (540 s), past it at beat 21 (630 s).
+  Assert.equal(beat(13, "waits"), null)
+  Array.from({ length: 7 }, (_, offset) => offset + 14).forEach(index =>
+    Assert.equal(beat(index, "due"), null, `stopped beat ${index}`)
+  )
+  Assert.equal(beat(21, "due"), "DEPOT_OUTPOST_SOLANA")
+})
+
+test("an idle chain's directions never plateau, however long they stand still, nor on the beat it falls due", () => {
+  const duration = () => 60,
+    state = { counts: { ...BaselineCounts }, frozenSince: {} },
+    beat = (index, dueChains) => plateauBeat(state, index * 90_000, grown(state.counts, EthereumDirections), dueChains, duration)
+  // An hour of beats with Solana idle while Ethereum flows.
+  Array.from({ length: 40 }, (_, offset) => offset + 1).forEach(index =>
+    Assert.equal(beat(index, ["ETHEREUM"]), null, `idle beat ${index}`)
+  )
+  // Solana falls due: its directions have not grown for an hour, but its window starts now.
+  Assert.equal(beat(41, ["ETHEREUM", "SOLANA"]), null)
+  Assert.deepEqual(state.frozenSince, { DEPOT_OUTPOST_SOLANA: 41 * 90_000, OUTPOST_SOLANA_DEPOT: 41 * 90_000 })
+})
+
+test("a due 60 s Ethereum standing still while Solana flows plateaus past its 120 s window", () => {
+  const duration = () => 60,
+    state = { counts: { ...BaselineCounts }, frozenSince: {} },
+    beat = index => plateauBeat(state, index * 90_000, grown(state.counts, SolanaDirections), ["ETHEREUM", "SOLANA"], duration)
+  // The first frozen beat starts its window (0 s), the second is inside it (90 s), the third past it (180 s).
+  Assert.equal(beat(1), null)
+  Assert.equal(beat(2), null)
+  Assert.equal(beat(3), "DEPOT_OUTPOST_ETHEREUM")
 })
