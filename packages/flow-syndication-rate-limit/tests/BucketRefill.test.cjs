@@ -1,6 +1,12 @@
 const Assert = require("node:assert/strict")
 const { test, afterEach, mock } = require("node:test")
-const { ClusterBuild, OutputStore, SyndicationScenario, WireSyndicationTool } = require("@wireio/cluster-tool")
+const {
+  ClusterBuild,
+  OutputStore,
+  ProtocolTiming,
+  SyndicationScenario,
+  WireSyndicationTool
+} = require("@wireio/cluster-tool")
 const { SyndicationRateLimitScenario } = require("../lib/SyndicationRateLimitScenario.js")
 const { SyndicationRateLimitScenarioConstants: Constants } = require("../lib/SyndicationRateLimitScenarioConstants.js")
 
@@ -25,168 +31,101 @@ function bucketAt(level, seconds) {
   }
 }
 
-const Synd = "sysio.synd"
+const Synd = "sysio.synd",
+  R = Constants.Refill,
+  // The shared envelope showed nothing released at this block; each traced transaction lands in its own later block.
+  IntakeBlock = 100,
+  // The first burst emptied the bucket at this second.
+  FirstTick = 5,
+  // A chain head far past every tick, so no step waits for the head to pass one.
+  HeadTick = 1_000
 
-/** A traced crank half a second past `seconds`, logging one release of `token` per gross. */
-function releasing(seconds, grosses, token = SyndicationScenario.Token) {
+/** One `logrelease` receipt of `gross` to `recipient` from the scenario pair, or from `token`'s. */
+function receipt(gross, recipient = Constants.UserA.account, token = SyndicationScenario.Token) {
+  return {
+    chain_code: SyndicationScenario.Chain,
+    token_code: token,
+    epoch_index: 1,
+    gross: String(gross),
+    net: String(gross),
+    recipient
+  }
+}
+
+/** A traced crank half a second past `seconds`, logging `receipts`. */
+function releasing(seconds, receipts) {
   return {
     id: `crank-${seconds}`,
     block_time: `${tickAt(seconds)}.500`,
     actions: [
       { receiver: Synd, account: Synd, name: "crank", data: "", params: { limit: SyndicationScenario.CrankLimit } },
-      ...grosses.map(gross => ({
+      ...receipts.map(value => ({
         receiver: Synd,
         account: Synd,
         name: Constants.ReleaseAction,
         data: "",
-        params: {
-          receipt: { chain_code: SyndicationScenario.Chain, token_code: token, epoch_index: 1, gross: String(gross) }
-        }
+        params: { receipt: value }
       }))
     ]
   }
 }
 
-test("the intake leaves every refill crank work it cannot release in one burst", () => {
-  const afterFirstBurst = Constants.Intake - Constants.Burst
-  // The refill crank releases at most one burst, so work always remains for the final crank.
-  Assert.ok(afterFirstBurst > Constants.Burst)
-  // It releases at least one second of refill, so a full bucket later drains the rest.
-  Assert.ok(afterFirstBurst - Constants.Refill <= Constants.Burst)
-})
+/** A traced crank half a second past `seconds`, releasing each gross to A. */
+function releases(seconds, grosses) {
+  return releasing(
+    seconds,
+    grosses.map(gross => receipt(gross))
+  )
+}
 
-// The partial refill ticked at 2 s and released A's overflow (25 s of refill), leaving 76 s of refill queued.
-const R = Constants.Refill,
-  RefillReleased = Constants.Burst + Constants.Overflow,
-  Remaining = Constants.Intake - RefillReleased,
-  RefillBlock = 100,
-  // A closeenv's inline crank 40 s into the full-refill wait releases that refill.
-  MidWait = releasing(42, [40n * R]),
-  AfterMidWait = Remaining - 40n * R,
-  // The final crank alone, a full refill later: the refill caps at one burst.
-  Capped = Constants.Burst - Remaining
+/** The first burst: one full burst to A at {@link FirstTick}. */
+const Burst = releases(FirstTick, [Constants.Burst])
 
-/** Run `burst-drained` over `transactions`, one per block after the refill block, with `bucket` read last. */
-async function runDrained(transactions, bucket, traced = () => true) {
-  const ctx = {
-      outputs: new OutputStore(),
-      config: { dataPath: "/tmp/unused-unit-wallet" },
-      wire: {
-        getInfo: async () => ({ last_irreversible_block_num: RefillBlock + transactions.length + 2 }),
-        getBlockTrace: async number =>
-          traced(number)
-            ? {
-                number,
-                status: "irreversible",
-                transactions: [transactions[number - RefillBlock - 1]].filter(Boolean)
-              }
-            : null
-      }
-    },
-    build = ClusterBuild.forContext(ctx)
+/**
+ * A context whose irreversible chain holds `transactions`, each in its own block after {@link IntakeBlock}, with
+ * {@link Burst} first. `traced` decides which blocks the node holds a trace of.
+ */
+function chainContext(transactions, traced = () => true) {
+  const head = IntakeBlock + transactions.length + 2,
+    blockOf = number =>
+      [transactions[number - IntakeBlock - 1]].filter(Boolean).map(transaction => ({ ...transaction, block_num: number }))
+  return {
+    outputs: new OutputStore(),
+    config: { dataPath: "/tmp/unused-unit-wallet" },
+    wire: {
+      getInfo: async () => ({
+        head_block_num: head,
+        last_irreversible_block_num: head,
+        head_block_time: tickAt(HeadTick)
+      }),
+      getBlockTrace: async number =>
+        traced(number) ? { number, status: "irreversible", transactions: blockOf(number) } : null
+    }
+  }
+}
+
+/** Run the scenario's step `name` in `ctx`. */
+function runStep(ctx, name) {
+  const build = ClusterBuild.forContext(ctx)
   new SyndicationRateLimitScenario().plan(build)
-  const step = steps(build).find(value => value.name === "burst-drained")
+  const step = steps(build).find(value => value.name === name)
   Assert.ok(step)
-  ctx.outputs.set(Constants.RefillBucket, bucketAt(0, 2))
-  ctx.outputs.set(Constants.RefillReleased, RefillReleased)
-  ctx.outputs.set(Constants.RefillBlock, RefillBlock)
-  ctx.outputs.set(Constants.Epoch, 1)
-  mock.method(WireSyndicationTool, "readBucket", async () => bucket)
-  mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(Constants.Intake) }))
-  mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
-    account === Constants.UserA.account ? Constants.AmountA : Constants.AmountB)
   return step.runner(ctx, step.input, new AbortController().signal)
 }
 
-const Drained = {
-  "the final crank alone": [[releasing(202, [Remaining])], bucketAt(Capped, 202)],
-  // One crank's two item releases sum; the partial refill's own tick and another pair's release are not replayed.
-  "earlier and other-pair releases": [
-    [releasing(2, [Constants.Overflow]), releasing(150, [R], "LIQETH"), releasing(202, [Remaining - R, R])],
-    bucketAt(Capped, 202)
-  ],
-  // The final crank 61 s after a mid-wait closeenv refills from that tick, not the partial refill's.
-  "a closeenv mid-wait": [[MidWait, releasing(103, [AfterMidWait])], bucketAt(61n * R - AfterMidWait, 103)],
-  // Hung: closeenvs drain the queue during the wait; the final crank's transaction releases nothing.
-  "drained during the wait": [
-    [MidWait, releasing(103, [AfterMidWait]), releasing(104, [])],
-    bucketAt(61n * R - AfterMidWait, 103)
-  ],
-  // Hung: a closeenv drains the queue right before the final crank, which releases nothing.
-  "drained right before the final crank": [
-    [MidWait, releasing(102, [AfterMidWait]), releasing(103, [])],
-    bucketAt(60n * R - AfterMidWait, 102)
-  ]
+/** The envelope's cumulative release and both balances, in arrival order, once `released` has gone out. */
+function stateOf(released) {
+  const balanceA = released < Constants.AmountA ? released : Constants.AmountA
+  return { released, balanceA, balanceB: released - balanceA }
 }
 
-for (const [name, [transactions, bucket]] of Object.entries(Drained))
-  test(`each release since the partial refill matches its own transaction's tick: ${name}`, async () => {
-    await runDrained(transactions, bucket)
-  })
-
-const Refused = {
-  // Hung: the queue is drained, but no traced transaction made the release; the final crank released nothing.
-  "no transaction made the drain": [
-    [MidWait, releasing(103, [])],
-    bucketAt(60n * R - AfterMidWait, 102),
-    /the traced releases must complete the intake/
-  ],
-  // A refill error: the release exceeds the capacity refilled since the previous tick.
-  "a release beyond the refill": [[releasing(52, [Remaining])], bucketAt(0, 52), /refilled capacity 500000000$/m],
-  "a short release": [[releasing(202, [Remaining - 1n])], bucketAt(Capped + 1n, 202), /refilled capacity/],
-  "a short refill": [[releasing(202, [Remaining])], bucketAt(Capped - 1n, 202), { actual: Capped - 1n, expected: Capped }],
-  "an over-capacity level": [[releasing(202, [Remaining])], bucketAt(Capped + 1n, 202), { actual: Capped + 1n, expected: Capped }],
-  "a later untraced tick": [[releasing(202, [Remaining])], bucketAt(Capped, 203), /last traced release's tick/],
-  "a regressed tick": [[releasing(202, [Remaining])], bucketAt(Capped, 201), /last traced release's tick/]
-}
-
-for (const [name, [transactions, bucket, error]] of Object.entries(Refused))
-  test(`burst-drained refuses ${name}`, async () => {
-    await Assert.rejects(() => runDrained(transactions, bucket), error)
-  })
-
-test("burst-drained refuses a block the node has not traced", async () => {
-  await Assert.rejects(
-    () => runDrained([releasing(202, [Remaining])], bucketAt(Capped, 202), number => number !== RefillBlock + 2),
-    /no trace of block 102/
-  )
-})
-
-// The first burst emptied the bucket at this second.
-const FirstTick = 5
-
-/** The envelope's cumulative release and both balances, in arrival order, after `released` of refill. */
-function refillState(released) {
-  const toA = released < Constants.Overflow ? released : Constants.Overflow
-  return { released: Constants.Burst + released, balanceA: Constants.Burst + toA, balanceB: released - toA }
-}
-
-/**
- * Plan `refill-exact` after the first burst: the n-th bucket read returns `bucketAtRead(n)`, every envelope and
- * balance read reports `state`, and each head read is one block past the previous.
- */
-function planRefill(bucketAtRead, state) {
-  let head = RefillBlock,
-    read = 0
-  const ctx = {
-      outputs: new OutputStore(),
-      config: { dataPath: "/tmp/unused-unit-wallet" },
-      wire: { getInfo: async () => ({ head_block_num: head++ }) }
-    },
-    build = ClusterBuild.forContext(ctx)
-  new SyndicationRateLimitScenario().plan(build)
-  const step = steps(build).find(value => value.name === "refill-exact")
-  Assert.ok(step)
-  ctx.outputs.set(Constants.FirstBucket, bucketAt(0, FirstTick))
-  ctx.outputs.set(Constants.Epoch, 1)
+/** Serve the n-th bucket read `bucketAtRead(n)`, and `state` for every envelope and balance read. */
+function mockState(bucketAtRead, state) {
+  let read = 0
   mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
     account === Constants.UserA.account ? state.balanceA : state.balanceB)
   mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(state.released) }))
-  return {
-    ctx,
-    bucketReads: mock.method(WireSyndicationTool, "readBucket", async () => bucketAtRead(read++)),
-    run: () => step.runner(ctx, step.input, new AbortController().signal)
-  }
+  return mock.method(WireSyndicationTool, "readBucket", async () => bucketAtRead(read++))
 }
 
 /** Settle `run` on a mocked clock, advancing it one poll interval each time the step waits. */
@@ -205,51 +144,341 @@ async function onMockClock(t, run) {
   return pending
 }
 
-// 40 s refills past A's overflow, so B receives the rest; 150 s saturates at one burst and still
-// leaves work behind.
-for (const elapsed of [0, 1, 40, 150])
-  test(`partial refill releases exactly R per elapsed second, capped at a burst, in arrival order: ${elapsed}s`, async () => {
-    const available = Constants.Refill * BigInt(elapsed),
+test("the intake leaves every refill crank work it cannot release in one burst", () => {
+  const afterFirstBurst = Constants.Intake - Constants.Burst
+  // The refill crank releases at most one burst, so work always remains for the final crank.
+  Assert.ok(afterFirstBurst > Constants.Burst)
+  // It releases at least one second of refill, so a full bucket later drains the rest.
+  Assert.ok(afterFirstBurst - Constants.Refill <= Constants.Burst)
+})
+
+test("both replay checks run under a ceiling above their single-hop read and two irreversibility waits", () => {
+  const build = ClusterBuild.forContext(chainContext([]))
+  new SyndicationRateLimitScenario().plan(build)
+  ;["refill-exact", "burst-drained"].forEach(name =>
+    Assert.equal(steps(build).find(value => value.name === name).options, Constants.ReplayVerifyOptions)
+  )
+  Assert.ok(
+    Constants.ReplayVerifyOptions.timeoutMs >
+      ProtocolTiming.SingleHopBudgetMs + 2 * ProtocolTiming.IrreversibilityBaseMs
+  )
+})
+
+// --- shared-envelope: the block the first burst's trace scan starts after ---
+
+/** Run `shared-envelope` over an envelope that has released `released`, at head block `head`. */
+function runSharedEnvelope(released, head) {
+  const ctx = {
+    outputs: new OutputStore(),
+    config: { dataPath: "/tmp/unused-unit-wallet" },
+    wire: { getInfo: async () => ({ head_block_num: head }) }
+  }
+  ;[
+    [Constants.Epoch, 1],
+    [Constants.SecondEpoch, 1],
+    [Constants.Request, 7],
+    [Constants.SecondRequest, 7]
+  ].forEach(([key, value]) => ctx.outputs.set(key, value))
+  mock.method(SyndicationScenario, "readEnvelope", async () => ({
+    synd_total: String(Constants.Intake),
+    released: String(released)
+  }))
+  mock.method(WireSyndicationTool, "readItems", async () => [
+    { pubkey: Constants.UserA.account, id: 1 },
+    { pubkey: Constants.UserB.account, id: 2 }
+  ])
+  mock.method(SyndicationScenario, "publicKey", (_ctx, user) => user.account)
+  return { ctx, run: () => runStep(ctx, "shared-envelope") }
+}
+
+test("shared-envelope records the head block read before the unreleased envelope", async () => {
+  const { ctx, run } = runSharedEnvelope(0n, IntakeBlock)
+  await run()
+  Assert.equal(ctx.outputs.assert(Constants.IntakeBlock), IntakeBlock)
+})
+
+test("shared-envelope refuses an envelope that has already released", async () => {
+  const { ctx, run } = runSharedEnvelope(1n, IntakeBlock)
+  await Assert.rejects(run, { actual: 1n, expected: 0n })
+  Assert.equal(ctx.outputs.get(Constants.IntakeBlock), null)
+})
+
+// --- first-burst-exact: the first release transaction alone ---
+
+/** Run `first-burst-exact` over `transactions`. */
+async function runFirstBurst(transactions, traced) {
+  const ctx = chainContext(transactions, traced)
+  ctx.outputs.set(Constants.IntakeBlock, IntakeBlock)
+  await runStep(ctx, "first-burst-exact")
+  return ctx.outputs.assert(Constants.FirstBurst)
+}
+
+const FirstBursts = {
+  "the first crank alone": [Burst],
+  // Hung: a closeenv releases one more second's refill right after the burst, before the step's reads.
+  "a closeenv a second later": [Burst, releases(FirstTick + 1, [R])],
+  // Another pair's release ticks another bucket, so it is not this pair's first release.
+  "another pair's earlier release": [releasing(FirstTick - 1, [receipt(R, Constants.UserA.account, "LIQETH")]), Burst]
+}
+
+for (const [name, transactions] of Object.entries(FirstBursts))
+  test(`first-burst-exact takes the first release transaction: ${name}`, async () => {
+    const first = await runFirstBurst(transactions)
+    Assert.equal(first.block, IntakeBlock + 1 + transactions.indexOf(Burst))
+    Assert.equal(first.lastRefill, tickAt(FirstTick))
+    Assert.deepEqual(first.receipts, [receipt(Constants.Burst)])
+  })
+
+const WrongFirstBursts = {
+  "no release": [[], /the first crank must release/],
+  "a short burst": [[releases(FirstTick, [Constants.Burst - 1n])], { actual: Constants.Burst - 1n, expected: Constants.Burst }],
+  "a short burst topped up a second later": [
+    [releases(FirstTick, [Constants.Burst - R]), releases(FirstTick + 1, [R])],
+    { actual: Constants.Burst - R, expected: Constants.Burst }
+  ],
+  "a burst to B": [[releasing(FirstTick, [receipt(Constants.Burst, Constants.UserB.account)])], /credit A alone/],
+  "a burst split across A and B": [
+    [releasing(FirstTick, [receipt(Constants.Burst - R), receipt(R, Constants.UserB.account)])],
+    /credit A alone/
+  ]
+}
+
+for (const [name, [transactions, error]] of Object.entries(WrongFirstBursts))
+  test(`first-burst-exact refuses ${name}`, async () => {
+    await Assert.rejects(() => runFirstBurst(transactions), error)
+  })
+
+test("first-burst-exact refuses a block the node has not traced", async () => {
+  await Assert.rejects(() => runFirstBurst([Burst], number => number !== IntakeBlock + 2), /no trace of block 102/)
+})
+
+// --- refill-exact: the replay from the first burst through the snapshot's tick ---
+
+/** Plan `refill-exact` over `transactions`, the n-th bucket read returning `bucketAtRead(n)` and the rest `state`. */
+function planRefill(transactions, bucketAtRead, state) {
+  const ctx = chainContext(transactions)
+  ctx.outputs.set(Constants.Epoch, 1)
+  ctx.outputs.set(Constants.FirstBurst, {
+    block: IntakeBlock + 1,
+    lastRefill: tickAt(FirstTick),
+    receipts: [receipt(Constants.Burst)]
+  })
+  return { ctx, bucketReads: mockState(bucketAtRead, state), run: () => runStep(ctx, "refill-exact") }
+}
+
+// 40 s refills past A's overflow, so B receives the rest; 150 s saturates at one burst.
+for (const elapsed of [1, 40, 150])
+  test(`one refill crank releases exactly R per elapsed second, capped at a burst, in arrival order: ${elapsed}s`, async () => {
+    const available = R * BigInt(elapsed),
       released = available < Constants.Burst ? available : Constants.Burst,
-      { ctx, run, bucketReads } = planRefill(() => bucketAt(0, FirstTick + elapsed), refillState(released))
-    // A crank in the first bucket tick's second refills nothing, which the step refuses as no refill at all.
-    if (elapsed === 0) await Assert.rejects(run)
-    else {
-      await run()
-      Assert.equal(ctx.outputs.assert(Constants.RefillReleased), Constants.Burst + released)
-      Assert.ok(ctx.outputs.assert(Constants.RefillReleased) < Constants.Intake)
-      Assert.equal(ctx.outputs.assert(Constants.RefillBlock), RefillBlock)
-    }
+      bucket = bucketAt(0, FirstTick + elapsed),
+      { ctx, run, bucketReads } = planRefill(
+        [Burst, releases(FirstTick + elapsed, [released])],
+        () => bucket,
+        stateOf(Constants.Burst + released)
+      )
+    await run()
+    Assert.deepEqual(ctx.outputs.assert(Constants.RefillBucket), bucket)
     // An unchanged bucket takes the first snapshot.
     Assert.equal(bucketReads.mock.callCount(), 2)
+  })
+
+const Refills = {
+  // Hung: a closeenv a second after the burst releases R; the refill crank then refills from that tick.
+  "a closeenv a second after the burst": [
+    [Burst, releases(FirstTick + 1, [R]), releases(FirstTick + 10, [9n * R])],
+    bucketAt(0, FirstTick + 10),
+    Constants.Burst + 10n * R
+  ],
+  // Hung: 55 s then 46 s more; each tick is capped on its own, so together they release 1.01 bursts.
+  "two refills over a burst together": [
+    [Burst, releases(FirstTick + 55, [55n * R]), releases(FirstTick + 101, [46n * R])],
+    bucketAt(0, FirstTick + 101),
+    Constants.Intake
+  ],
+  // A release after the snapshot's tick is not in the snapshot, so it is not replayed.
+  "a release after the snapshot": [
+    [Burst, releases(FirstTick + 10, [10n * R]), releases(FirstTick + 15, [5n * R])],
+    bucketAt(0, FirstTick + 10),
+    Constants.Burst + 10n * R
+  ]
+}
+
+for (const [name, [transactions, bucket, released]] of Object.entries(Refills))
+  test(`refill-exact replays every release since the first burst: ${name}`, async () => {
+    const { run } = planRefill(transactions, () => bucket, stateOf(released))
+    await run()
+  })
+
+const WrongRefills = {
+  // A crank in the first burst's second refills nothing.
+  "no refill since the first burst": [[Burst], bucketAt(0, FirstTick), stateOf(Constants.Burst), /past the first burst/],
+  "a release beyond the refill": [
+    [Burst, releases(FirstTick + 10, [11n * R])],
+    bucketAt(0, FirstTick + 10),
+    stateOf(Constants.Burst + 11n * R),
+    /refilled capacity 100000000$/m
+  ],
+  // The snapshot shows a tick no traced transaction made.
+  "a missing release": [
+    [Burst, releases(FirstTick + 10, [10n * R])],
+    bucketAt(0, FirstTick + 11),
+    stateOf(Constants.Burst + 11n * R),
+    /last traced release's tick/
+  ],
+  "a bucket level the replay did not leave": [
+    [Burst, releases(FirstTick + 10, [10n * R])],
+    bucketAt(1, FirstTick + 10),
+    stateOf(Constants.Burst + 10n * R),
+    { actual: 1n, expected: 0n }
+  ],
+  "an envelope release the replay did not make": [
+    [Burst, releases(FirstTick + 10, [10n * R])],
+    bucketAt(0, FirstTick + 10),
+    { ...stateOf(Constants.Burst + 10n * R), released: Constants.Burst + 11n * R },
+    { actual: Constants.Burst + 11n * R, expected: Constants.Burst + 10n * R }
+  ],
+  "a refill credited out of arrival order": [
+    [Burst, releases(FirstTick + 10, [10n * R])],
+    bucketAt(0, FirstTick + 10),
+    { released: Constants.Burst + 10n * R, balanceA: Constants.Burst, balanceB: 10n * R },
+    { actual: Constants.Burst, expected: Constants.Burst + 10n * R }
+  ]
+}
+
+for (const [name, [transactions, bucket, state, error]] of Object.entries(WrongRefills))
+  test(`refill-exact refuses ${name}`, async () => {
+    const { run } = planRefill(transactions, () => bucket, state)
+    await Assert.rejects(run, error)
   })
 
 // The bucket is read at a 10 s refill; a closeenv's inline crank then releases one more second before the
 // envelope and balances are read, which report the 11 s.
 test("refill-exact reads again when a release lands between its bucket and envelope reads", async t => {
   const { ctx, run, bucketReads } = planRefill(
+    [Burst, releases(FirstTick + 10, [10n * R]), releases(FirstTick + 11, [R])],
     read => bucketAt(0, FirstTick + (read === 0 ? 10 : 11)),
-    refillState(11n * R)
+    stateOf(Constants.Burst + 11n * R)
   )
   await onMockClock(t, run)
   Assert.equal(bucketReads.mock.callCount(), 4)
-  Assert.equal(ctx.outputs.assert(Constants.RefillReleased), Constants.Burst + 11n * R)
   Assert.deepEqual(ctx.outputs.assert(Constants.RefillBucket), bucketAt(0, FirstTick + 11))
-  // The head read before the taken snapshot's bucket read, where the final check's trace scan starts.
-  Assert.equal(ctx.outputs.assert(Constants.RefillBlock), RefillBlock + 1)
 })
 
-test("refill-exact refuses a release beyond the refill its unchanged bucket shows", async () => {
-  const { run, bucketReads } = planRefill(() => bucketAt(0, FirstTick + 10), refillState(11n * R))
-  await Assert.rejects(run, { actual: Constants.Burst + 11n * R, expected: Constants.Burst + 10n * R })
-  Assert.equal(bucketReads.mock.callCount(), 2)
+// The snapshot reflects the refill while the head still reads the first burst's block. On the mocked clock the
+// chain head reaches a second past the refill's tick one poll in, and finality reaches that head one poll later;
+// until then the node holds no trace past the first burst.
+test("refill-exact reads the trace once every block of the snapshot's second is irreversible", async t => {
+  const { ctx, run } = planRefill(
+      [Burst, releases(FirstTick + 10, [10n * R])],
+      () => bucketAt(0, FirstTick + 10),
+      stateOf(Constants.Burst + 10n * R)
+    ),
+    { getInfo, getBlockTrace } = ctx.wire,
+    lib = async () =>
+      Date.now() < 2 * SyndicationScenario.PollMs ? IntakeBlock + 1 : (await getInfo()).last_irreversible_block_num
+  ctx.wire.getInfo = async () => {
+    const info = await getInfo(),
+      headPast = Date.now() >= SyndicationScenario.PollMs
+    return {
+      head_block_num: headPast ? info.head_block_num : IntakeBlock + 1,
+      head_block_time: tickAt(headPast ? HeadTick : FirstTick + 10),
+      last_irreversible_block_num: await lib()
+    }
+  }
+  ctx.wire.getBlockTrace = async number => (number > (await lib()) ? null : getBlockTrace(number))
+  await onMockClock(t, run)
+  Assert.deepEqual(ctx.outputs.assert(Constants.RefillBucket), bucketAt(0, FirstTick + 10))
 })
 
 test("refill-exact gives up when the bucket never holds still across its reads", async t => {
-  const { run, bucketReads } = planRefill(read => bucketAt(0, FirstTick + 10 + read), refillState(10n * R))
+  const { run, bucketReads } = planRefill(
+    [Burst],
+    read => bucketAt(0, FirstTick + 10 + read),
+    stateOf(Constants.Burst + 10n * R)
+  )
   await Assert.rejects(
     onMockClock(t, run),
     /Timed out waiting for: the syndication bucket to hold still across one read of it, the envelope and both balances/
   )
   Assert.ok(bucketReads.mock.callCount() > 2)
+})
+
+// --- burst-drained: the replay from the first burst to the end of the intake ---
+
+// The partial refill 25 s after the burst released A's overflow, leaving 76 s of refill queued.
+const Refill = releases(FirstTick + 25, [Constants.Overflow]),
+  Remaining = Constants.Intake - Constants.Burst - Constants.Overflow,
+  // A closeenv's inline crank 40 s into the full-refill wait releases that refill.
+  MidWait = releases(FirstTick + 65, [40n * R]),
+  AfterMidWait = Remaining - 40n * R,
+  // The final crank alone, a full refill later: the refill caps at one burst.
+  Capped = Constants.Burst - Remaining
+
+/** Run `burst-drained` over `transactions` after the partial refill, with `bucket` read and the intake complete. */
+async function runDrained(transactions, bucket, traced) {
+  const ctx = chainContext([Burst, Refill, ...transactions], traced)
+  ctx.outputs.set(Constants.Epoch, 1)
+  ctx.outputs.set(Constants.FirstBurst, {
+    block: IntakeBlock + 1,
+    lastRefill: tickAt(FirstTick),
+    receipts: [receipt(Constants.Burst)]
+  })
+  mockState(() => bucket, stateOf(Constants.Intake))
+  return runStep(ctx, "burst-drained")
+}
+
+const Drained = {
+  "the final crank alone": [[releases(225, [Remaining])], bucketAt(Capped, 225)],
+  // One crank's two item releases sum; another pair's release is not replayed.
+  "two items and another pair's release": [
+    [releasing(150, [receipt(R, Constants.UserA.account, "LIQETH")]), releases(225, [Remaining - R, R])],
+    bucketAt(Capped, 225)
+  ],
+  // The final crank 61 s after a mid-wait closeenv refills from that tick, not the partial refill's.
+  "a closeenv mid-wait": [[MidWait, releases(131, [AfterMidWait])], bucketAt(61n * R - AfterMidWait, 131)],
+  // Hung: closeenvs drain the queue during the wait; the final crank's transaction releases nothing.
+  "drained during the wait": [
+    [MidWait, releases(131, [AfterMidWait]), releases(132, [])],
+    bucketAt(61n * R - AfterMidWait, 131)
+  ],
+  // Hung: a closeenv drains the queue right before the final crank, which releases nothing.
+  "drained right before the final crank": [
+    [MidWait, releases(130, [AfterMidWait]), releases(131, [])],
+    bucketAt(60n * R - AfterMidWait, 130)
+  ]
+}
+
+for (const [name, [transactions, bucket]] of Object.entries(Drained))
+  test(`each release since the first burst matches its own transaction's tick: ${name}`, async () => {
+    await runDrained(transactions, bucket)
+  })
+
+const Refused = {
+  // Hung: the queue is drained, but no traced transaction made the release; the final crank released nothing.
+  "no transaction made the drain": [
+    [MidWait, releases(131, [])],
+    bucketAt(60n * R - AfterMidWait, 130),
+    /the traced releases must complete the intake/
+  ],
+  // A refill error: the release exceeds the capacity refilled since the previous tick.
+  "a release beyond the refill": [[releases(80, [Remaining])], bucketAt(0, 80), /refilled capacity 500000000$/m],
+  "a short release": [[releases(225, [Remaining - 1n])], bucketAt(Capped + 1n, 225), /refilled capacity/],
+  "a short refill": [[releases(225, [Remaining])], bucketAt(Capped - 1n, 225), { actual: Capped - 1n, expected: Capped }],
+  "an over-capacity level": [[releases(225, [Remaining])], bucketAt(Capped + 1n, 225), { actual: Capped + 1n, expected: Capped }],
+  "a later untraced tick": [[releases(225, [Remaining])], bucketAt(Capped, 226), /last traced release's tick/],
+  // The bucket's tick precedes the final release, which therefore is not in its state.
+  "a regressed tick": [[releases(225, [Remaining])], bucketAt(Capped, 224), /the traced releases must complete the intake/]
+}
+
+for (const [name, [transactions, bucket, error]] of Object.entries(Refused))
+  test(`burst-drained refuses ${name}`, async () => {
+    await Assert.rejects(() => runDrained(transactions, bucket), error)
+  })
+
+test("burst-drained refuses a block the node has not traced", async () => {
+  await Assert.rejects(
+    () => runDrained([releases(225, [Remaining])], bucketAt(Capped, 225), number => number !== IntakeBlock + 3),
+    /no trace of block 103/
+  )
 })
