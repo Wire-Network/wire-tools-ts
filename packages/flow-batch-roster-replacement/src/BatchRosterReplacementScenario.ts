@@ -1,10 +1,6 @@
 import Assert from "node:assert"
 
-import {
-  MessageAccountKeys,
-  PublicKey,
-  type VersionedTransactionResponse
-} from "@solana/web3.js"
+import { PublicKey, SystemProgram } from "@solana/web3.js"
 import { PublicKey as SdkPublicKey } from "@wireio/sdk-core"
 import { ethers } from "ethers"
 import { OperatorType, OperatorStatus } from "@wireio/opp-typescript-models"
@@ -17,12 +13,10 @@ import {
   EthereumOutpostBootstrapper,
   loadOutpostContract,
   EthereumSyndicationTool,
-  mapSeries,
   OperatorDaemonTool,
   outputKey,
   ProtocolTiming,
   Report,
-  SolanaClient,
   SolanaOutpostBootstrapper,
   Steps,
   SolanaOutpostProgramTool,
@@ -33,6 +27,8 @@ import {
   type ClusterBuild,
   type ClusterBuildContext
 } from "@wireio/cluster-tool"
+
+import { SolanaDeliveryHistory } from "./SolanaDeliveryHistory.js"
 
 const { Actor } = Report
 
@@ -235,7 +231,7 @@ export class BatchRosterReplacementScenario extends EthereumRoundTripScenario {
       verifyStep(
         Actor.BatchOperator,
         "replacement-relayed-solana",
-        "the replacement's own terminal epoch_in delivered a post-roster Solana envelope the outpost accepted and fully dispatched",
+        "the replacement recorded the canonical vote for a fully dispatched post-roster Solana envelope",
         async (ctx, signal) => {
           await Steps.epochAdvance.pollUntilKeepingDue(
             ctx,
@@ -244,24 +240,28 @@ export class BatchRosterReplacementScenario extends EthereumRoundTripScenario {
             async () => {
               const config =
                   await BatchRosterReplacementScenario.solanaConfig(ctx),
+                accepted =
+                  await BatchRosterReplacementScenario.solanaInbound(ctx),
                 first = ctx.outputs.assert(
                   BatchRosterReplacementScenario.SolanaEpochBefore
-                ),
-                settled = (
-                  await BatchRosterReplacementScenario.solanaInbound(ctx)
-                ).envelopes
-                  .map(record => record.epochIndex)
-                  .filter(
-                    epoch => epoch >= first && epoch < config.nextEpochIndex
-                  )
-              if (settled.length === 0) return false
-              // The relay reaps a settled epoch's EpochDeliveries tally within seconds, so the
-              // delivery is read from the replacement's own transactions, which outlive it.
-              const delivered =
-                await BatchRosterReplacementScenario.readSolanaDeliveredEpochs(
-                  ctx
                 )
-              return settled.some(epoch => delivered.includes(epoch))
+              for (const record of accepted.envelopes
+                .filter(
+                  record =>
+                    record.epochIndex >= first &&
+                    record.epochIndex < config.nextEpochIndex
+                )
+                .toSorted((a, b) => b.epochIndex - a.epochIndex)) {
+                if (
+                  await BatchRosterReplacementScenario.hasAcceptedSolanaDelivery(
+                    ctx,
+                    record,
+                    BatchRosterReplacementScenario.solanaAddress(ctx)
+                  )
+                )
+                  return true
+              }
+              return false
             },
             ProtocolTiming.SingleHopBudgetMs,
             SyndicationScenario.PollMs,
@@ -372,6 +372,11 @@ export namespace BatchRosterReplacementScenario {
     memberCount: number
     members: PublicKey[]
   }
+  /** One actual recorded Solana operator vote. */
+  export interface SolanaOperatorDelivery {
+    operator: PublicKey
+    envelopeHash: number[]
+  }
   /** Fully dispatched Solana destination cursor. */
   export interface SolanaConfigView {
     nextEpochIndex: number
@@ -480,114 +485,39 @@ export namespace BatchRosterReplacementScenario {
     epochIndex: number
     checksum: number[]
   }
-  /** The outpost's delivery instruction (`epoch_in`), as the deployed program's coder names it. */
-  export const EpochInMethodName = "epochIn"
-  /** The {@link EpochInMethodName} account that signs the delivery. */
-  export const EpochInOperatorAccount = "operator"
-  /** Newest signatures of the replacement's Solana key the delivery read decodes: one RPC page. */
-  export const SolanaSignatureScanLimit = 1_000
-  /** `epoch_in`'s arguments the delivery read consumes, as the deployed program's coder decodes them. */
-  export interface EpochInArguments {
+  /** Actual on-chain votes; chunk staging and stale retries do not write these records. */
+  export interface SolanaDeliveries {
     epochIndex: number
-    chunkIndex: number
-    totalChunks: number
+    consensusReached: boolean
+    consensusHash: number[]
+    deliveries: SolanaOperatorDelivery[]
   }
   /**
-   * The program log `epoch_in` (liqsol-core `instructions/opp/epoch_in.rs`) writes on the call that
-   * tips an epoch's consensus, followed by that epoch: `opp_outpost: CONSENSUS epoch=<N> agreeing=…`.
-   * A terminal `epoch_in` that arrives after the outpost's cursor moved succeeds as a late no-op
-   * (`opp_outpost: epoch_in late no-op epoch=… cursor=…`) without it and records nothing.
+   * Only the replacement's canonical consensus vote proves accepted delivery.
+   * @param deliveries - The epoch’s actual recorded Solana votes and consensus state.
+   * @param accepted - The canonical accepted envelope audit record.
+   * @param signer - The replacement’s Solana signing key.
+   * @returns Whether the replacement’s canonical vote matches accepted consensus.
    */
-  export const ConsensusLogPrefix = "opp_outpost: CONSENSUS epoch="
-  /**
-   * The epochs `signer` delivered in one confirmed transaction: its instructions to the program,
-   * decoded by the program's own coder, that are a terminal `epoch_in` (`chunkIndex ==
-   * totalChunks`, the call that records a delivery; data chunks only stage bytes) with `signer`
-   * as the `operator` account, each counted only when the transaction's logs carry the program's
-   * consensus line for that epoch ({@link ConsensusLogPrefix}). The replacement holds its group's
-   * only seat, so its recorded vote tips the epoch at once; a late no-op counts for nothing.
-   * @param response - The confirmed transaction.
-   * @param program - The deployed outpost program.
-   * @param signer - The replacement's Solana signing key.
-   * @returns The delivered epochs.
-   */
-  export function deliveredEpochsOf(
-    response: VersionedTransactionResponse,
-    program: ReturnType<typeof SolanaOutpostProgramTool.loadReadOnlyProgram>,
+  export function isAcceptedSolanaDelivery(
+    deliveries: SolanaDeliveries,
+    accepted: EnvelopeRecord,
     signer: PublicKey
-  ): number[] {
-    const epochIn = program.idl.instructions.find(
-      instruction => instruction.name === EpochInMethodName
+  ): boolean {
+    return (
+      deliveries.epochIndex === accepted.epochIndex &&
+      deliveries.consensusReached &&
+      Buffer.from(deliveries.consensusHash).equals(
+        Buffer.from(accepted.checksum)
+      ) &&
+      deliveries.deliveries.some(
+        delivery =>
+          delivery.operator.equals(signer) &&
+          Buffer.from(delivery.envelopeHash).equals(
+            Buffer.from(accepted.checksum)
+          )
+      )
     )
-    Assert.ok(epochIn, `the outpost IDL has no ${EpochInMethodName} instruction`)
-    const { message } = response.transaction,
-      keys = new MessageAccountKeys(
-        message.staticAccountKeys,
-        response.meta.loadedAddresses
-      ),
-      operatorAccount = epochIn.accounts.findIndex(
-        account => account.name === EpochInOperatorAccount
-      ),
-      consensusEpochs = (response.meta.logMessages ?? []).flatMap(line => {
-        const at = line.indexOf(ConsensusLogPrefix)
-        return at < 0
-          ? []
-          : [Number.parseInt(line.slice(at + ConsensusLogPrefix.length), 10)]
-      })
-    return message.compiledInstructions
-      .filter(
-        instruction =>
-          keys.get(instruction.programIdIndex)?.equals(program.programId) &&
-          keys.get(instruction.accountKeyIndexes[operatorAccount])?.equals(signer)
-      )
-      .map(instruction =>
-        SolanaOutpostProgramTool.decodeInstruction(
-          program,
-          Buffer.from(instruction.data)
-        )
-      )
-      .filter(decoded => decoded?.name === EpochInMethodName)
-      .map(decoded => decoded.data as EpochInArguments)
-      .filter(call => call.chunkIndex === call.totalChunks)
-      .map(call => call.epochIndex)
-      .filter(epoch => consensusEpochs.includes(epoch))
-  }
-  /**
-   * The epochs the replacement delivered on Solana, from its own successful transactions (the
-   * newest {@link SolanaSignatureScanLimit}), which outlive each settled epoch's reaped
-   * `EpochDeliveries` tally.
-   * @param ctx - The live cluster context and its deployed chain clients.
-   * @returns The delivered epochs.
-   * @throws When a confirmed transaction of the replacement is unavailable.
-   */
-  export async function readSolanaDeliveredEpochs(
-    ctx: ClusterBuildContext
-  ): Promise<number[]> {
-    const { connection } = ctx.solana,
-      program = SolanaOutpostProgramTool.loadReadOnlyProgram(
-        connection,
-        ctx.config.solanaPath
-      ),
-      signer = solanaAddress(ctx),
-      signatures = (
-        await connection.getSignaturesForAddress(
-          signer,
-          { limit: SolanaSignatureScanLimit },
-          SolanaClient.ConfirmationStatus.confirmed
-        )
-      ).filter(info => info.err == null),
-      delivered = await mapSeries(signatures, async info => {
-        const response = await connection.getTransaction(info.signature, {
-          commitment: SolanaClient.ConfirmationStatus.confirmed,
-          maxSupportedTransactionVersion: 0
-        })
-        Assert.ok(
-          response != null,
-          `Solana transaction ${info.signature} of the replacement is unavailable`
-        )
-        return deliveredEpochsOf(response, program, signer)
-      })
-    return delivered.flat()
   }
   /**
    * Read the destination's fully-dispatched epoch cursor using its own account coder.
@@ -622,7 +552,56 @@ export namespace BatchRosterReplacementScenario {
     return value
   }
   /**
-   * Load an account through the deployed IDL; an absent account reads as undefined.
+   * Read one epoch's actual recorded votes, not successful chunk staging transactions.
+   * @param ctx - The live cluster context and its deployed chain clients.
+   * @param epoch - The inbound epoch whose accepted delivery must be proved.
+   * @returns The recorded epoch votes, or undefined when no delivery exists.
+   */
+  export async function solanaDeliveries(
+    ctx: ClusterBuildContext,
+    epoch: number
+  ): Promise<SolanaDeliveries> {
+    const { program, account } = await readSolanaAccountInfo(
+      ctx,
+      SolanaOutpostBootstrapper.createEpochDeliveriesSeeds(epoch)
+    )
+    if (
+      !account ||
+      (account.owner.equals(SystemProgram.programId) && account.data.length === 0)
+    )
+      return undefined
+    return program.coder.accounts.decode<SolanaDeliveries>(
+      "epochDeliveries",
+      account.data
+    )
+  }
+  /**
+   * Prove the replacement's vote even after the settled tally has been reaped.
+   * @param ctx - The live cluster context and deployed program.
+   * @param accepted - A canonical envelope whose epoch the caller verified is closed.
+   * @param signer - The replacement's actual Solana signing key.
+   * @returns Whether live votes or complete finalized upload history prove delivery.
+   */
+  export async function hasAcceptedSolanaDelivery(
+    ctx: ClusterBuildContext,
+    accepted: EnvelopeRecord,
+    signer: PublicKey
+  ): Promise<boolean> {
+    const deliveries = await solanaDeliveries(ctx, accepted.epochIndex)
+    if (deliveries)
+      return isAcceptedSolanaDelivery(deliveries, accepted, signer)
+    return SolanaDeliveryHistory.read(
+      ctx.solana.connection,
+      SolanaOutpostProgramTool.loadReadOnlyProgram(
+        ctx.solana.connection,
+        ctx.config.solanaPath
+      ),
+      accepted,
+      signer
+    )
+  }
+  /**
+   * Load an account through the deployed IDL; only a missing account skips decoding.
    * @param ctx - The live cluster context and its deployed chain clients.
    * @param accountName - The value used by this scenario.
    * @param seeds - The value used by this scenario.
@@ -632,15 +611,25 @@ export namespace BatchRosterReplacementScenario {
     accountName: string,
     seeds: Buffer[]
   ): Promise<T> {
+    const { program, account } = await readSolanaAccountInfo(ctx, seeds)
+    return account
+      ? program.coder.accounts.decode<T>(accountName, account.data)
+      : undefined
+  }
+  /**
+   * Read raw account information together with its deployed program's coder.
+   * @param ctx - The live cluster context and its deployed chain clients.
+   * @param seeds - The seeds identifying the program account.
+   * @returns The program and raw account for lifecycle-aware decoding.
+   */
+  async function readSolanaAccountInfo(ctx: ClusterBuildContext, seeds: Buffer[]) {
     const program = SolanaOutpostProgramTool.loadReadOnlyProgram(
         ctx.solana.connection,
         ctx.config.solanaPath
       ),
       address = SolanaOutpostProgramTool.derivePda(program.programId, ...seeds),
       account = await ctx.solana.connection.getAccountInfo(address)
-    return account
-      ? program.coder.accounts.decode<T>(accountName, account.data)
-      : undefined
+    return { program, account }
   }
   /**
    * Read the actual registry PDA and decode only its live member windows.

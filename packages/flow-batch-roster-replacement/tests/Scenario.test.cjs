@@ -1,6 +1,7 @@
 const Assert = require("node:assert/strict")
 const { test, afterEach, mock } = require("node:test")
 const {
+  EthereumRoundTripScenario,
   EthereumSyndicationTool,
   SolanaOutpostProgramTool
 } = require("@wireio/cluster-tool")
@@ -8,7 +9,189 @@ const { PrivateKey, KeyType } = require("@wireio/sdk-core")
 const {
   BatchRosterReplacementScenario: Scenario
 } = require("../lib/BatchRosterReplacementScenario.js")
+const { SolanaDeliveryHistory } = require("../lib/SolanaDeliveryHistory.js")
 afterEach(() => mock.restoreAll())
+for (const deliveredEpoch of [6, 5])
+  test(`the Solana poll checks newest completed epochs first and stops at ${deliveredEpoch}`, async () => {
+    const { Keypair } = require("@solana/web3.js"),
+      signer = Keypair.generate().publicKey,
+      envelopes = [4, 9, 6, 3, 5].map(epochIndex => ({ epochIndex })),
+      originalOrder = [...envelopes],
+      checked = [],
+      phases = [],
+      ctx = { outputs: { assert: () => 4 } }
+    mock.method(EthereumRoundTripScenario.prototype, "plan", () => {})
+    mock.method(Scenario, "solanaConfig", async () => ({ nextEpochIndex: 7 }))
+    mock.method(Scenario, "solanaInbound", async () => ({ envelopes }))
+    mock.method(Scenario, "solanaAddress", () => signer)
+    mock.method(Scenario, "hasAcceptedSolanaDelivery", async (...args) => {
+      Assert.equal(args[0], ctx)
+      Assert.equal(args[2], signer)
+      checked.push(args[1].epochIndex)
+      return args[1].epochIndex === deliveredEpoch
+    })
+    new Scenario().plan({ context: ctx, push: phase => phases.push(phase) })
+    const step = phases
+      .flatMap(phase => phase.steps)
+      .find(step => step.name === "replacement-relayed-solana")
+    Assert.ok(step)
+    await step.runner(ctx, step.input, new AbortController().signal)
+    Assert.deepEqual(checked, deliveredEpoch === 6 ? [6] : [6, 5])
+    Assert.deepEqual(envelopes, originalOrder)
+  })
+
+for (const exists of [true, false])
+  test(`replacement delivery uses live votes before history: ${exists}`, async () => {
+    const { Keypair } = require("@solana/web3.js"),
+      signer = Keypair.generate().publicKey,
+      accepted = { epochIndex: 4, checksum: Array(32).fill(7) },
+      votes = {
+        epochIndex: 4,
+        consensusReached: true,
+        consensusHash: accepted.checksum,
+        deliveries: [{ operator: signer, envelopeHash: accepted.checksum }]
+      },
+      program = {
+        programId: Keypair.generate().publicKey,
+        coder: { accounts: { decode: () => votes } }
+      },
+      connection = {
+        getAccountInfo: async () =>
+          exists
+            ? { owner: program.programId, data: Buffer.from([1]) }
+            : null
+      },
+      ctx = {
+        solana: { connection },
+        config: { solanaPath: "/tmp/deployed-idl" }
+      },
+      fallback = mock.method(SolanaDeliveryHistory, "read", async (...args) => {
+        Assert.deepEqual(args, [connection, program, accepted, signer])
+        return false
+      })
+    mock.method(SolanaOutpostProgramTool, "loadReadOnlyProgram", () => program)
+    Assert.equal(
+      await Scenario.hasAcceptedSolanaDelivery(ctx, accepted, signer),
+      exists
+    )
+    Assert.equal(fallback.mock.callCount(), exists ? 0 : 1)
+    votes.deliveries = []
+    Assert.equal(
+      await Scenario.hasAcceptedSolanaDelivery(ctx, accepted, signer),
+      false
+    )
+  })
+
+for (const delivered of [true, false])
+  test(`a funded empty tally uses durable delivery proof: ${delivered}`, async () => {
+    const { Keypair, SystemProgram } = require("@solana/web3.js"),
+      signer = Keypair.generate().publicKey,
+      accepted = { epochIndex: 4, checksum: Array(32).fill(7) },
+      decoder = mock.fn(() => {
+        throw new Error("empty system account must not be decoded")
+      }),
+      program = {
+        programId: Keypair.generate().publicKey,
+        coder: { accounts: { decode: decoder } }
+      },
+      connection = {
+        getAccountInfo: async () => ({
+          owner: SystemProgram.programId,
+          data: Buffer.alloc(0),
+          lamports: 1
+        })
+      },
+      ctx = {
+        solana: { connection },
+        config: { solanaPath: "/tmp/deployed-idl" }
+      },
+      fallback = mock.method(SolanaDeliveryHistory, "read", async (...args) => {
+        Assert.deepEqual(args, [connection, program, accepted, signer])
+        return delivered
+      })
+    mock.method(SolanaOutpostProgramTool, "loadReadOnlyProgram", () => program)
+    Assert.equal(
+      await Scenario.hasAcceptedSolanaDelivery(ctx, accepted, signer),
+      delivered
+    )
+    Assert.equal(decoder.mock.callCount(), 0)
+    Assert.equal(fallback.mock.callCount(), 1)
+  })
+
+test("malformed tally accounts retain decode errors instead of using history", async () => {
+  const { Keypair, SystemProgram } = require("@solana/web3.js"),
+    signer = Keypair.generate().publicKey,
+    accepted = { epochIndex: 4, checksum: Array(32).fill(7) },
+    error = new Error("malformed account"),
+    program = {
+      programId: Keypair.generate().publicKey,
+      coder: {
+        accounts: {
+          decode: () => {
+            throw error
+          }
+        }
+      }
+    },
+    fallback = mock.method(SolanaDeliveryHistory, "read", async () => true)
+  mock.method(SolanaOutpostProgramTool, "loadReadOnlyProgram", () => program)
+  for (const account of [
+    { owner: program.programId, data: Buffer.alloc(0) },
+    { owner: program.programId, data: Buffer.from([1]) },
+    { owner: SystemProgram.programId, data: Buffer.from([1]) },
+    { owner: Keypair.generate().publicKey, data: Buffer.alloc(0) }
+  ]) {
+    const ctx = {
+      solana: { connection: { getAccountInfo: async () => account } },
+      config: { solanaPath: "/tmp/deployed-idl" }
+    }
+    await Assert.rejects(
+      Scenario.hasAcceptedSolanaDelivery(ctx, accepted, signer),
+      candidate => candidate === error
+    )
+  }
+  const ctx = {
+    solana: {
+      connection: {
+        getAccountInfo: async () => ({
+          owner: SystemProgram.programId,
+          data: Buffer.alloc(0)
+        })
+      }
+    },
+    config: { solanaPath: "/tmp/deployed-idl" }
+  }
+  await Assert.rejects(Scenario.solanaConfig(ctx), candidate => candidate === error)
+  Assert.equal(fallback.mock.callCount(), 0)
+})
+
+test("a failed tally RPC read remains visible instead of using history", async () => {
+  const { Keypair } = require("@solana/web3.js"),
+    error = new Error("RPC unavailable"),
+    program = { programId: Keypair.generate().publicKey },
+    ctx = {
+      solana: {
+        connection: {
+          getAccountInfo: async () => {
+            throw error
+          }
+        }
+      },
+      config: { solanaPath: "/tmp/deployed-idl" }
+    },
+    fallback = mock.method(SolanaDeliveryHistory, "read", async () => true)
+  mock.method(SolanaOutpostProgramTool, "loadReadOnlyProgram", () => program)
+  await Assert.rejects(
+    Scenario.hasAcceptedSolanaDelivery(
+      ctx,
+      { epochIndex: 4 },
+      Keypair.generate().publicKey
+    ),
+    candidate => candidate === error
+  )
+  Assert.equal(fallback.mock.callCount(), 0)
+})
+
 test("Ethereum signer normalization preserves the replacement identity", () => {
   for (const address of [
     "1234567890123456789012345678901234567890",
@@ -139,226 +322,6 @@ test("stale entries, missing groups and inactive replacement cannot pass the SOL
     ),
     false
   )
-})
-/** A random Solana key, as the replacement's persisted ED public key derives it. */
-function solanaKey() {
-  return Scenario.solanaAddress({
-    keyStore: {
-      assertOperator: () => ({
-        solana: {
-          publicKey: PrivateKey.generate(KeyType.ED).toPublic().toString()
-        }
-      })
-    }
-  })
-}
-
-/**
- * Stage a `liqsol_core` IDL declaring `epoch_in` and one other instruction under a fresh
- * `solanaPath`, and load it read-only (no RPC: the connection is never dialed).
- */
-function stageProgram() {
-  const Fs = require("node:fs"),
-    Os = require("node:os"),
-    Path = require("node:path"),
-    solanaPath = Fs.mkdtempSync(Path.join(Os.tmpdir(), "roster-replacement-idl-")),
-    idlFile = SolanaOutpostProgramTool.programIdlFile(solanaPath)
-  Fs.mkdirSync(Path.dirname(idlFile), { recursive: true })
-  Fs.writeFileSync(
-    idlFile,
-    JSON.stringify({
-      address: solanaKey().toBase58(),
-      metadata: { name: SolanaOutpostProgramTool.ProgramName, version: "0.1.0", spec: "0.1.0" },
-      instructions: [
-        {
-          name: "epoch_in",
-          discriminator: [85, 70, 55, 132, 50, 198, 135, 115],
-          accounts: [
-            { name: "operator", writable: true, signer: true },
-            { name: "config", writable: true },
-            { name: "epoch_deliveries", writable: true }
-          ],
-          args: [
-            { name: "epoch_index", type: "u32" },
-            { name: "chunk_index", type: "u16" },
-            { name: "total_chunks", type: "u16" },
-            { name: "total_bytes", type: "u32" },
-            { name: "chunk_data", type: "bytes" }
-          ]
-        },
-        {
-          name: "cleanup_epoch_deliveries",
-          discriminator: [1, 2, 3, 4, 5, 6, 7, 8],
-          accounts: [{ name: "reaper", writable: true, signer: true }],
-          args: [{ name: "epoch_index", type: "u32" }]
-        }
-      ]
-    })
-  )
-  return {
-    solanaPath,
-    program: SolanaOutpostProgramTool.loadReadOnlyProgram({}, solanaPath),
-    remove: () => Fs.rmSync(solanaPath, { recursive: true, force: true })
-  }
-}
-
-/** An `epoch_in` call's data, encoded by the staged program's own coder. */
-function epochIn(program, epochIndex, chunkIndex, totalChunks) {
-  return program.coder.instruction.encode(Scenario.EpochInMethodName, {
-    epochIndex,
-    chunkIndex,
-    totalChunks,
-    totalBytes: 3,
-    chunkData: chunkIndex === totalChunks ? Buffer.alloc(0) : Buffer.from([1, 2, 3])
-  })
-}
-
-/**
- * A confirmed transaction as `getTransaction` returns it: `keys` are its static account keys, each
- * instruction names its program and accounts by index into them, and `logMessages` are its logs.
- */
-function transaction(keys, instructions, logMessages = []) {
-  return {
-    transaction: {
-      message: {
-        staticAccountKeys: keys,
-        compiledInstructions: instructions.map(({ program, accounts, data }) => ({
-          programIdIndex: program,
-          accountKeyIndexes: accounts,
-          data
-        }))
-      }
-    },
-    meta: { loadedAddresses: undefined, logMessages }
-  }
-}
-
-/** The program log line of `epoch_in` tipping `epochIndex`'s consensus, as the RPC returns it. */
-function consensusLog(epochIndex) {
-  return `Program log: ${Scenario.ConsensusLogPrefix}${epochIndex} agreeing=1 total_delivered=1 next_epoch=${epochIndex + 1}`
-}
-
-/** The program log line of a terminal `epoch_in` that arrived after the outpost's cursor moved. */
-function lateNoOpLog(epochIndex, cursor) {
-  return `Program log: opp_outpost: epoch_in late no-op epoch=${epochIndex} cursor=${cursor}`
-}
-
-test("only the replacement's own terminal epoch_in to the outpost program delivers an epoch", t => {
-  const { program, remove } = stageProgram()
-  t.after(remove)
-  const signer = solanaKey(),
-    other = solanaKey(),
-    keys = [signer, other, solanaKey(), program.programId, solanaKey()],
-    [signerIndex, otherIndex, configIndex, programIndex, foreignProgramIndex] = keys.keys(),
-    call = (data, operator = signerIndex, target = programIndex) => ({
-      program: target,
-      accounts: [operator, configIndex, configIndex],
-      data
-    }),
-    delivered = (instructions, logs = [consensusLog(4), consensusLog(5)]) =>
-      Scenario.deliveredEpochsOf(transaction(keys, instructions, logs), program, signer)
-  Assert.deepEqual(delivered([call(epochIn(program, 4, 2, 2))]), [4])
-  // A data chunk only stages bytes; the terminal call is the delivery.
-  Assert.deepEqual(delivered([call(epochIn(program, 4, 1, 2))]), [])
-  Assert.deepEqual(delivered([call(epochIn(program, 4, 2, 2), otherIndex)]), [])
-  Assert.deepEqual(delivered([call(epochIn(program, 4, 2, 2), signerIndex, foreignProgramIndex)]), [])
-  Assert.deepEqual(
-    delivered([
-      call(program.coder.instruction.encode("cleanupEpochDeliveries", { epochIndex: 4 }))
-    ]),
-    []
-  )
-  Assert.deepEqual(
-    delivered([call(epochIn(program, 4, 1, 2)), call(epochIn(program, 4, 2, 2)), call(epochIn(program, 5, 1, 1))]),
-    [4, 5]
-  )
-})
-
-test("a terminal epoch_in counts only with the program's consensus line for its own epoch", t => {
-  const { program, remove } = stageProgram()
-  t.after(remove)
-  const signer = solanaKey(),
-    keys = [signer, solanaKey(), program.programId],
-    terminal = epochIndex => [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, epochIndex, 1, 1) }],
-    delivered = (epochIndex, logs) =>
-      Scenario.deliveredEpochsOf(transaction(keys, terminal(epochIndex), logs), program, signer)
-  Assert.equal(Scenario.ConsensusLogPrefix, "opp_outpost: CONSENSUS epoch=")
-  Assert.deepEqual(delivered(6, [consensusLog(6)]), [6])
-  // A late no-op succeeds after another operator settled the epoch and records nothing.
-  Assert.deepEqual(delivered(6, [lateNoOpLog(6, 7)]), [])
-  Assert.deepEqual(delivered(6, []), [])
-  // Another epoch's consensus, a prefix of this one's number included, is not this epoch's.
-  Assert.deepEqual(delivered(6, [consensusLog(16), consensusLog(5)]), [])
-  Assert.deepEqual(delivered(16, [consensusLog(1), consensusLog(16)]), [16])
-  // Logs the RPC did not return count for nothing.
-  Assert.deepEqual(
-    Scenario.deliveredEpochsOf({ ...transaction(keys, terminal(6)), meta: { loadedAddresses: undefined } }, program, signer),
-    []
-  )
-})
-
-test("an outpost IDL without epoch_in refuses to read deliveries", () => {
-  Assert.throws(
-    () =>
-      Scenario.deliveredEpochsOf(
-        transaction([], []),
-        { idl: { instructions: [] } },
-        solanaKey()
-      ),
-    /the outpost IDL has no epochIn instruction/
-  )
-})
-
-test("the Solana delivery read decodes only the replacement's successful transactions", async t => {
-  const { solanaPath, program, remove } = stageProgram()
-  t.after(remove)
-  const key = PrivateKey.generate(KeyType.ED),
-    signer = Scenario.solanaAddress({
-      keyStore: { assertOperator: () => ({ solana: { publicKey: key.toPublic().toString() } }) }
-    }),
-    keys = [signer, solanaKey(), program.programId],
-    responses = {
-      delivered: transaction(
-        keys,
-        [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 6, 1, 1) }],
-        [consensusLog(6)]
-      ),
-      late: transaction(
-        keys,
-        [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 8, 1, 1) }],
-        [lateNoOpLog(8, 9)]
-      ),
-      staged: transaction(keys, [{ program: 2, accounts: [0, 1, 1], data: epochIn(program, 7, 0, 1) }])
-    },
-    scans = [],
-    fetched = [],
-    connection = {
-      getSignaturesForAddress: async (address, options, commitment) => {
-        scans.push({ address, options, commitment })
-        return [
-          { signature: "delivered", err: null },
-          { signature: "failed", err: { InstructionError: [0, "Custom"] } },
-          { signature: "late", err: null },
-          { signature: "staged", err: null }
-        ]
-      },
-      getTransaction: async signature => {
-        fetched.push(signature)
-        return responses[signature]
-      }
-    },
-    ctx = {
-      config: { solanaPath },
-      solana: { connection },
-      keyStore: { assertOperator: () => ({ solana: { publicKey: key.toPublic().toString() } }) }
-    }
-  Assert.deepEqual(await Scenario.readSolanaDeliveredEpochs(ctx), [6])
-  Assert.equal(scans.length, 1)
-  Assert.ok(scans[0].address.equals(signer))
-  Assert.deepEqual(scans[0].options, { limit: Scenario.SolanaSignatureScanLimit })
-  Assert.deepEqual(fetched, ["delivered", "late", "staged"])
-  responses.staged = null
-  await Assert.rejects(Scenario.readSolanaDeliveredEpochs(ctx), /Solana transaction staged of the replacement is unavailable/)
 })
 for (const exists of [true, false])
   test(`SOL destination cursor read uses deployed program decoder: ${exists}`, async () => {
@@ -527,7 +490,8 @@ for (const [delivered, passes] of [
     mock.method(Scenario, "solanaInbound", async () => ({
       envelopes: [2, 3, 5, 6].map(epochIndex => ({ epochIndex, checksum: [] }))
     }))
-    mock.method(Scenario, "readSolanaDeliveredEpochs", async () => delivered)
+    mock.method(Scenario, "solanaAddress", () => undefined)
+    mock.method(Scenario, "hasAcceptedSolanaDelivery", async (_ctx, record) => delivered.includes(record.epochIndex))
     mock.method(StepTools, "pollUntil", async (label, predicate) => {
       Assert.ok(await predicate(), `Timed out waiting for: ${label}`)
     })

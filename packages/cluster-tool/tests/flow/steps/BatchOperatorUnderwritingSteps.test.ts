@@ -307,6 +307,12 @@ describe("BatchOperatorUnderwritingSteps.findRecordedEnvelope", () => {
     expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(4, total)], amount, -1)).toBeUndefined()
   })
 
+  it("matches a recorded credit, which has no rounding loss, exactly", () => {
+    const row = envelope(4, amount)
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([row], amount, -1, 0n)).toBe(row)
+    expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(4, amount - 1n)], amount, -1, 0n)).toBeUndefined()
+  })
+
   it("refuses an envelope at or before the floor epoch, or with no issued request", () => {
     expect(BatchOperatorUnderwritingSteps.findRecordedEnvelope([envelope(4, amount)], amount, 4)).toBeUndefined()
     expect(
