@@ -34,9 +34,9 @@
   },
   "dependencies": {
     "@3fv/prelude-ts": "^0.8.42",
-    "@wireio/opp-typescript-models": "^1.0.56",
+    "@wireio/opp-typescript-models": "^1.0.62",
     "@wireio/sdk-core": "^1.0.116",
-    "@wireio/shared": "^1.0.109",
+    "@wireio/shared": "^1.0.116",
     "lodash": "^4.17.23",
     "zod": "^4.4.3"
   },
