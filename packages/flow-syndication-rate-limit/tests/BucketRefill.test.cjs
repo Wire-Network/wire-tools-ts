@@ -152,16 +152,17 @@ test("the intake leaves every refill crank work it cannot release in one burst",
   Assert.ok(afterFirstBurst - Constants.Refill <= Constants.Burst)
 })
 
-test("both replay checks run under a ceiling above their single-hop read and two irreversibility waits", () => {
+test("both replay checks run under a ceiling above their budget, a single-hop read and two irreversibility waits", () => {
   const build = ClusterBuild.forContext(chainContext([]))
   new SyndicationRateLimitScenario().plan(build)
   ;["refill-exact", "burst-drained"].forEach(name =>
     Assert.equal(steps(build).find(value => value.name === name).options, Constants.ReplayVerifyOptions)
   )
   Assert.ok(
-    Constants.ReplayVerifyOptions.timeoutMs >
-      ProtocolTiming.SingleHopBudgetMs + 2 * ProtocolTiming.IrreversibilityBaseMs
+    Constants.ReplayBudgetMs >= ProtocolTiming.SingleHopBudgetMs + 2 * ProtocolTiming.IrreversibilityBaseMs
   )
+  // The snapshot's own timeout fires first, so a snapshot no finalized release ever matches fails with its message.
+  Assert.ok(Constants.ReplayVerifyOptions.timeoutMs > Constants.ReplayBudgetMs)
 })
 
 // --- shared-envelope: the block the first burst's trace scan starts after ---
@@ -306,8 +307,10 @@ const Refills = {
 
 for (const [name, [transactions, bucket, released]] of Object.entries(Refills))
   test(`refill-exact replays every release since the first burst: ${name}`, async () => {
-    const { run } = planRefill(transactions, () => bucket, stateOf(released))
+    const { run, bucketReads } = planRefill(transactions, () => bucket, stateOf(released))
     await run()
+    // A finalized release made the snapshot's tick, so the first snapshot is the one checked.
+    Assert.equal(bucketReads.mock.callCount(), 2)
   })
 
 const WrongRefills = {
@@ -318,13 +321,6 @@ const WrongRefills = {
     bucketAt(0, FirstTick + 10),
     stateOf(Constants.Burst + 11n * R),
     /refilled capacity 100000000$/m
-  ],
-  // The snapshot shows a tick no traced transaction made.
-  "a missing release": [
-    [Burst, releases(FirstTick + 10, [10n * R])],
-    bucketAt(0, FirstTick + 11),
-    stateOf(Constants.Burst + 11n * R),
-    /last traced release's tick/
   ],
   "a bucket level the replay did not leave": [
     [Burst, releases(FirstTick + 10, [10n * R])],
@@ -415,8 +411,11 @@ const Refill = releases(FirstTick + 25, [Constants.Overflow]),
   // The final crank alone, a full refill later: the refill caps at one burst.
   Capped = Constants.Burst - Remaining
 
-/** Run `burst-drained` over `transactions` after the partial refill, with `bucket` read and the intake complete. */
-async function runDrained(transactions, bucket, traced) {
+/**
+ * Plan `burst-drained` over `transactions` after the partial refill, the n-th bucket read returning
+ * `bucketAtRead(n)` and the intake complete.
+ */
+function planDrained(transactions, bucketAtRead, traced) {
   const ctx = chainContext([Burst, Refill, ...transactions], traced)
   ctx.outputs.set(Constants.Epoch, 1)
   ctx.outputs.set(Constants.FirstBurst, {
@@ -424,8 +423,15 @@ async function runDrained(transactions, bucket, traced) {
     lastRefill: tickAt(FirstTick),
     receipts: [receipt(Constants.Burst)]
   })
-  mockState(() => bucket, stateOf(Constants.Intake))
-  return runStep(ctx, "burst-drained")
+  return {
+    bucketReads: mockState(bucketAtRead, stateOf(Constants.Intake)),
+    run: () => runStep(ctx, "burst-drained")
+  }
+}
+
+/** Run `burst-drained` over `transactions` after the partial refill, with `bucket` read and the intake complete. */
+function runDrained(transactions, bucket, traced) {
+  return planDrained(transactions, () => bucket, traced).run()
 }
 
 const Drained = {
@@ -451,24 +457,20 @@ const Drained = {
 
 for (const [name, [transactions, bucket]] of Object.entries(Drained))
   test(`each release since the first burst matches its own transaction's tick: ${name}`, async () => {
-    await runDrained(transactions, bucket)
+    const { run, bucketReads } = planDrained(transactions, () => bucket)
+    await run()
+    // A finalized release made the snapshot's tick, so the first snapshot is the one checked.
+    Assert.equal(bucketReads.mock.callCount(), 2)
   })
 
 const Refused = {
-  // Hung: the queue is drained, but no traced transaction made the release; the final crank released nothing.
-  "no transaction made the drain": [
-    [MidWait, releases(131, [])],
-    bucketAt(60n * R - AfterMidWait, 130),
-    /the traced releases must complete the intake/
-  ],
+  // The mid-wait closeenv's release is consistent, but nothing released the rest of the intake.
+  "a drain stopped short": [[MidWait], bucketAt(0, 70), /the traced releases must complete the intake/],
   // A refill error: the release exceeds the capacity refilled since the previous tick.
   "a release beyond the refill": [[releases(80, [Remaining])], bucketAt(0, 80), /refilled capacity 500000000$/m],
   "a short release": [[releases(225, [Remaining - 1n])], bucketAt(Capped + 1n, 225), /refilled capacity/],
   "a short refill": [[releases(225, [Remaining])], bucketAt(Capped - 1n, 225), { actual: Capped - 1n, expected: Capped }],
-  "an over-capacity level": [[releases(225, [Remaining])], bucketAt(Capped + 1n, 225), { actual: Capped + 1n, expected: Capped }],
-  "a later untraced tick": [[releases(225, [Remaining])], bucketAt(Capped, 226), /last traced release's tick/],
-  // The bucket's tick precedes the final release, which therefore is not in its state.
-  "a regressed tick": [[releases(225, [Remaining])], bucketAt(Capped, 224), /the traced releases must complete the intake/]
+  "an over-capacity level": [[releases(225, [Remaining])], bucketAt(Capped + 1n, 225), { actual: Capped + 1n, expected: Capped }]
 }
 
 for (const [name, [transactions, bucket, error]] of Object.entries(Refused))
@@ -482,3 +484,54 @@ test("burst-drained refuses a block the node has not traced", async () => {
     /no trace of block 103/
   )
 })
+
+// --- both replay checks: a snapshot of a pending block ---
+
+// Hung: the manual refill finalized a second after the burst; both bucket reads showed a pending inline refill
+// at the second after, which finalized at the third.
+test("refill-exact reads the snapshot again when its pending release finalizes a second later", async t => {
+  const { ctx, run, bucketReads } = planRefill(
+    [Burst, releases(FirstTick + 1, [R]), releases(FirstTick + 3, [2n * R])],
+    read => bucketAt(0, FirstTick + (read < 2 ? 2 : 3)),
+    stateOf(Constants.Burst + 3n * R)
+  )
+  await onMockClock(t, run)
+  Assert.equal(bucketReads.mock.callCount(), 4)
+  Assert.deepEqual(ctx.outputs.assert(Constants.RefillBucket), bucketAt(0, FirstTick + 3))
+})
+
+// The same in the final crank's second: a release read pending at 130 finalized at 131.
+test("burst-drained reads the snapshot again when its pending release finalizes a second later", async t => {
+  const { run, bucketReads } = planDrained([MidWait, releases(131, [AfterMidWait])], read =>
+    read < 2 ? bucketAt(60n * R - AfterMidWait, 130) : bucketAt(61n * R - AfterMidWait, 131)
+  )
+  await onMockClock(t, run)
+  Assert.equal(bucketReads.mock.callCount(), 4)
+})
+
+/** Snapshots whose tick no finalized release made, on every read. */
+const Unfinalized = {
+  "refill-exact at a tick after the last release": () =>
+    planRefill(
+      [Burst, releases(FirstTick + 10, [10n * R])],
+      () => bucketAt(0, FirstTick + 11),
+      stateOf(Constants.Burst + 11n * R)
+    ),
+  // Hung: the queue is drained, but no traced transaction made the release; the final crank released nothing.
+  "burst-drained after a drain no transaction made": () =>
+    planDrained([MidWait, releases(131, [])], () => bucketAt(60n * R - AfterMidWait, 130)),
+  "burst-drained at a tick after the last release": () =>
+    planDrained([releases(225, [Remaining])], () => bucketAt(Capped, 226)),
+  "burst-drained at a tick before the last release": () =>
+    planDrained([releases(225, [Remaining])], () => bucketAt(Capped, 224))
+}
+
+for (const [name, plan] of Object.entries(Unfinalized))
+  test(`${name} times out reading the snapshot again`, async t => {
+    const { run, bucketReads } = plan()
+    await Assert.rejects(
+      onMockClock(t, run),
+      /Timed out waiting for: a syndication bucket snapshot whose tick a finalized release made/
+    )
+    Assert.ok(bucketReads.mock.callCount() > 2)
+  })
