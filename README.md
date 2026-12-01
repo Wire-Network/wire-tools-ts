@@ -330,9 +330,10 @@ Every 90s it probes chain liveness, operators, every outpost chain's epoch state
 `data/opp-debugging/` per-direction artifact counts, and the aggregate cluster
 log (FATAL vs NOISE classified), printing one `HB …` line per cycle — and it
 **bails loudly** on the fatal conditions (a chain's epoch stalled for about twice
-its own duration, a chain that never starts epoch 1, zero-delta opp-debugging,
-plugin-layer failures) instead of letting a dead run burn its full `pollUntil`
-deadline. It self-concludes when the flow exits. `--interval-seconds` /
+its own duration, a chain that never starts epoch 1, no opp-debugging growth for
+about twice the slowest chain's duration, plugin-layer failures) instead of
+letting a dead run burn its full `pollUntil` deadline. It self-concludes when the
+flow exits. `--interval-seconds` /
 `--epoch-duration-seconds` (every chain's duration; default each chain's
 `outpostEpochDurationSec`) are the only tuning knobs; everything else derives
 from the cluster's `cluster-config.json`.

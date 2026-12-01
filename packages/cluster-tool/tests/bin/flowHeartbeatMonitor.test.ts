@@ -154,7 +154,10 @@ interface GrowthOptions {
   expectEpochFreeze?: boolean
 }
 
-/** Execute the actual growth gate and retain its first chain-time deadline across beats. */
+/**
+ * Execute the actual growth gate on one chain and retain its first chain-time deadline across
+ * beats. The monitor attached long before the first beat, so growth is quiet until a total rises.
+ */
 function growthResults(beats: HeartbeatFixture[], options: GrowthOptions = {}) {
   return JSON.parse(
     execFileSync(
@@ -167,15 +170,17 @@ function growthResults(beats: HeartbeatFixture[], options: GrowthOptions = {}) {
       const options = JSON.parse(process.argv[3]);
       const duration = options.durationSeconds ?? 60;
       const configured = options.configuredSeconds ?? duration;
-      let previousTotal = 0, deadline = null;
+      let previousTotal = 0, lastGrowthMs = -Infinity, deadline = null;
       const results = JSON.parse(process.argv[2]).map(beat => {
         deadline ??= firstEpochGrowthDeadlineMs({
           current_epoch_index: beat.epoch,
           current_epoch_start: beat.currentStart === undefined ? process.argv[4] : beat.currentStart,
           next_epoch_start: beat.nextStart
         }, duration, configured);
-        const reason = oppGrowthBailReason(beat.epoch >= 1, beat.total - previousTotal, beat.total,
-          Number(process.argv[5]) + beat.elapsedMs, deadline, options.expectEpochFreeze);
+        if (beat.total > previousTotal) lastGrowthMs = beat.elapsedMs;
+        const reason = oppGrowthBailReason(beat.epoch >= 1, beat.total, (beat.elapsedMs - lastGrowthMs) / 1000,
+          ["ETHEREUM"], () => duration, Number(process.argv[5]) + beat.elapsedMs, deadline,
+          options.expectEpochFreeze);
         previousTotal = beat.total;
         return { reason, deadline };
       });
@@ -210,7 +215,7 @@ describe("first post-bootstrap artifact growth", () => {
   })
 
   it.each([60000, 60001, 90000])(
-    "bails on the first zero delta at/past the deadline: %sms",
+    "bails at/past the deadline when nothing has grown: %sms",
     elapsedMs => {
       expect(
         growthResults([{ epoch: 1, total: 0, elapsedMs }])[0].reason
@@ -220,10 +225,10 @@ describe("first post-bootstrap artifact growth", () => {
 
   it("uses chain time, not first observation time, and never resets the deadline", () => {
     const results = growthResults([
-      { epoch: 1, total: 2, elapsedMs: 30000 },
+      { epoch: 1, total: 0, elapsedMs: 30000 },
       {
         epoch: 2,
-        total: 2,
+        total: 0,
         elapsedMs: 61000,
         currentStart: "2026-10-01T00:01:00.000"
       }

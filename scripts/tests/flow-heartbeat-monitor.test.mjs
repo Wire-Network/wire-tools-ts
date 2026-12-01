@@ -202,13 +202,52 @@ test("a re-probed chain still at its previous epoch is the stall; one that advan
   Assert.equal(stalledChain(["ETHEREUM"], {}, beat, previous), "ETHEREUM")
 })
 
-test("zero growth bails only once the network has started and its deadline passed", () => {
-  Assert.equal(oppGrowthBailReason(false, 0, 0, 2_000, 1_000), null)
-  Assert.equal(oppGrowthBailReason(true, 0, 3, 500, 1_000), null)
-  Assert.equal(oppGrowthBailReason(true, 1, 3, 2_000, 1_000), null)
-  Assert.equal(oppGrowthBailReason(true, 0, 3, 2_000, 1_000, true), null)
-  Assert.match(oppGrowthBailReason(true, 0, 3, 2_000, 1_000), /zero growth \(total=3\)/)
-  Assert.match(oppGrowthBailReason(true, 0, 3, 2_000, null), /zero growth/)
+test("zero growth bails only once the network has started, its deadline passed and growth stopped past the window", () => {
+  const durations = { ETHEREUM: 300, SOLANA: 450 },
+    duration = chain => durations[chain]
+  // The window is 2 x the slowest chain's 450 s: 900 s without growth.
+  Assert.equal(oppGrowthBailReason(false, 0, 901, Chains, duration, 2_000, 1_000), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 901, Chains, duration, 500, 1_000), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 0, Chains, duration, 2_000, 1_000), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 900, Chains, duration, 2_000, 1_000), null)
+  Assert.equal(oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, 1_000, true), null)
+  Assert.match(
+    oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, 1_000),
+    /zero growth \(total=3\) for 901s/
+  )
+  Assert.match(oppGrowthBailReason(true, 3, 901, Chains, duration, 2_000, null), /zero growth/)
+  // The slowest watched chain sets the window: 601 s is past Ethereum's alone, within Solana's.
+  Assert.match(oppGrowthBailReason(true, 3, 601, ["ETHEREUM"], duration, 2_000, 1_000), /zero growth/)
+  Assert.equal(oppGrowthBailReason(true, 3, 601, Chains, duration, 2_000, 1_000), null)
+})
+
+test("mixed cadences: quiet 90 s beats between 300 s Ethereum and 450 s Solana deliveries never bail", () => {
+  const durations = { ETHEREUM: 300, SOLANA: 450 },
+    duration = chain => durations[chain],
+    intervalSeconds = 90,
+    deliveriesUntil = seconds =>
+      Chains.reduce((total, chain) => total + Math.floor(seconds / durations[chain]), 0),
+    state = { previousTotal: 0, lastGrowthSeconds: 0, quietBeats: 0 },
+    beat = (index, deliveriesStopSeconds) => {
+      const nowSeconds = index * intervalSeconds,
+        total = deliveriesUntil(Math.min(nowSeconds, deliveriesStopSeconds))
+      if (total > state.previousTotal) state.lastGrowthSeconds = nowSeconds
+      else state.quietBeats += 1
+      state.previousTotal = total
+      return oppGrowthBailReason(
+        true, total, nowSeconds - state.lastGrowthSeconds, Chains, duration, nowSeconds * 1_000, 0
+      )
+    }
+  // Healthy: each chain delivers once per epoch, so many beats see no new artifact.
+  Array.from({ length: 30 }, (_, offset) => offset + 1).forEach(index =>
+    Assert.equal(beat(index, Infinity), null, `healthy beat ${index}`)
+  )
+  Assert.ok(state.quietBeats > 0, "the healthy run includes quiet beats")
+  // Deliveries stop after the beat-30 growth (2700 s): quiet through 900 s (beat 40), past it at beat 41.
+  Array.from({ length: 10 }, (_, offset) => offset + 31).forEach(index =>
+    Assert.equal(beat(index, 2_700), null, `stopped beat ${index}`)
+  )
+  Assert.match(beat(41, 2_700), /zero growth .* for 990s/)
 })
 
 test("the network growth deadline waits for every chain's first boundary", () => {

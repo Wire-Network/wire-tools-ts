@@ -35,11 +35,12 @@
  *     liveness (the deadline scales with that chain's duration)
  *   - epoch stall — a chain at the same epoch as the previous beat, unchanged for close to
  *     2 x its own epoch duration, AND still unchanged after a re-probe
- *   - opp-debugging zero delta on the FIRST beat at/past the first epoch
- *     boundary of every chain — the latest of each chain's first epoch start +
- *     its duration (controller ruling for self-check 6). Before that wall-clock
- *     boundary, zero delta is marked growth=first-epoch-boundary in HB and does
- *     not bail. The boundary never resets on epoch advance. It comes from each
+ *   - opp-debugging zero growth for longer than 2 x the slowest chain's epoch
+ *     duration, at/past the first epoch boundary of every chain — the latest of
+ *     each chain's first epoch start + its duration (controller ruling for
+ *     self-check 6). Before that wall-clock boundary, zero delta is marked
+ *     growth=first-epoch-boundary in HB and does not bail. The boundary never
+ *     resets on epoch advance. It comes from each
  *     chain's epochstate.current_epoch_start / next_epoch_start and its epoch
  *     duration (or --epoch-duration-seconds). The bootstrap-never-completes rule
  *     is unchanged.
@@ -83,10 +84,9 @@ import {
 // ---------------------------------------------------------------------------
 
 /**
- * Seconds between heartbeats. Raising it slows detection of every bail;
- * lowering it below the epoch duration makes zero-delta beats normal on a
- * HEALTHY cluster (the zero-delta bail assumes interval > epoch duration).
- * Overridable via `--interval-seconds`.
+ * Seconds between heartbeats. Raising it slows detection of every bail. A beat
+ * shorter than an epoch can see no new artifact on a healthy cluster, which the
+ * zero-growth window allows for. Overridable via `--interval-seconds`.
  */
 const DefaultIntervalSeconds = 90
 
@@ -117,7 +117,7 @@ const NoEpochStateLabel = "(no epochstate row)"
  * A chain's epoch is stalled once it has not advanced for this many of its own
  * epoch durations (`epoch-stall-is-fatal.md`: about 2 ×). Raising it delays
  * the stall bail; lowering it below the consensus cadence false-bails a
- * healthy chain.
+ * healthy chain. It also sizes the direction-plateau and zero-growth windows.
  */
 const EpochStallDurations = 2
 
@@ -1163,24 +1163,34 @@ export function firstEpochGrowthDeadlineMs(epochState, epochDurationSeconds, con
 }
 
 /**
- * Self-check 6: mark the initial partial-epoch cycle, then bail on the FIRST
- * zero-growth cycle at/past its chain-time boundary. The caller retains the
- * first deadline across epoch changes. Before the network has started (some
- * chain's epoch still null/0) the bootstrap rule applies instead.
+ * Self-check 6: mark the initial partial-epoch cycle, then, at/past its
+ * chain-time boundary, bail once the opp-debugging total has not grown for
+ * longer than {@link EpochStallDurations} x the slowest watched chain's epoch
+ * duration — by then no chain could still deliver, while a quiet beat between
+ * normal deliveries stays healthy. The caller retains the first deadline across
+ * epoch changes. Before the network has started (some chain's epoch still
+ * null/0) the bootstrap rule applies instead.
  *
  * @param {boolean} networkStarted whether every watched chain has reached epoch >= 1.
- * @param {number} oppDelta opp-debugging artifacts added since the previous beat.
  * @param {number} oppTotal opp-debugging artifacts in total.
+ * @param {number} unchangedSeconds seconds since the total last grew.
+ * @param {string[]} chains the watched chains.
+ * @param {(chain: string) => number} durationSeconds a chain's monitored duration.
  * @param {number} nowMs the beat's wall clock (ms).
  * @param {number | null} deadlineMs the first-epoch growth deadline (ms), or null
  *   before it is known.
  * @param {boolean} expectEpochFreeze whether the flow deliberately freezes an epoch.
  * @return {string | null} the bail reason, or null when the beat is healthy.
  */
-export function oppGrowthBailReason(networkStarted, oppDelta, oppTotal, nowMs, deadlineMs, expectEpochFreeze = false) {
-  if (!networkStarted || oppDelta > 0 || expectEpochFreeze) return null
+export function oppGrowthBailReason(
+  networkStarted, oppTotal, unchangedSeconds, chains, durationSeconds, nowMs, deadlineMs, expectEpochFreeze = false
+) {
+  if (!networkStarted || expectEpochFreeze) return null
   if (deadlineMs != null && nowMs < deadlineMs) return null
-  return `opp-debugging zero growth (total=${oppTotal}) on a post-bootstrap heartbeat`
+  const windowSeconds = EpochStallDurations * Math.max(...chains.map(chain => durationSeconds(chain)))
+  if (unchangedSeconds <= windowSeconds) return null
+  return `opp-debugging zero growth (total=${oppTotal}) for ${Math.round(unchangedSeconds)}s on a post-bootstrap ` +
+    `heartbeat (past ${EpochStallDurations} x the slowest chain's epoch duration)`
 }
 
 /** Run the CLI heartbeat; importing the log probe does not start a monitor. */
@@ -1233,6 +1243,8 @@ async function main() {
   /** When each OPP direction's count last changed (monitor clock, ms), by direction name. */
   const directionLastGrowthMs = {}
   const startTimestamp = Date.now()
+  /** When the opp-debugging total last grew (monitor clock, ms); the monitor's start until it first does. */
+  let oppLastGrowthMs = startTimestamp
 
   while (true) {
     await sleep(intervalSeconds * 1000)
@@ -1292,6 +1304,7 @@ async function main() {
     // epoch-stall window while the total advances ({@link plateauDirection}).
     const opp = await probeOppArtifacts(oppDebuggingDir)
     const oppDelta = opp.total - previousOppTotal
+    if (oppDelta > 0) oppLastGrowthMs = now
     OppDirections.forEach(direction => {
       const count = opp.byDirection[direction.name]
       if (count !== previousDirectionCounts[direction.name]) directionLastGrowthMs[direction.name] = now
@@ -1350,7 +1363,8 @@ async function main() {
       if (bootstrapBail != null) await bail(bootstrapBail, clusterPath)
     }
     const growthBail = oppGrowthBailReason(
-      networkStarted, oppDelta, opp.total, growthNowMs, firstGrowthDeadlineMs, expectEpochFreeze
+      networkStarted, opp.total, (now - oppLastGrowthMs) / 1000, chains, monitoredDuration,
+      growthNowMs, firstGrowthDeadlineMs, expectEpochFreeze
     )
     if (growthBail != null) await bail(growthBail, clusterPath)
     if (networkStarted) {
