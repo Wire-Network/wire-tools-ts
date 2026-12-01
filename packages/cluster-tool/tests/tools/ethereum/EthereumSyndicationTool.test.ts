@@ -822,8 +822,8 @@ describe("EthereumSyndicationTool", () => {
         ).resolves.toMatchObject({ requestId: 7n })
       })
 
-      it("bounds the shortfall by the block's highest index, wherever in the block it was reached", async () => {
-        // An increase to 997 before the transfer raises the bound over the parent block's 993/994.
+      it("settles at the last index change earlier in the block, before the payment's transfer", async () => {
+        // An increase to 997 before the transfer sets its rate over the parent block's 993/994.
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
@@ -843,7 +843,49 @@ describe("EthereumSyndicationTool", () => {
             7n
           )
         ).resolves.toMatchObject({ requestId: 7n })
-        // The same increase after the transfer counts too: the bound does not depend on event order.
+        // A decrease to 993 after an increase, both before the transfer: the last one sets the rate.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1)],
+                [],
+                [shortTransferLog(2n, 3)],
+                1,
+                PaymentRate,
+                [],
+                [
+                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, 1_000n, 0),
+                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexDecreased, DecreasedRate.index, 1)
+                ]
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
+      })
+
+      it("keeps the 993/994 bound at the transfer though an increase to 997/994 follows in the same block", async () => {
+        // The review's case: the transfer-time rate allows one wei; the later increase would allow two.
+        const laterIncrease = [
+          indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, PaymentRate.index, 5)
+        ]
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1)],
+                [],
+                [shortTransferLog(1n, 3)],
+                1,
+                DecreasedRate,
+                [],
+                laterIncrease
+              )
+            ),
+            7n
+          )
+        ).resolves.toMatchObject({ requestId: 7n })
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
@@ -854,16 +896,16 @@ describe("EthereumSyndicationTool", () => {
                 1,
                 DecreasedRate,
                 [],
-                [indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, PaymentRate.index, 5)]
+                laterIncrease
               )
             ),
             7n
           )
-        ).resolves.toMatchObject({ requestId: 7n })
+        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
       })
 
-      it("refuses a shortfall past the bound of the block's highest rate", async () => {
-        // Every index the block passed through bounds at most two wei: three wei short is past it.
+      it("refuses a shortfall past the bound of the rate at the transfer", async () => {
+        // The value shift before the transfer sets 997/994, which bounds two wei: three wei short is past it.
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
