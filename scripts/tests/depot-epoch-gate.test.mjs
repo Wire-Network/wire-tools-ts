@@ -160,6 +160,21 @@ test("Ethereum moving 7 to 8 while Solana stays at 14 does not pass, and only So
   Assert.match(describeDepotEpoch(reading), /SOLANA epoch=14 decided=14 \(from 14\); waiting on SOLANA$/)
 })
 
+test("a chain whose outpcons decided past its baseline after its epochstate read gets no traffic, only the pending chain does", async () => {
+  // The review's two readings: epochstate has Ethereum idle at its baseline 7, then outpcons shows
+  // it decided 8 while Solana is still pending at 14.
+  const { clio, pushed } = depotClio({
+      [EpochStateTable]: [epochRow(EthereumCode, 7), epochRow(SolanaCode, 14)],
+      [OutpostConsensusTable]: [consensusRow(EthereumCode, 8), consensusRow(SolanaCode, 14)]
+    }),
+    reading = await readDepotEpoch(clio, Chains, { ETHEREUM: 7, SOLANA: 14 })
+  Assert.equal(reading.passed, false)
+  Assert.deepEqual(reading.waitingChains, ["SOLANA"])
+  Assert.deepEqual(reading.idleChains, ["SOLANA"])
+  Assert.deepEqual(await keepDepotChainsDue(clio, reading.idleChains, WalletUrl), ["SOLANA"])
+  Assert.deepEqual(pushed, ["SOLANA"])
+})
+
 test("an advance on the consensus decided before the gate does not pass, and adds no traffic", async () => {
   const { clio } = depotClio({
     [EpochStateTable]: [epochRow(EthereumCode, 8), epochRow(SolanaCode, 15)],

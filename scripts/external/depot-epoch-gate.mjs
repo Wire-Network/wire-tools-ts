@@ -155,7 +155,8 @@ export function chainsAwaitingConsensus(baseline, consensus, expectedChains) {
 /**
  * The chains the gate may still give traffic — pure: each of `chains` whose epoch index is at or
  * below its baseline. A chain past its baseline has advanced and only waits for that epoch's
- * consensus, which needs no traffic. The twin of the harness's
+ * consensus, which needs no traffic. Over the waiting chains of the same reading
+ * ({@link chainsAwaitingConsensus}), the twin of the harness's
  * `EpochAdvanceSteps.chainsAwaitingAdvance`.
  *
  * @param {Record<string, number>} baseline each expected chain's epoch index to decide past.

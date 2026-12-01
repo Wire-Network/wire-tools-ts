@@ -458,21 +458,29 @@ export namespace EpochAdvanceSteps {
   // ── Wait: every chain decides an epoch past a snapshot ───────────────────
 
   /**
-   * The chains a wait on {@link everyChainDecidedPast} may still give traffic — pure over one
-   * `epochstate` read: each outpost chain still at or below its index in `before`. A chain past it
-   * has advanced and only waits for that epoch's consensus, which needs no traffic, so traffic then
-   * could only bring an extra advance. A chain without a row (or without a read) is left out.
+   * The chains a wait on {@link everyChainDecidedPast} may still give traffic — pure over one poll's
+   * `epochstate` and `outpcons` reads: each outpost chain still waiting (its `outpcons` row records
+   * no winner past its index in `before`) and still at or below that index. A chain past it has
+   * advanced and only waits for that epoch's consensus, which needs no traffic, and a chain decided
+   * past it waits for nothing, so traffic to either could only bring an extra advance. A chain
+   * without an `epochstate` row is left out, and every chain when either read is missing.
    *
    * @param states - Each outpost chain's `epochstate` row (`EpochContractSteps.readEpochStates`).
+   * @param consensus - Each outpost chain's `outpcons` row (`MsgchContractSteps.readOutpostConsensus`).
    * @param before - Each outpost chain's `current_epoch_index` at the snapshot.
-   * @returns The chains not yet advanced past `before`, in `OutpostChainCodenames` order.
+   * @returns The chains neither decided nor advanced past `before`, in `OutpostChainCodenames` order.
    */
   export function chainsAwaitingAdvance(
     states: Readonly<PerOutpostChain<SysioContracts.SysioEpochEpochStateType>>,
+    consensus: Readonly<PerOutpostChain<SysioContracts.SysioMsgchOutpostConsensusEntryType>>,
     before: Readonly<PerOutpostChain<number>>
   ): Constants.OutpostChainCodename[] {
     return OutpostChainCodenames.filter(
-      chain => states?.[chain] != null && states[chain].current_epoch_index <= before[chain]
+      chain =>
+        consensus != null &&
+        !hasDecidedEpoch(consensus[chain], before[chain] + 1) &&
+        states?.[chain] != null &&
+        states[chain].current_epoch_index <= before[chain]
     )
   }
 
@@ -484,9 +492,10 @@ export namespace EpochAdvanceSteps {
    * winner for a later epoch proves the outpost answered an envelope built after the snapshot.
    * Each check runs {@link pollUntilKeepingDue}'s order (the `epochstate` snapshot, then the
    * `outpcons` read, then a {@link keepChainsDue} pass while it fails) but pumps only the chains
-   * still at or below their `before` index ({@link chainsAwaitingAdvance}): a chain that has
-   * advanced waits for that epoch's consensus without traffic. A read that throws is logged at
-   * debug and polled again. Shared by {@link runVerifyEpochIndicesAdvanced} and
+   * that same check shows still waiting and still at or below their `before` index
+   * ({@link chainsAwaitingAdvance}): a chain that has advanced waits for that epoch's consensus
+   * without traffic. A read that throws is logged at debug and polled again; a check without its
+   * `outpcons` read pumps nothing. Shared by {@link runVerifyEpochIndicesAdvanced} and
    * `ClusterManager.run`'s relaunch liveness gate.
    *
    * @param ctx - The build context.
@@ -502,15 +511,13 @@ export namespace EpochAdvanceSteps {
     await pollUntil(
       `every outpost chain decides an epoch past ${describeOutpostChains(before)} (sysio.msgch::outpcons)`,
       async () => {
-        const snapshot = await readKeepDueSnapshot(ctx, OutpostChainCodenames)
-        try {
-          if (everyChainDecidedPast(await MsgchContractSteps.readOutpostConsensus(ctx), before)) {
-            return true
-          }
-        } catch (error) {
-          log.debug(`[epoch-advance] outpcons read transient: ${errorMessage(error)}`)
-        }
-        await keepChainsDue(ctx, chainsAwaitingAdvance(snapshot, before), snapshot, signal)
+        const snapshot = await readKeepDueSnapshot(ctx, OutpostChainCodenames),
+          consensus = await MsgchContractSteps.readOutpostConsensus(ctx).catch(error => {
+            log.debug(`[epoch-advance] outpcons read transient: ${errorMessage(error)}`)
+            return null
+          })
+        if (consensus != null && everyChainDecidedPast(consensus, before)) return true
+        await keepChainsDue(ctx, chainsAwaitingAdvance(snapshot, consensus, before), snapshot, signal)
         return false
       },
       everyChainAdvanceBudgetMs(ctx.config),

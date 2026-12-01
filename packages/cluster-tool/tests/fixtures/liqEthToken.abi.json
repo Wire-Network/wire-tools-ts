@@ -31,6 +31,18 @@
       "type": "event"
     },
     {
+      "anonymous": false,
+      "inputs": [
+        { "indexed": true, "internalType": "address", "name": "from", "type": "address" },
+        { "indexed": false, "internalType": "uint256", "name": "liqEthAmount", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "shares", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "oldIndex", "type": "uint256" },
+        { "indexed": false, "internalType": "uint256", "name": "newIndex", "type": "uint256" }
+      ],
+      "name": "ValueShiftedFrom",
+      "type": "event"
+    },
+    {
       "inputs": [
         {
           "internalType": "address",

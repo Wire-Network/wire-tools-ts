@@ -645,27 +645,45 @@ describe("EpochAdvanceSteps", () => {
   })
 
   describe("chainsAwaitingAdvance", () => {
-    it("keeps each chain still at or below its start index, in chain order", () => {
-      expect(Steps.epochAdvance.chainsAwaitingAdvance(states({}, 2), indices(4, 2))).toEqual([
+    /** Neither chain decided past its start (4, 2): both still wait on consensus. */
+    const undecided = consensusRows({ [ETHEREUM]: 4, [SOLANA]: 2 })
+
+    it("keeps each waiting chain still at or below its start index, in chain order", () => {
+      expect(Steps.epochAdvance.chainsAwaitingAdvance(states({}, 2), undecided, indices(4, 2))).toEqual([
         ETHEREUM,
         SOLANA
       ])
       expect(
         Steps.epochAdvance.chainsAwaitingAdvance(
           states({ [ETHEREUM]: epochState(ETHEREUM, 4), [SOLANA]: epochState(SOLANA, 3) }),
+          consensusRows({}),
           indices(4, 2)
         )
       ).toEqual([ETHEREUM])
     })
 
-    it("leaves out a chain past its start index, one without a row, and every chain without a read", () => {
+    it("leaves out a chain the same poll's outpcons shows decided past its start, though its epochstate is still at it", () => {
+      // The review's two readings: epochstate has Ethereum idle at its start 7, then outpcons shows
+      // it decided 8 while Solana is still pending.
+      expect(
+        Steps.epochAdvance.chainsAwaitingAdvance(
+          states({ [ETHEREUM]: epochState(ETHEREUM, 7), [SOLANA]: epochState(SOLANA, 14) }),
+          consensusRows({ [ETHEREUM]: 8, [SOLANA]: 14 }),
+          indices(7, 14)
+        )
+      ).toEqual([SOLANA])
+    })
+
+    it("leaves out a chain past its start index, one without a row, and every chain without either read", () => {
       expect(
         Steps.epochAdvance.chainsAwaitingAdvance(
           states({ [ETHEREUM]: epochState(ETHEREUM, 5), [SOLANA]: undefined }),
+          undecided,
           indices(4, 2)
         )
       ).toEqual([])
-      expect(Steps.epochAdvance.chainsAwaitingAdvance(null, indices(4, 2))).toEqual([])
+      expect(Steps.epochAdvance.chainsAwaitingAdvance(null, undecided, indices(4, 2))).toEqual([])
+      expect(Steps.epochAdvance.chainsAwaitingAdvance(states({}, 2), null, indices(4, 2))).toEqual([])
     })
   })
 
@@ -722,16 +740,32 @@ describe("EpochAdvanceSteps", () => {
       expect(pumpedChains(notetraffic)).toEqual([SOLANA])
     })
 
-    it("keeps polling through a transient outpcons read error", async () => {
+    it("gives no traffic to a chain whose outpcons decided past its start after its epochstate read, only to the pending chain", async () => {
+      // The review's two readings: epochstate has Ethereum idle at its start 7, then outpcons shows
+      // it decided 8 while Solana is still pending at 14.
+      serveStates(states({ [ETHEREUM]: epochState(ETHEREUM, 7), [SOLANA]: epochState(SOLANA, 14) }))
+      const notetraffic = stubNotetraffic(),
+        reads = serveConsensus({ [ETHEREUM]: 8, [SOLANA]: 14 }, { [ETHEREUM]: 8, [SOLANA]: 15 })
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(7, 14), signal)
+        ).resolves.toBeUndefined()
+      )
+      expect(reads).toHaveBeenCalledTimes(2)
+      expect(pumpedChains(notetraffic)).toEqual([SOLANA])
+    })
+
+    it("keeps polling through a transient outpcons read error, giving no traffic on that check", async () => {
       serveStates(states())
-      stubNotetraffic()
-      const reads = serveConsensus(new Error("rpc reset"), { [ETHEREUM]: 5, [SOLANA]: 3 })
+      const notetraffic = stubNotetraffic(),
+        reads = serveConsensus(new Error("rpc reset"), { [ETHEREUM]: 5, [SOLANA]: 3 })
       await underFakeTimers(
         expect(
           Steps.epochAdvance.awaitEpochIndicesAdvanced(context(), indices(4, 2), signal)
         ).resolves.toBeUndefined()
       )
       expect(reads).toHaveBeenCalledTimes(2)
+      expect(notetraffic).not.toHaveBeenCalled()
     })
 
     it("fails naming every chain's start index when one chain never decides past it", async () => {
