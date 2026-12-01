@@ -221,6 +221,44 @@ async function readReleasesThrough(
   )
 }
 
+/** A {@link BurstSnapshot} and the pair's releases after the first burst through its tick. */
+interface FinalizedBurst {
+  /** The snapshot, whose bucket tick a finalized release made. */
+  readonly snapshot: BurstSnapshot
+  /** The pair's releases after the first burst through the snapshot's tick, in chain order. */
+  readonly releases: readonly BurstRelease[]
+}
+
+/**
+ * Read a {@link BurstSnapshot} past the first burst and the pair's releases through its tick, reading both again
+ * until a finalized release made that tick. Reads can be served from a pending block, whose inline `closeenv`
+ * release may finalize at a later second or not at all.
+ */
+async function readFinalizedBurst(
+  ctx: ClusterBuildContext,
+  first: BurstRelease
+): Promise<FinalizedBurst> {
+  return pollFor(
+    "a syndication bucket snapshot whose tick a finalized release made",
+    async () => {
+      const snapshot = await readBurstSnapshot(ctx),
+        tick = snapshot.bucket.last_refill
+      Assert.ok(
+        elapsedSeconds(first.lastRefill, tick) > 0n,
+        "the refill crank must tick the bucket past the first burst"
+      )
+      const releases = await readReleasesThrough(ctx, first, tick)
+      return releases.some(
+        release => elapsedSeconds(release.lastRefill, tick) === 0n
+      )
+        ? { snapshot, releases }
+        : null
+    },
+    Constants.ReplayBudgetMs,
+    SyndicationScenario.PollMs
+  )
+}
+
 /**
  * Replay the bucket from the first burst, which emptied it, through the pair's later `releases` in chain
  * order: each ticks the bucket at its transaction's second, refilling from the previous tick up to the
@@ -487,18 +525,8 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
         "each release since the first burst takes its own tick's capped refill; bucket, envelope and arrival-order balances match the replay",
         async ctx => {
           const first = ctx.outputs.assert(Constants.FirstBurst),
-            snapshot = await readBurstSnapshot(ctx)
-          Assert.ok(
-            elapsedSeconds(first.lastRefill, snapshot.bucket.last_refill) > 0n,
-            "the refill crank must tick the bucket past the first burst"
-          )
-          assertReplayed(
-            snapshot,
-            replayReleases(
-              first,
-              await readReleasesThrough(ctx, first, snapshot.bucket.last_refill)
-            )
-          )
+            { snapshot, releases } = await readFinalizedBurst(ctx, first)
+          assertReplayed(snapshot, replayReleases(first, releases))
           ctx.outputs.set(Constants.RefillBucket, snapshot.bucket)
         },
         Constants.ReplayVerifyOptions
@@ -532,11 +560,8 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
         "each release since the first burst takes its own transaction's capped refill, completing both users",
         async ctx => {
           const first = ctx.outputs.assert(Constants.FirstBurst),
-            snapshot = await readBurstSnapshot(ctx),
-            replayed = replayReleases(
-              first,
-              await readReleasesThrough(ctx, first, snapshot.bucket.last_refill)
-            )
+            { snapshot, releases } = await readFinalizedBurst(ctx, first),
+            replayed = replayReleases(first, releases)
           Assert.strictEqual(
             replayed.released,
             Constants.Intake,
