@@ -5,6 +5,10 @@ refill. A's item exceeds the burst, making arrival order observable. After bondi
 the first crank releases exactly the burst to A. The next crank releases exactly
 min(refill × elapsed seconds, burst), using the bucket's actual `last_refill`
 difference; since it can release at most one burst, it always leaves work behind.
+The flow reads that bucket, the envelope and both balances from one chain state: every
+release ticks the bucket, so it reads the bucket again last and repeats the reads
+until it is unchanged. A `closeenv` release since the first burst drained the bucket
+too, so it counts toward the same elapsed refill.
 A crank a full refill later drains the remainder. A `closeenv` runs the queue inline
 and can release some or all of it first, so the flow reads every release since the
 partial refill from the trace API and replays the bucket through them: each must take
