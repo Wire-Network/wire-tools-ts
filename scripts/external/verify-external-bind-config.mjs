@@ -61,9 +61,10 @@ import { argv, chalk, echo, path, sleep, $ } from "zx"
 
 import {
   chainEpochDurations,
+  chainEpochIndices,
   chainEpochStates,
   EpochStateRowLimit,
-  lowestChainEpochIndex
+  leastChainEpochAdvance
 } from "../common/epoch-state.mjs"
 
 // ---------------------------------------------------------------------------
@@ -606,15 +607,15 @@ async function readDepotHead(composeFile) {
 }
 
 /**
- * Read the LOWEST `current_epoch_index` of the cluster's outpost chains
- * ({@link expectedChains}) via `clio` inside the depot container: each outpost
- * chain runs its own consensus epoch (one `sysio.epoch::epochstate` row per
- * chain), so the epoch gate advances only once every chain's epoch has. v6
- * promoted `epochstate` to a KV table — the fields live under `.value` (see
- * cluster-state-active-probing.md).
+ * Read each outpost chain's `current_epoch_index` ({@link expectedChains}) via
+ * `clio` inside the depot container: each outpost chain runs its own consensus
+ * epoch (one `sysio.epoch::epochstate` row per chain), so the epoch gate
+ * advances only once every chain's epoch has advanced past its own first
+ * reading. v6 promoted `epochstate` to a KV table — the fields live under
+ * `.value` (see cluster-state-active-probing.md).
  * @param {string} composeFile the generated compose file path.
- * @return {Promise<number|null>} the lowest chain's current_epoch_index, or null
- *   when unreachable or any of the cluster's chains has no row yet.
+ * @return {Promise<Record<string, number>|null>} each chain's current_epoch_index,
+ *   or null when unreachable or any of the cluster's chains has no row yet.
  */
 async function readDepotEpoch(composeFile) {
   try {
@@ -624,7 +625,7 @@ async function readDepotEpoch(composeFile) {
       ClioProbeTimeout
     )
     if (result.exitCode !== 0) return null
-    return lowestChainEpochIndex(chainEpochStates(JSON.parse(result.stdout).rows ?? []), expectedChains)
+    return chainEpochIndices(chainEpochStates(JSON.parse(result.stdout).rows ?? []), expectedChains)
   } catch (error) {
     echo(chalk.dim(`epochstate read failed: ${error instanceof Error ? error.message : String(error)}`))
     return null
@@ -664,11 +665,23 @@ async function dumpDiagnostics(composeFile) {
 // Main
 // ---------------------------------------------------------------------------
 
-// The success gate: EPOCH ADVANCE of every outpost chain by default (outposts loaded → OPP circulates),
-// or depot HEAD BLOCKS under --exclude-outposts.
+// The success gate: EPOCH ADVANCE of every outpost chain past its own first reading by default
+// (outposts loaded → OPP circulates), or depot HEAD BLOCKS under --exclude-outposts.
 const gate = excludeOutposts
-  ? { name: "head", unit: "blocks", threshold: headAdvanceBlocks, read: readDepotHead }
-  : { name: "epoch", unit: "epochs", threshold: 1, read: readDepotEpoch }
+  ? {
+      name: "head",
+      unit: "blocks",
+      threshold: headAdvanceBlocks,
+      read: readDepotHead,
+      advance: (first, value) => value - first
+    }
+  : {
+      name: "epoch",
+      unit: "epochs on every chain",
+      threshold: 1,
+      read: readDepotEpoch,
+      advance: leastChainEpochAdvance
+    }
 
 echo(chalk.bold.green(`\nVerifying external cluster in Docker: ${clusterName}`))
 echo(`  cluster-path:  ${clusterPath}`)
@@ -713,13 +726,14 @@ try {
     }
     if (first == null) first = value
     latest = value
-    const advance = value - first
-    echo(`  t=${elapsed}s  ${gate.name}=${value}  (+${advance} since first ${first})`)
+    const advance = gate.advance(first, value)
+    echo(`  t=${elapsed}s  ${gate.name}=${JSON.stringify(value)}  (+${advance} since first ${JSON.stringify(first)})`)
     if (advance >= gate.threshold) {
       passed = true
       echo(
         chalk.bold.green(
-          `\nPASS — depot ${gate.name} advanced ${advance} ${gate.unit} (${first} -> ${latest}) against containerized anvil+solana.`
+          `\nPASS — depot ${gate.name} advanced ${advance} ${gate.unit} ` +
+            `(${JSON.stringify(first)} -> ${JSON.stringify(latest)}) against containerized anvil+solana.`
         )
       )
       break
@@ -730,7 +744,9 @@ try {
     echo(
       chalk.bold.red(
         `\nFAIL — ${gate.name} did not advance >= ${gate.threshold} ${gate.unit} within ${startupTimeoutSeconds}s` +
-          (first == null ? ` (depot never answered clio for ${gate.name})` : ` (first=${first}, latest=${latest})`)
+          (first == null
+            ? ` (depot never answered clio for ${gate.name})`
+            : ` (first=${JSON.stringify(first)}, latest=${JSON.stringify(latest)})`)
       )
     )
     await dumpDiagnostics(composeFile)

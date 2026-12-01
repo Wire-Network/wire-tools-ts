@@ -451,6 +451,77 @@ describe("own cadence", () => {
   })
 })
 
+describe("chain advanced", () => {
+  // The pause snapshot precedes Solana boundaries at +10 s and +160 s; the claim lands at +165 s.
+  const fromMs = GenesisMs + 10 * SolanaSec * 1_000 - 10_000,
+    toMs = fromMs + 165_000,
+    from = reading(fromMs, 30, 10, true),
+    to = reading(toMs, 30, 12, true)
+
+  /** `value` with Solana's consensus paused. */
+  function solanaPaused(value) {
+    const solana = value.consensus[OutpostChainCodename.SOLANA]
+    return { ...value, consensus: { ...value.consensus, [OutpostChainCodename.SOLANA]: { ...solana, paused: true } } }
+  }
+
+  test("a healthy withdrawal maturing 165 s after the pause passes with Solana's two advances", () => {
+    Assert.equal(PerChainEpochsSteps.assertChainAdvanced(from, to, OutpostChainCodename.SOLANA), 2)
+    // The cadence floor needs a whole 180 s effective Solana epoch, so it rejects this span.
+    Assert.throws(
+      () => WireEconomicClockTool.assertConsensusAdvanced(from, to, OutpostChainCodename.SOLANA, SolanaSec),
+      /spans no whole 180 s SOLANA consensus epoch/
+    )
+  })
+
+  test("a chain that did not advance fails", () => {
+    Assert.throws(
+      () => PerChainEpochsSteps.assertChainAdvanced(from, reading(toMs, 30, 10, true), OutpostChainCodename.SOLANA),
+      /SOLANA consensus did not advance past epoch 10/
+    )
+  })
+
+  test("a chain paused at either reading fails", () => {
+    Assert.throws(
+      () => PerChainEpochsSteps.assertChainAdvanced(solanaPaused(from), to, OutpostChainCodename.SOLANA),
+      /SOLANA consensus was paused between its epochs 10 and 12/
+    )
+    Assert.throws(
+      () => PerChainEpochsSteps.assertChainAdvanced(from, to, OutpostChainCodename.ETHEREUM),
+      /ETHEREUM consensus was paused/
+    )
+  })
+
+  test("the verify step asserts the chain between the two stored readings", async () => {
+    const outputs = new OutputStore()
+        .set(WireEconomicClockTool.observationKey("from"), observation(from))
+        .set(WireEconomicClockTool.observationKey("to"), observation(to)),
+      step = PerChainEpochsSteps.planVerifyChainAdvanced(
+        "Sysio",
+        "advanced",
+        "probe",
+        {},
+        OutpostChainCodename.SOLANA,
+        "from",
+        "to"
+      )
+    Assert.deepEqual(step.input, {
+      kind: "PerChainEpochsSteps.VerifyChainAdvancedInput",
+      chain: OutpostChainCodename.SOLANA,
+      fromObservationName: "from",
+      toObservationName: "to"
+    })
+    Assert.equal(step.runner, PerChainEpochsSteps.runVerifyChainAdvanced)
+    const ethereum = { ...step.input, chain: OutpostChainCodename.ETHEREUM },
+      unrecorded = { ...step.input, toObservationName: "never" }
+    await PerChainEpochsSteps.runVerifyChainAdvanced(context(outputs), step.input, signal)
+    await Assert.rejects(
+      PerChainEpochsSteps.runVerifyChainAdvanced(context(outputs), ethereum, signal),
+      /ETHEREUM consensus was paused/
+    )
+    await Assert.rejects(PerChainEpochsSteps.runVerifyChainAdvanced(context(outputs), unrecorded, signal))
+  })
+})
+
 describe("consensus advance", () => {
   const input = {
     kind: "PerChainEpochsSteps.AwaitConsensusAdvancedInput",

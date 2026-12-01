@@ -13,6 +13,7 @@ import {
   monitoredChains,
   networkGrowthDeadlineMs,
   oppGrowthBailReason,
+  plateauDirection,
   probeAggregateLog,
   resolveChainEpochDurations,
   stallReprobeDueChains,
@@ -222,4 +223,69 @@ test("the network growth deadline waits for every chain's first boundary", () =>
   Assert.equal(networkGrowthDeadlineMs(states, Chains, duration, duration), startMs + 150_000)
   Assert.equal(networkGrowthDeadlineMs({ ETHEREUM: states.ETHEREUM }, Chains, duration, duration), null)
   Assert.equal(networkGrowthDeadlineMs(states, [], duration, duration), null)
+})
+
+/** Every OPP direction at a non-zero count: each has its baseline. */
+const BaselineCounts = {
+  DEPOT_OUTPOST_ETHEREUM: 1,
+  OUTPOST_ETHEREUM_DEPOT: 1,
+  DEPOT_OUTPOST_SOLANA: 1,
+  OUTPOST_SOLANA_DEPOT: 1
+}
+
+test("a direction plateaus once unchanged past twice its own chain's epoch while the total advances", () => {
+  const durations = { ETHEREUM: 60, SOLANA: 300 },
+    duration = chain => durations[chain],
+    unchanged = seconds => direction => seconds[direction] ?? 0
+  // 60 s Ethereum: one frozen 90 s beat is within 120 s; the second (180 s) is past it.
+  Assert.equal(plateauDirection(BaselineCounts, 2, unchanged({ OUTPOST_ETHEREUM_DEPOT: 90 }), duration), null)
+  Assert.equal(
+    plateauDirection(BaselineCounts, 2, unchanged({ OUTPOST_ETHEREUM_DEPOT: 180 }), duration),
+    "OUTPOST_ETHEREUM_DEPOT"
+  )
+  // 300 s Solana: 540 s is within its 600 s window; 630 s is past it.
+  Assert.equal(plateauDirection(BaselineCounts, 2, unchanged({ DEPOT_OUTPOST_SOLANA: 540 }), duration), null)
+  Assert.equal(
+    plateauDirection(BaselineCounts, 2, unchanged({ DEPOT_OUTPOST_SOLANA: 630 }), duration),
+    "DEPOT_OUTPOST_SOLANA"
+  )
+})
+
+test("no direction plateaus before every direction has a baseline or while the total stands still", () => {
+  const duration = () => 60,
+    longUnchanged = () => 900
+  Assert.equal(plateauDirection({ ...BaselineCounts, OUTPOST_SOLANA_DEPOT: 0 }, 2, longUnchanged, duration), null)
+  Assert.equal(plateauDirection(BaselineCounts, 0, longUnchanged, duration), null)
+})
+
+test("mixed cadences: 300 s Solana directions stand still across 90 s beats while 60 s Ethereum grows", () => {
+  const durations = { ETHEREUM: 60, SOLANA: 300 },
+    duration = chain => durations[chain],
+    intervalSeconds = 90,
+    counts = { ...BaselineCounts },
+    lastGrowthSeconds = Object.fromEntries(Object.keys(counts).map(direction => [direction, 0])),
+    grow = (direction, nowSeconds) => {
+      counts[direction] += 1
+      lastGrowthSeconds[direction] = nowSeconds
+    },
+    beat = (index, solanaGrows) => {
+      const nowSeconds = index * intervalSeconds
+      grow("DEPOT_OUTPOST_ETHEREUM", nowSeconds)
+      grow("OUTPOST_ETHEREUM_DEPOT", nowSeconds)
+      if (solanaGrows) {
+        grow("DEPOT_OUTPOST_SOLANA", nowSeconds)
+        grow("OUTPOST_SOLANA_DEPOT", nowSeconds)
+      }
+      const unchangedSeconds = direction => nowSeconds - lastGrowthSeconds[direction]
+      return plateauDirection(counts, solanaGrows ? 4 : 2, unchangedSeconds, duration)
+    }
+  // Healthy: Ethereum grows every beat, Solana's envelopes land every fourth beat (360 s).
+  Array.from({ length: 12 }, (_, offset) => offset + 1).forEach(index =>
+    Assert.equal(beat(index, index % 4 === 0), null, `healthy beat ${index}`)
+  )
+  // Solana stops after its beat-12 growth: still within 600 s through beat 18 (540 s), past it at beat 19 (630 s).
+  Array.from({ length: 6 }, (_, offset) => offset + 13).forEach(index =>
+    Assert.equal(beat(index, false), null, `stopped beat ${index}`)
+  )
+  Assert.equal(beat(19, false), "DEPOT_OUTPOST_SOLANA")
 })

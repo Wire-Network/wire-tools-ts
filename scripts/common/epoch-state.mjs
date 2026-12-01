@@ -2,8 +2,8 @@
  * Helpers shared by the scripts that read the depot's per-chain consensus epoch tables
  * (`sysio.epoch::epochstate` and `sysio.epoch::epochcfg`, one row per outpost chain): the
  * read's row ceiling, the v6 KV row unwrap, the decode that keys each table's rows by their
- * chain's codename, the chain set a cluster config names, and the epoch gate's lowest-chain
- * index.
+ * chain's codename, the chain set a cluster config names, and the epoch gate's per-chain
+ * indices and advance.
  *
  * Not executable itself; scripts import it as `./common/epoch-state.mjs` (or
  * `../common/epoch-state.mjs` from a subdirectory).
@@ -108,18 +108,30 @@ export function chainEpochDurations(config) {
 }
 
 /**
- * The epoch gate's index: the LOWEST `current_epoch_index` across the expected outpost chains,
- * since each chain runs its own consensus epoch and the network has advanced only once every
- * one has. Null until every expected chain has a row, so a chain that never started can never
- * be passed over.
+ * The epoch gate's reading: each expected outpost chain's `current_epoch_index`. Null until
+ * every expected chain has a row, so a chain that never started can never be passed over.
  *
  * @param {Record<string, object>} states each chain's epoch row ({@link chainEpochStates}).
  * @param {string[]} expectedChains the chains that must each have a row.
- * @return {number | null} the lowest chain's index, or null while any expected chain has no
- *   row (or none is expected).
+ * @return {Record<string, number> | null} each expected chain's index, by codename, or null
+ *   while any expected chain has no row (or none is expected).
  */
-export function lowestChainEpochIndex(states, expectedChains) {
+export function chainEpochIndices(states, expectedChains) {
   return expectedChains.length === 0 || expectedChains.some(chain => states?.[chain] == null)
     ? null
-    : Math.min(...expectedChains.map(chain => states[chain].current_epoch_index))
+    : Object.fromEntries(expectedChains.map(chain => [chain, states[chain].current_epoch_index]))
+}
+
+/**
+ * The epoch gate's advance: the LEAST any chain has advanced past its own baseline index.
+ * Each chain runs its own consensus epoch, so the gate passes only once every chain has
+ * advanced, never because one chain's progress hides another's standstill.
+ *
+ * @param {Record<string, number>} baseline each chain's index at the gate's first reading
+ *   ({@link chainEpochIndices}).
+ * @param {Record<string, number>} indices each chain's index now.
+ * @return {number} the smallest advance of any baseline chain.
+ */
+export function leastChainEpochAdvance(baseline, indices) {
+  return Math.min(...Object.keys(baseline).map(chain => indices[chain] - baseline[chain]))
 }

@@ -5,10 +5,11 @@ import {
   chainCodename,
   chainEpochConfigs,
   chainEpochDurations,
+  chainEpochIndices,
   chainEpochStates,
   EpochStateRowLimit,
   kvRowValue,
-  lowestChainEpochIndex
+  leastChainEpochAdvance
 } from "../common/epoch-state.mjs"
 
 /** A packed slug_name chain code, as a per-chain `sysio.epoch` row renders it. */
@@ -78,15 +79,29 @@ test("a cluster config's chain durations are its outpostEpochDurationSec, else n
   Assert.deepEqual(chainEpochDurations(null), {})
 })
 
-test("the epoch gate reads the lowest index once every expected chain has a row", () => {
+test("the epoch gate reads each expected chain's index once every one has a row", () => {
   const states = { ETHEREUM: { current_epoch_index: 7 }, SOLANA: { current_epoch_index: 3 } }
-  Assert.equal(lowestChainEpochIndex(states, ["ETHEREUM", "SOLANA"]), 3)
-  Assert.equal(lowestChainEpochIndex(states, ["ETHEREUM"]), 7)
+  Assert.deepEqual(chainEpochIndices(states, ["ETHEREUM", "SOLANA"]), { ETHEREUM: 7, SOLANA: 3 })
+  Assert.deepEqual(chainEpochIndices(states, ["ETHEREUM"]), { ETHEREUM: 7 })
 })
 
 test("the epoch gate reads null while an expected chain has no row, or none is expected", () => {
   const ethereumOnly = { ETHEREUM: { current_epoch_index: 7 } }
-  Assert.equal(lowestChainEpochIndex(ethereumOnly, ["ETHEREUM", "SOLANA"]), null)
-  Assert.equal(lowestChainEpochIndex(ethereumOnly, []), null)
-  Assert.equal(lowestChainEpochIndex(null, ["ETHEREUM"]), null)
+  Assert.equal(chainEpochIndices(ethereumOnly, ["ETHEREUM", "SOLANA"]), null)
+  Assert.equal(chainEpochIndices(ethereumOnly, []), null)
+  Assert.equal(chainEpochIndices(null, ["ETHEREUM"]), null)
+})
+
+test("the epoch gate advances only once every chain is past its own baseline", () => {
+  const baseline = { ETHEREUM: 10, SOLANA: 3 }
+  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 10, SOLANA: 3 }), 0)
+  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 11, SOLANA: 4 }), 1)
+  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 12, SOLANA: 5 }), 2)
+})
+
+test("a skewed index never passes the gate while one chain stands still", () => {
+  // Ethereum stays at 10 while Solana moves from 3 to 4: Ethereum made no progress.
+  const baseline = { ETHEREUM: 10, SOLANA: 3 }
+  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 10, SOLANA: 4 }), 0)
+  Assert.equal(leastChainEpochAdvance(baseline, { ETHEREUM: 14, SOLANA: 3 }), 0)
 })
