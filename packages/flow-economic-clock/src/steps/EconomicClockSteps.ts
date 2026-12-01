@@ -325,7 +325,7 @@ export namespace EconomicClockSteps {
     return paid
   }
 
-  // ── Verify: each chain kept due advances about three times per economic epoch
+  // ── Verify: each chain kept due advances about four times per economic epoch ─
 
   /**
    * Assert every outpost chain's consensus, kept due through the observation, advanced between its
