@@ -188,7 +188,7 @@ export namespace OperatorDaemonTool {
     Record<string, readonly SolanaIdlField[]>
   > = {
     [SolanaOutboundBufferAccount]: [
-      { name: "next_swap_id", type: "u64" },
+      { name: "_reserved_swap_id", type: "u64" },
       { name: "used_data_bytes", type: "u32" },
       { name: "attestation_count", type: "u16" }
     ],

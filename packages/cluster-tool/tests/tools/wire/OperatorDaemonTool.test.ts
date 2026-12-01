@@ -916,7 +916,7 @@ describe("OperatorDaemonTool", () => {
         DeployedAddresses,
         {
           outboundBufferFields: [
-            { name: "next_swap_id", type: "u64" },
+            { name: "_reserved_swap_id", type: "u64" },
             { name: "used_data_bytes", type: "u32" }
           ]
         }
@@ -1009,7 +1009,7 @@ describe("OperatorDaemonTool", () => {
     it("pins the leading account fields and the delivery record field the relay reads", () => {
       expect(OperatorDaemonTool.RequiredSolanaAccountLeadingFields).toEqual({
         OutboundMessageBuffer: [
-          { name: "next_swap_id", type: "u64" },
+          { name: "_reserved_swap_id", type: "u64" },
           { name: "used_data_bytes", type: "u32" },
           { name: "attestation_count", type: "u16" }
         ],
@@ -1034,7 +1034,7 @@ describe("OperatorDaemonTool", () => {
       expect(
         check({
           outboundBufferFields: [
-            { name: "next_swap_id", type: "u64" },
+            { name: "_reserved_swap_id", type: "u64" },
             { name: "used_data_bytes", type: "u32" },
             { name: "attestation_count", type: "u16" }
           ],
@@ -1052,12 +1052,12 @@ describe("OperatorDaemonTool", () => {
         check({
           outboundBufferFields: [
             { name: "attestation_count", type: "u16" },
-            { name: "next_swap_id", type: "u64" },
+            { name: "_reserved_swap_id", type: "u64" },
             { name: "used_data_bytes", type: "u32" }
           ]
         })
       ).toThrow(
-        /OutboundMessageBuffer field 1 as 'attestation_count' \("u16"\), not 'next_swap_id' \("u64"\): the relay decodes it at a fixed offset/
+        /OutboundMessageBuffer field 1 as 'attestation_count' \("u16"\), not '_reserved_swap_id' \("u64"\): the relay decodes it at a fixed offset/
       )
     })
 
@@ -1076,12 +1076,12 @@ describe("OperatorDaemonTool", () => {
       expect(
         check({
           outboundBufferFields: [
-            { name: "next_swap_id", type: "u32" },
+            { name: "_reserved_swap_id", type: "u32" },
             { name: "used_data_bytes", type: "u32" },
             { name: "attestation_count", type: "u16" }
           ]
         })
-      ).toThrow(/OutboundMessageBuffer field 1 as 'next_swap_id' \("u32"\), not 'next_swap_id' \("u64"\)/)
+      ).toThrow(/OutboundMessageBuffer field 1 as '_reserved_swap_id' \("u32"\), not '_reserved_swap_id' \("u64"\)/)
     })
 
     for (const account of [
@@ -1100,7 +1100,7 @@ describe("OperatorDaemonTool", () => {
       expect(
         check({
           outboundBufferFields: [
-            { name: "next_swap_id", type: "u64" },
+            { name: "_reserved_swap_id", type: "u64" },
             { name: "used_data_bytes", type: "u32" },
             { name: "attestation_count", type: "u32" }
           ]

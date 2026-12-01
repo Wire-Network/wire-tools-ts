@@ -8,7 +8,7 @@ export const FixtureDeliveryRecordType = "OperatorDelivery"
 
 /** wire-solana's `OutboundMessageBuffer` header: the relay decodes `attestation_count` at its fixed offset. */
 const FixtureOutboundBufferFields: readonly OperatorDaemonTool.SolanaIdlField[] = [
-  { name: "next_swap_id", type: "u64" },
+  { name: "_reserved_swap_id", type: "u64" },
   { name: "used_data_bytes", type: "u32" },
   { name: "attestation_count", type: "u16" },
   { name: "bump", type: "u8" }
