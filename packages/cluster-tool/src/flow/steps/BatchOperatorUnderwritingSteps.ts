@@ -1,5 +1,7 @@
 import Assert from "node:assert"
 
+import { match, P } from "ts-pattern"
+
 import type { BatchOperatorUnderwritingConfig } from "@wireio/cluster-tool-shared"
 import { AttestationType } from "@wireio/opp-typescript-models"
 import { SlugName, SysioContracts } from "@wireio/sdk-core"
@@ -421,7 +423,9 @@ export namespace BatchOperatorUnderwritingSteps {
    * @param name - Step name.
    * @param description - Step description.
    * @param options - Step options (above the request budget).
-   * @param amount - The syndicated amount ({@link findRecordedEnvelope} matches its credit).
+   * @param amount - The syndicated amount, whose credit {@link findRecordedEnvelope} matches up to
+   *   {@link SyndicationCreditRoundingLoss} below it, or the key of the credit a Step recorded,
+   *   matched exactly.
    * @param after - The epoch the envelope must follow, or `null` for the first.
    * @param epoch - Where the envelope's epoch is recorded.
    * @param request - Where its request id is recorded.
@@ -434,7 +438,7 @@ export namespace BatchOperatorUnderwritingSteps {
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
-    amount: bigint,
+    amount: bigint | OutputKey<bigint>,
     after: OutputKey<number> | null,
     epoch: OutputKey<number>,
     request: WireSyndicationTool.RequestKey,
@@ -447,13 +451,18 @@ export namespace BatchOperatorUnderwritingSteps {
       description,
       async ctx => {
         const floor = after == null ? -1 : ctx.outputs.assert(after),
+          [syndicatedTotal, roundingLoss] = match(amount)
+            .with(P.bigint, planned => [planned, SyndicationCreditRoundingLoss])
+            .with({ name: P.string }, credit => [ctx.outputs.assert(credit), 0n])
+            .exhaustive(),
           envelope = await pollFor(
             `${name}: the envelope has an issued request`,
             async () =>
               findRecordedEnvelope(
                 await WireSyndicationTool.readEnvelopes(ctx, chain, token),
-                amount,
-                floor
+                syndicatedTotal,
+                floor,
+                roundingLoss
               ),
             UnderwriterRequestIssuedBudgetMs,
             SyndicationScenario.PollMs
@@ -466,35 +475,40 @@ export namespace BatchOperatorUnderwritingSteps {
   }
 
   /**
-   * Depot units a syndication's credit may fall short of its amount: one. The Ethereum pool credits
-   * the liqETH it measured arriving, floored to the depot frame, and a liqETH transfer falls short of
-   * its value by at most `EthereumSyndicationTool.liqEthShareRoundingLossWei` of the rate it ran at
-   * (`floor(index / unit) + 1` wei, 2 wei while a share is worth under 2 wei). One unit stays correct
-   * while that bound is at most one depot unit (`Steps.mockShadowBacking.EthereumWeiPerDepotUnit`
-   * wei), that is while a liqETH share is worth under one depot unit; raising this allows more loss.
+   * Depot units a syndication's credit may fall short of its planned amount: one. The Ethereum pool
+   * credits the liqETH it measured arriving, floored to the depot frame, and a liqETH transfer falls
+   * short of its value by at most `EthereumSyndicationTool.liqEthShareRoundingLossWei` of the rate it
+   * ran at (`floor(index / unit) + 1` wei, 2 wei while a share is worth under 2 wei). One unit stays
+   * correct while that bound is at most one depot unit
+   * (`Steps.mockShadowBacking.EthereumWeiPerDepotUnit` wei), that is while a liqETH share is worth
+   * under one depot unit; raising this allows more loss. A credit a Step recorded
+   * (`EthereumSyndicationTool.planSyndicate`'s `creditedAmount`) is matched exactly.
    */
   export const SyndicationCreditRoundingLoss = 1n
 
   /**
    * The envelope a syndication of `amount` landed in: after the `floor` epoch, with an issued
    * request and a syndicated total of the credit the outpost recorded for it — `amount`, or up to
-   * {@link SyndicationCreditRoundingLoss} below it.
+   * `roundingLoss` below it.
    *
    * @param envelopes - The pair's envelope rows.
-   * @param amount - The syndicated amount.
+   * @param amount - The syndicated amount, or the credit a Step recorded for it.
    * @param floor - The epoch the envelope must follow (-1 for none).
+   * @param roundingLoss - Depot units the credit may fall short of `amount`:
+   *   {@link SyndicationCreditRoundingLoss} for a planned amount, zero for a recorded credit.
    * @return The envelope, or nothing yet.
    */
   export function findRecordedEnvelope(
     envelopes: readonly SysioContracts.SysioSyndEnvelopeRowType[],
     amount: bigint,
-    floor: number
+    floor: number,
+    roundingLoss: bigint = SyndicationCreditRoundingLoss
   ): SysioContracts.SysioSyndEnvelopeRowType {
     return envelopes.find(
       row =>
         row.epoch_index > floor &&
         BigInt(row.synd_total) <= amount &&
-        amount - BigInt(row.synd_total) <= SyndicationCreditRoundingLoss &&
+        amount - BigInt(row.synd_total) <= roundingLoss &&
         WireSyndicationTool.isRequestIssued(row)
     )
   }
@@ -1462,8 +1476,10 @@ export namespace BatchOperatorUnderwritingSteps {
     readonly account: string
     /** Durable handle of the user's persisted Ethereum wallet. */
     readonly walletName: string
-    /** The syndicated amount, in depot (LIQETH) subunits. */
+    /** The nominal send amount, expressed in depot (LIQETH) subunits. */
     readonly amount: bigint
+    /** Where to record the actual credited amount in depot units, when requested. */
+    readonly creditedAmount?: OutputKey<bigint>
   }
 
   /** Acquire this many times the syndicated liqETH, so a share price above one cannot leave the wallet short. */
@@ -1525,7 +1541,7 @@ export namespace BatchOperatorUnderwritingSteps {
     description: string,
     syndicator: EthereumSyndicator
   ): ClusterBuildPhase<C> {
-    const { account, walletName, amount } = syndicator,
+    const { account, walletName, amount, creditedAmount } = syndicator,
       nativeAmount = ethereumNativeAmount(amount)
     return ClusterBuildPhase.create<C>(parent, name, description).push(
       Steps.account.planCreateKeyed<C>(
@@ -1582,7 +1598,9 @@ export namespace BatchOperatorUnderwritingSteps {
         "syndicate to the holder's linked WIRE account",
         SyndicationScenario.OutpostOptions,
         walletName,
-        nativeAmount
+        nativeAmount,
+        undefined,
+        creditedAmount
       )
     )
   }

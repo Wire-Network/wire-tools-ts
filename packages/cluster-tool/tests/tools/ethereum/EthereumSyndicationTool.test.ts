@@ -5,7 +5,9 @@ import { ethers } from "ethers"
 import { EthereumWallet } from "@wireio/cluster-tool/clients/ethereum"
 import {
   EthereumOutpostBootstrapper,
-  Steps
+  OutputStore,
+  Steps,
+  outputKey
 } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
 import {
@@ -140,7 +142,8 @@ describe("EthereumSyndicationTool", () => {
   ): Parameters<typeof EthereumSyndicationTool.readPaused>[0] {
     return {
       config: { ethereumPath, dataPath },
-      ethereum: { provider: runner }
+      ethereum: { provider: runner },
+      outputs: new OutputStore()
     } as unknown as Parameters<typeof EthereumSyndicationTool.readPaused>[0]
   }
 
@@ -597,11 +600,13 @@ describe("EthereumSyndicationTool", () => {
       function desyndicatedLog(
         requestId: bigint,
         blockNumber: number,
-        transactionIndex: number
+        transactionIndex: number,
+        nativeAmount = NetReturn * 10n ** 9n,
+        index = 2
       ): ethers.Log {
         const { data, topics } = poolInterface.encodeEventLog("Desyndicated", [
           holder,
-          NetReturn * 10n ** 9n,
+          nativeAmount,
           NetReturn,
           requestId
         ])
@@ -611,7 +616,7 @@ describe("EthereumSyndicationTool", () => {
           blockNumber,
           data,
           topics,
-          index: 0,
+          index,
           removed: false,
           transactionHash: ethers.ZeroHash,
           transactionIndex
@@ -619,8 +624,8 @@ describe("EthereumSyndicationTool", () => {
       }
 
       /**
-       * liqETH's rate at the payment's parent block: 997 pooled wei per 994 shares, the review's case,
-       * where a valid payout can arrive two wei short.
+       * liqETH's rate at the payment: 997 pooled wei per 994 shares, the review's case, where a
+       * valid payout can arrive two wei short.
        */
       const PaymentRate: EthereumSyndicationTool.LiqEthRate = { index: 997n, unit: 994n },
         /** The rate after an index decrease to 993/994, whose bound is one wei. */
@@ -630,59 +635,85 @@ describe("EthereumSyndicationTool", () => {
         /** 997 pooled wei over 1000 shares before the review's value shift: a bound of one wei. */
         BeforeShiftRate: EthereumSyndicationTool.LiqEthRate = { index: (997n * ShiftUnit) / 1_000n, unit: ShiftUnit },
         /** 997 pooled wei over 994 shares after it: a bound of two wei. */
-        AfterShiftRate: EthereumSyndicationTool.LiqEthRate = { index: (997n * ShiftUnit) / 994n, unit: ShiftUnit }
+        AfterShiftRate: EthereumSyndicationTool.LiqEthRate = { index: (997n * ShiftUnit) / 994n, unit: ShiftUnit },
+        /**
+         * The review cases' nominal payout: its share-rounded debit is 331–332 wei at 997 pooled wei
+         * per 994 shares (two wei short is valid) and 332–333 wei at 993/994 or 997/1000.
+         */
+        ReviewNominal = 333n
 
-      /**
-       * A runner whose provider answers `getLogs` with `logs` (for a liqETH filter, with the `indexLogs`
-       * whose event its first topic names), recording each filter, and whose calls answer liqETH's
-       * `index` / `unit` with the rate
-       * `ratesByBlock` gives the call's block, else `rate`, recording each call's block tag.
-       */
+      /** The `RewardsERC20` events of the liqETH fixture that move its index. */
+      enum IndexEvent {
+        IndexIncreased = "IndexIncreased",
+        IndexDecreased = "IndexDecreased"
+      }
+
+      /** Emulate the transaction prestate and the token getters under its storage override. */
+      function payoutRpc(supply = 1n, shares = 1n) {
+        const storage = { [ethers.ZeroHash]: ethers.ZeroHash }
+        return jest.fn(
+          async (method: string, params: unknown[]): Promise<unknown> => {
+            if (method === "debug_traceTransaction") {
+              expect(params).toEqual([
+                ethers.ZeroHash,
+                { tracer: "prestateTracer" }
+              ])
+              return { [LiqEthAddress]: { storage } }
+            }
+            expect(method).toBe("eth_call")
+            const [call, block, override] = params,
+              { to, data } = call as ethers.TransactionRequest
+            expect(to).toBe(ethers.getAddress(LiqEthAddress))
+            expect(block).toEqual({
+              blockHash: ethers.ZeroHash,
+              requireCanonical: true
+            })
+            expect(override).toEqual({
+              [ethers.getAddress(LiqEthAddress)]: { state: storage }
+            })
+            const supplySelector = selector("totalSupply()"),
+              sharesSelector = selector("totalShares()")
+            expect([supplySelector, sharesSelector]).toContain(data)
+            return ethers.AbiCoder.defaultAbiCoder().encode(
+              ["uint256"],
+              [data === supplySelector ? supply : shares]
+            )
+          }
+        )
+      }
+
+      /** A runner whose provider answers `getLogs` with `logs`, recording each filter. */
       function loggingRunner(
         logs: ReadonlyArray<ethers.Log>,
         filters: ethers.Filter[] = [],
         receiptLogs: ReadonlyArray<ethers.Log> = [transferLog()],
         status = 1,
-        rate: EthereumSyndicationTool.LiqEthRate = PaymentRate,
-        rateBlockTags: ethers.BlockTag[] = [],
-        indexLogs: ReadonlyArray<ethers.Log> = [],
-        ratesByBlock: Readonly<Record<number, EthereumSyndicationTool.LiqEthRate>> = {}
+        send = payoutRpc()
       ): ethers.ContractRunner {
         const provider = {
           getLogs: async (filter: ethers.Filter) => {
             filters.push(filter)
-            return (
-              String(filter.address).toLowerCase() === token
-                ? indexLogs.filter(log => [filter.topics[0]].flat().includes(log.topics[0]))
-                : logs
-            ).map(log => new ethers.Log(log, provider as unknown as ethers.Provider))
+            return logs.map(
+              log => new ethers.Log(log, provider as unknown as ethers.Provider)
+            )
           },
           getTransactionReceipt: async () => ({
             status,
+            hash: ethers.ZeroHash,
             blockHash: ethers.ZeroHash,
             logs: receiptLogs
           })
         }
-        return {
-          provider,
-          call: async (transaction: ethers.TransactionRequest) => {
-            rateBlockTags.push(transaction.blockTag)
-            const { index, unit } = ratesByBlock[Number(transaction.blockTag)] ?? rate
-            return answeringRunner({
-              [`${token}:index`]: [index],
-              [`${token}:unit`]: [unit]
-            }).call(transaction)
-          }
-        } as unknown as ethers.ContractRunner
+        return { provider, send } as unknown as ethers.ContractRunner
       }
 
-      /** A real ABI-encoded token transfer at `logIndex` of block 120, independent of the pool event. */
+      /** A real ABI-encoded token transfer at `index` of block 120, independent of the pool event. */
       function transferLog(
         from = PoolAddress,
         to = holder,
         value = NetReturn * 10n ** 9n,
         address = LiqEthAddress,
-        logIndex = 0
+        index = 1
       ): ethers.Log {
         const { data, topics } = liqEthInterface.encodeEventLog(
           EthereumSyndicationTool.LiqEthEvent.Transfer,
@@ -697,45 +728,36 @@ describe("EthereumSyndicationTool", () => {
             blockNumber: 120,
             transactionHash: ethers.ZeroHash,
             transactionIndex: 1,
-            index: logIndex,
+            index,
             removed: false
           },
           null
         )
       }
 
-      /**
-       * A liqETH index change setting `newIndex`, at `logIndex` of block 120: an `IndexIncreased` /
-       * `IndexDecreased`, or a `ValueShiftedFrom` from `oldIndex`.
-       */
+      /** A liqETH index change setting `newIndex`, at `index` of the payment's receipt. */
       function indexLog(
-        event: EthereumSyndicationTool.LiqEthEvent,
+        event: IndexEvent,
         newIndex: bigint,
-        logIndex: number,
-        oldIndex = 0n
+        index: number
       ): ethers.Log {
-        const { data, topics } = liqEthInterface.encodeEventLog(
-          event,
-          event === EthereumSyndicationTool.LiqEthEvent.ValueShiftedFrom
-            ? [holder, 1n, 1n, oldIndex, newIndex]
-            : [newIndex, 1n]
-        )
+        const { data, topics } = liqEthInterface.encodeEventLog(event, [newIndex, 1n])
         return {
           address: ethers.getAddress(LiqEthAddress),
           blockHash: ethers.ZeroHash,
           blockNumber: 120,
           data,
           topics,
-          index: logIndex,
+          index,
           removed: false,
           transactionHash: ethers.ZeroHash,
-          transactionIndex: 2
+          transactionIndex: 1
         } as unknown as ethers.Log
       }
 
-      /** The payment's transfer, `shortfall` wei short, at `logIndex` of block 120. */
-      function shortTransferLog(shortfall: bigint, logIndex: number): ethers.Log {
-        return transferLog(PoolAddress, holder, NetReturn * 10n ** 9n - shortfall, LiqEthAddress, logIndex)
+      /** The payment's transfer of {@link ReviewNominal}, `shortfall` wei short, before its event. */
+      function shortTransferLog(shortfall: bigint): ethers.Log {
+        return transferLog(PoolAddress, holder, ReviewNominal - shortfall)
       }
 
       it("verifies a transfer in a later transaction of a shared block", async () => {
@@ -745,47 +767,187 @@ describe("EthereumSyndicationTool", () => {
         )
         expect(payment.transactionIndex).toBe(3)
         expect(payment.nativeAmount).toBe(NetReturn * 10n ** 9n)
+        expect(payment.transferredAmount).toBe(payment.nativeAmount)
       })
 
-      it("with no index event in the block, tolerates the two-wei shortfall of the parent block's 997/994", async () => {
-        // The block ends at 993/994 (bound one wei): only the parent block's rate allows two.
-        const rateBlockTags: ethers.BlockTag[] = [],
+      it("verifies each payout when a transaction pays the same holder twice", async () => {
+        const first = desyndicatedLog(6n, 120, 3, 9n),
+          second = desyndicatedLog(7n, 120, 3, 10n, 4),
+          ctx = context(
+            loggingRunner(
+              [first, second],
+              [],
+              [
+                transferLog(PoolAddress, holder, 9n),
+                first,
+                transferLog(PoolAddress, holder, 10n, LiqEthAddress, 3),
+                second
+              ]
+            )
+          )
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(ctx, 6n)
+        ).resolves.toHaveProperty("transferredAmount", 9n)
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(ctx, 7n)
+        ).resolves.toHaveProperty("transferredAmount", 10n)
+      })
+
+      it.each([8n, 9n])(
+        "accepts the share-rounded debit of %s wei",
+        async value => {
+          const send = payoutRpc(11n, 4n),
+            payment = await EthereumSyndicationTool.readDesyndicationPayment(
+              context(
+                loggingRunner(
+                  [desyndicatedLog(7n, 120, 3, 10n)],
+                  [],
+                  [transferLog(PoolAddress, holder, value)],
+                  1,
+                  send
+                )
+              ),
+              7n
+            )
+          expect(payment.nativeAmount).toBe(10n)
+          expect(payment.transferredAmount).toBe(value)
+          expect(send).toHaveBeenCalledTimes(3)
+        }
+      )
+
+      it.each([7n, 10n])(
+        "refuses a debit outside the share-rounded range of 8–9 wei (%s)",
+        async value => {
+          await expect(
+            EthereumSyndicationTool.readDesyndicationPayment(
+              context(
+                loggingRunner(
+                  [desyndicatedLog(7n, 120, 3, 10n)],
+                  [],
+                  [transferLog(PoolAddress, holder, value)],
+                  1,
+                  payoutRpc(11n, 4n)
+                )
+              ),
+              7n
+            )
+          ).rejects.toThrow(/expected 8–9 wei for 10 wei nominal/)
+        }
+      )
+
+      it("ignores unrelated approvals and transfers and later changes in the receipt", async () => {
+        const approval = liqEthInterface.encodeEventLog(
+          EthereumSyndicationTool.LiqEthEvent.Approval,
+          [holder, PoolAddress, 1n]
+        )
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 3, NetReturn * 10n ** 9n, 3)],
+                [],
+                [
+                  new ethers.Log(
+                    { ...transferLog(), ...approval, index: 0 },
+                    null
+                  ),
+                  transferLog(holder, PoolAddress, 1n),
+                  transferLog(
+                    PoolAddress,
+                    holder,
+                    NetReturn * 10n ** 9n,
+                    LiqEthAddress,
+                    2
+                  ),
+                  transferLog(ethers.ZeroAddress, holder, 1n, LiqEthAddress, 4)
+                ]
+              )
+            ),
+            7n
+          )
+        ).resolves.toHaveProperty("transferredAmount", NetReturn * 10n ** 9n)
+      })
+
+      it("refuses to price a payout from prestate after an earlier mint in the same transaction", async () => {
+        const send = payoutRpc()
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 3)],
+                [],
+                [
+                  transferLog(ethers.ZeroAddress, holder, 1n, LiqEthAddress, 0),
+                  transferLog()
+                ],
+                1,
+                send
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(/share rate may have changed before payout/)
+        expect(send).not.toHaveBeenCalled()
+      })
+
+      it("refuses a trace with missing liqETH prestate", async () => {
+        const send = payoutRpc().mockResolvedValueOnce({})
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 3)],
+                [],
+                [transferLog()],
+                1,
+                send
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(/missing liqETH prestate/)
+      })
+
+      it("tolerates the two-wei shortfall of the payout transaction's 997/994 prestate", async () => {
+        // The block may end at another rate: the debit is priced at the payout transaction's prestate.
+        const send = payoutRpc(997n, 994n),
           payment = await EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(2n, 1)],
+                [shortTransferLog(2n)],
                 1,
-                PaymentRate,
-                rateBlockTags,
-                [],
-                { 120: DecreasedRate }
+                send
               )
             ),
             7n
           )
         // The payment reports the event's amount; only the transfer may fall short.
-        expect(payment.nativeAmount).toBe(NetReturn * 10n ** 9n)
+        expect(payment.nativeAmount).toBe(ReviewNominal)
+        expect(payment.transferredAmount).toBe(ReviewNominal - 2n)
         expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(PaymentRate)).toBe(2n)
-        expect(rateBlockTags).toEqual([119, 119])
+        expect(send).toHaveBeenCalledWith("debug_traceTransaction", [
+          ethers.ZeroHash,
+          { tracer: "prestateTracer" }
+        ])
       })
 
-      it("tolerates the parent block's 997/994 though a decrease to 993/994 follows in the same block", async () => {
-        // The payment moves 2 wei short at 997/994, then the index falls in the same block. The
-        // end-of-block rate's bound (1 wei) would refuse the valid payment.
+      it("tolerates the 997/994 prestate though a decrease to 993/994 follows the transfer", async () => {
+        // The payment moves 2 wei short at 997/994, then the index falls. The later rate's range
+        // (332–333 wei) would refuse the valid payment.
         expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(DecreasedRate)).toBe(1n)
         const payment = await EthereumSyndicationTool.readDesyndicationPayment(
           context(
             loggingRunner(
-              [desyndicatedLog(7n, 120, 1)],
+              [desyndicatedLog(7n, 120, 1, ReviewNominal)],
               [],
-              [shortTransferLog(2n, 1)],
+              [
+                shortTransferLog(2n),
+                indexLog(IndexEvent.IndexDecreased, DecreasedRate.index, 5)
+              ],
               1,
-              PaymentRate,
-              [],
-              [indexLog(EthereumSyndicationTool.LiqEthEvent.IndexDecreased, DecreasedRate.index, 5)],
-              { 120: DecreasedRate }
+              payoutRpc(997n, 994n)
             )
           ),
           7n
@@ -794,93 +956,90 @@ describe("EthereumSyndicationTool", () => {
       })
 
       it("tolerates two wei short after a value shift earlier in the block moved 997/1000 to 997/994", async () => {
-        // The review's case: the parent block's 997/1000 bounds one wei; the shift's newIndex bounds two.
+        // The review's case: 997/1000 bounds one wei, the shift's 997/994 two. The payout
+        // transaction's prestate already holds the earlier transaction's shift.
         expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(BeforeShiftRate)).toBe(1n)
         expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(AfterShiftRate)).toBe(2n)
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(2n, 3)],
+                [shortTransferLog(2n)],
                 1,
-                BeforeShiftRate,
-                [],
-                [
-                  indexLog(
-                    EthereumSyndicationTool.LiqEthEvent.ValueShiftedFrom,
-                    AfterShiftRate.index,
-                    0,
-                    BeforeShiftRate.index
-                  )
-                ]
+                payoutRpc(997n, 994n)
               )
             ),
             7n
           )
         ).resolves.toMatchObject({ requestId: 7n })
-      })
-
-      it("settles at the last index change earlier in the block, before the payment's transfer", async () => {
-        // An increase to 997 before the transfer sets its rate over the parent block's 993/994.
+        // Without the shift, 997/1000 puts two wei short past the range.
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(2n, 3)],
+                [shortTransferLog(2n)],
                 1,
-                DecreasedRate,
+                payoutRpc(997n, 1_000n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow("debited 331 wei, expected 332–333 wei for 333 wei nominal")
+      })
+
+      it("settles at the prestate the block's earlier index changes leave, before the payment's transfer", async () => {
+        // An increase to 997/994 in an earlier transaction sets the payout's rate over 993/994; the
+        // decrease after the transfer does not change it.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
                 [
-                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, PaymentRate.index, 0),
-                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexDecreased, DecreasedRate.index, 6)
-                ]
+                  shortTransferLog(2n),
+                  indexLog(IndexEvent.IndexDecreased, DecreasedRate.index, 6)
+                ],
+                1,
+                payoutRpc(997n, 994n)
               )
             ),
             7n
           )
         ).resolves.toMatchObject({ requestId: 7n })
-        // A decrease to 993 after an increase, both before the transfer: the last one sets the rate.
+        // A decrease to 993/994 after an increase, both in earlier transactions: the last one sets the rate.
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(2n, 3)],
+                [shortTransferLog(2n)],
                 1,
-                PaymentRate,
-                [],
-                [
-                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, 1_000n, 0),
-                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexDecreased, DecreasedRate.index, 1)
-                ]
+                payoutRpc(993n, 994n)
               )
             ),
             7n
           )
-        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
+        ).rejects.toThrow("debited 331 wei, expected 332–333 wei for 333 wei nominal")
       })
 
-      it("keeps the 993/994 bound at the transfer though an increase to 997/994 follows in the same block", async () => {
+      it("keeps the 993/994 range at the transfer though an increase to 997/994 follows it", async () => {
         // The review's case: the transfer-time rate allows one wei; the later increase would allow two.
-        const laterIncrease = [
-          indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, PaymentRate.index, 5)
-        ]
+        const laterIncrease = indexLog(IndexEvent.IndexIncreased, PaymentRate.index, 5)
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(1n, 3)],
+                [shortTransferLog(1n), laterIncrease],
                 1,
-                DecreasedRate,
-                [],
-                laterIncrease
+                payoutRpc(993n, 994n)
               )
             ),
             7n
@@ -890,60 +1049,49 @@ describe("EthereumSyndicationTool", () => {
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(2n, 3)],
+                [shortTransferLog(2n), laterIncrease],
                 1,
-                DecreasedRate,
-                [],
-                laterIncrease
+                payoutRpc(993n, 994n)
               )
             ),
             7n
           )
-        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
+        ).rejects.toThrow("debited 331 wei, expected 332–333 wei for 333 wei nominal")
       })
 
-      it("refuses a shortfall past the bound of the rate at the transfer", async () => {
-        // The value shift before the transfer sets 997/994, which bounds two wei: three wei short is past it.
+      it("refuses a shortfall past the range of the rate at the transfer", async () => {
+        // 997/994 at the transfer allows two wei: three wei short is past it.
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
-                [desyndicatedLog(7n, 120, 1)],
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
                 [],
-                [shortTransferLog(3n, 3)],
+                [shortTransferLog(3n)],
                 1,
-                DecreasedRate,
-                [],
-                [
-                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexIncreased, 995n, 0),
-                  indexLog(
-                    EthereumSyndicationTool.LiqEthEvent.ValueShiftedFrom,
-                    PaymentRate.index,
-                    1,
-                    995n
-                  ),
-                  indexLog(EthereumSyndicationTool.LiqEthEvent.IndexDecreased, DecreasedRate.index, 6)
-                ]
+                payoutRpc(997n, 994n)
               )
             ),
             7n
           )
-        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
+        ).rejects.toThrow("debited 330 wei, expected 331–332 wei for 333 wei nominal")
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
               loggingRunner(
                 [desyndicatedLog(7n, 120, 1)],
                 [],
-                [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n - 3n)]
+                [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n - 3n)],
+                1,
+                payoutRpc(997n, 994n)
               )
             ),
             7n
           )
-        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
-        // At a share worth under one wei the bound is one, so two wei short is past it too.
+        ).rejects.toThrow(/debited \d+ wei, expected \d+–\d+ wei/)
+        // At a share worth under one wei the range is one wei wide, so two wei short is past it too.
         await expect(
           EthereumSyndicationTool.readDesyndicationPayment(
             context(
@@ -952,24 +1100,49 @@ describe("EthereumSyndicationTool", () => {
                 [],
                 [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n - 2n)],
                 1,
-                { index: 10n ** 18n - 1n, unit: 10n ** 18n }
+                payoutRpc(10n ** 18n - 1n, 10n ** 18n)
               )
             ),
             7n
           )
-        ).rejects.toThrow(/expected exactly one matching liqETH transfer/)
+        ).rejects.toThrow(/debited \d+ wei, expected \d+–\d+ wei/)
+      })
+
+      it("refuses a one-wei-over receipt transfer", async () => {
+        const nominal = NetReturn * 10n ** 9n
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1)],
+                [],
+                [transferLog(PoolAddress, holder, nominal + 1n)]
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(
+          `debited ${nominal + 1n} wei, expected ${nominal}–${nominal} wei for ${nominal} wei nominal`
+        )
       })
 
       it.each([
         ["missing", []],
-        ["duplicate", [transferLog(), transferLog()]],
+        ["duplicate", [transferLog(), transferLog(PoolAddress, holder, 1n)]],
+        [
+          "later",
+          [
+            transferLog(
+              PoolAddress,
+              holder,
+              NetReturn * 10n ** 9n,
+              LiqEthAddress,
+              3
+            )
+          ]
+        ],
         ["wrong sender", [transferLog(holder)]],
         ["wrong recipient", [transferLog(PoolAddress, PoolAddress)]],
-        ["wrong amount", [transferLog(PoolAddress, holder, 1n)]],
-        [
-          "one-wei-over",
-          [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n + 1n)]
-        ],
         [
           "wrong token",
           [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n, PoolAddress)]
@@ -1016,12 +1189,14 @@ describe("EthereumSyndicationTool", () => {
         ).resolves.toEqual({
           recipient: holder,
           nativeAmount: NetReturn * 10n ** 9n,
+          transferredAmount: NetReturn * 10n ** 9n,
           depotAmount: NetReturn,
           requestId: 7n,
           blockNumber: 120,
           transactionIndex: 0
         })
-        expect(filters).toHaveLength(2)
+        // The payout's rate comes from its transaction's prestate, never a scan of the token's events.
+        expect(filters).toHaveLength(1)
         expect(filters[0].address).toBe(PoolAddress)
         expect(filters[0].fromBlock).toBe(
           EthereumSyndicationTool.EventScanFromBlock
@@ -1029,20 +1204,6 @@ describe("EthereumSyndicationTool", () => {
         expect(filters[0].topics[0]).toBe(
           poolInterface.getEvent("Desyndicated").topicHash
         )
-        // The bound reads every event of the token that changes its index, in the payment's block only
-        // (ethers sorts the topic set).
-        expect(filters[1]).toMatchObject({
-          address: LiqEthAddress,
-          fromBlock: 120,
-          toBlock: 120,
-          topics: [
-            [
-              liqEthInterface.getEvent(EthereumSyndicationTool.LiqEthEvent.IndexIncreased).topicHash,
-              liqEthInterface.getEvent(EthereumSyndicationTool.LiqEthEvent.IndexDecreased).topicHash,
-              liqEthInterface.getEvent(EthereumSyndicationTool.LiqEthEvent.ValueShiftedFrom).topicHash
-            ].sort()
-          ]
-        })
       })
 
       it("refuses a request the pool never paid", async () => {
@@ -1618,7 +1779,8 @@ describe("EthereumSyndicationTool", () => {
   describe("runSyndicate — the holder's own key", () => {
     const signal = new AbortController().signal,
       /** A 33-byte compressed key a flow might present instead of the holder's. */
-      PresentedKey = `0x02${"ab".repeat(32)}`
+      PresentedKey = `0x02${"ab".repeat(32)}`,
+      creditedAmount = outputKey<bigint>("syndicate.credit", "depot credit")
 
     /**
      * A signer double satisfying the nonce helper — an address, a provider
@@ -1707,6 +1869,64 @@ describe("EthereumSyndicationTool", () => {
           signal
         )
       ).rejects.toThrow(/planSyndicate: reverted \(status=0\)/)
+    })
+
+    it.each([1_999_999_999n, 2_000_000_000n])(
+      "records the receipt's actual credit of %s depot units",
+      async depotAmount => {
+        const ctx = context(),
+          { sendTransaction } = fakeSigner(),
+          amount = 2n * ethers.WeiPerEther,
+          holderKey = EthereumFundingTool.compressedPubkey(
+            ctx,
+            HolderWalletName
+          ),
+          event = poolInterface.encodeEventLog(
+            EthereumSyndicationTool.PoolEvent.Syndicated,
+            [HolderPair.address, holderKey, amount, depotAmount, 1n]
+          )
+        sendTransaction.mockResolvedValue({
+          wait: async () => ({
+            status: 1,
+            logs: [{ ...event, address: PoolAddress }]
+          })
+        })
+
+        await EthereumSyndicationTool.runSyndicate(
+          ctx,
+          {
+            kind: "EthereumSyndicationTool.SyndicateInput",
+            walletName: HolderWalletName,
+            amount,
+            creditedAmount
+          },
+          signal
+        )
+
+        expect(ctx.outputs.assert(creditedAmount)).toBe(depotAmount)
+      }
+    )
+
+    it("fails to record credit when the successful receipt lacks the pool event", async () => {
+      const ctx = context(),
+        { sendTransaction } = fakeSigner()
+      sendTransaction.mockResolvedValue({
+        wait: async () => ({ status: 1, logs: [] })
+      })
+
+      await expect(
+        EthereumSyndicationTool.runSyndicate(
+          ctx,
+          {
+            kind: "EthereumSyndicationTool.SyndicateInput",
+            walletName: HolderWalletName,
+            amount: 5n,
+            creditedAmount
+          },
+          signal
+        )
+      ).rejects.toThrow("Expected one Syndicated event")
+      expect(ctx.outputs.has(creditedAmount)).toBe(false)
     })
   })
 
