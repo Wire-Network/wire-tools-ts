@@ -106,14 +106,15 @@ export namespace SyndicationRateLimitScenarioConstants {
     "bucket after refill release"
   )
   /**
-   * A replay check's ceiling: one consistent read within a single hop, then the chain head passing the read's
-   * tick and finality reaching that head, each within an irreversibility budget.
+   * A replay check's budget for a snapshot whose tick a finalized release made: one consistent read within a
+   * single hop, then the chain head passing the read's tick and finality reaching that head, each within an
+   * irreversibility budget. A snapshot read from a pending block is read again within it.
    */
+  export const ReplayBudgetMs =
+    ProtocolTiming.SingleHopBudgetMs + 2 * ProtocolTiming.IrreversibilityBaseMs
+  /** A replay check's ceiling: {@link ReplayBudgetMs} plus the margin that keeps it from racing its poll. */
   export const ReplayVerifyOptions = {
-    timeoutMs:
-      ProtocolTiming.SingleHopBudgetMs +
-      2 * ProtocolTiming.IrreversibilityBaseMs +
-      ProtocolTiming.PollDeadlineBufferMs
+    timeoutMs: ReplayBudgetMs + ProtocolTiming.PollDeadlineBufferMs
   }
   /** The inline action logging each syndication release, typed as its literal, which selects its generated data type. */
   export const ReleaseAction =
