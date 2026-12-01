@@ -91,15 +91,15 @@ export namespace SyndicationRateLimitScenarioConstants {
     "rate.firstBucket",
     "bucket after initial release"
   )
-  /** Bucket after the partial refill, before the full one. */
+  /** Bucket after the partial refill, re-read at its latest tick before the final crank. */
   export const RefillBucket = outputKey<SysioContracts.SysioSyndBucketRowType>(
     "rate.refillBucket",
-    "bucket after refill release"
+    "bucket before the final crank"
   )
-  /** Cumulative released amount before the final refill. */
+  /** Cumulative released amount after the partial refill, re-read before the final crank. */
   export const RefillReleased = outputKey<bigint>(
     "rate.refillReleased",
-    "released after first refill"
+    "released before the final crank"
   )
   /** Expected refusal, verified separately. */
   export const Refusal = outputKey<string>(

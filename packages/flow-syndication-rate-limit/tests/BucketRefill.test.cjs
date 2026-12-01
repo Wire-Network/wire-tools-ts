@@ -59,6 +59,48 @@ for (const fault of ["none", "short-refill", "over-capacity", "time-regression",
   })
 }
 
+// A closeenv's inline crank ticks the bucket 40 s into the full-refill wait and releases that refill. The final
+// crank 61 s later leaves one second of refill in the bucket; against the refill tick, the burst cap expects it empty.
+const MidWaitBucket = { level: "0", last_refill: tickAt(42) },
+  MidWaitReleased = Constants.Burst + 41n * Constants.Refill,
+  FinalLevel = Constants.Refill
+
+for (const fault of ["none", "stale-baseline", "short-refill", "over-capacity"]) {
+  test(`final crank is checked against a bucket tick during the full-refill wait: ${fault}`, async () => {
+    const ctx = { outputs: new OutputStore(), config: { dataPath: "/tmp/unused-unit-wallet" } }
+    const build = ClusterBuild.forContext(ctx)
+    new SyndicationRateLimitScenario().plan(build)
+    const planned = steps(build),
+      names = planned.map(value => value.name),
+      snapshot = planned.find(value => value.name === "snapshot-latest-tick"),
+      drained = planned.find(value => value.name === "burst-drained")
+    Assert.ok(snapshot && drained)
+    Assert.equal(names.indexOf("snapshot-latest-tick") + 1, names.indexOf("finish-burst"))
+    // The partial refill released one second (tick 2); the wait then targeted a full refill past that tick.
+    ctx.outputs.set(Constants.RefillBucket, { level: "0", last_refill: tickAt(2) })
+    ctx.outputs.set(Constants.RefillReleased, Constants.Burst + Constants.Refill)
+    ctx.outputs.set(Constants.Epoch, 1)
+    let bucket = MidWaitBucket,
+      released = MidWaitReleased
+    mock.method(WireSyndicationTool, "readBucket", async () => bucket)
+    mock.method(SyndicationScenario, "readEnvelope", async () => ({ released: String(released) }))
+    mock.method(SyndicationScenario, "readBalance", async (_ctx, account) =>
+      account === Constants.UserA.account ? Constants.AmountA : Constants.AmountB)
+    const run = step => step.runner(ctx, step.input, new AbortController().signal)
+    if (fault !== "stale-baseline") {
+      await run(snapshot)
+      Assert.deepEqual(ctx.outputs.assert(Constants.RefillBucket), MidWaitBucket)
+      Assert.equal(ctx.outputs.assert(Constants.RefillReleased), MidWaitReleased)
+    }
+    const level = fault === "short-refill" ? FinalLevel - 1n : fault === "over-capacity" ? FinalLevel + 1n : FinalLevel
+    bucket = { level: String(level), last_refill: tickAt(103) }
+    released = Constants.Intake
+    if (fault === "none") await run(drained)
+    else if (fault === "stale-baseline") await Assert.rejects(() => run(drained), /10000000n !== 0n/)
+    else await Assert.rejects(() => run(drained))
+  })
+}
+
 // 40 s refills past A's overflow, so B receives the rest; 150 s saturates at one burst and still
 // leaves work behind.
 for (const elapsed of [0, 1, 40, 150])

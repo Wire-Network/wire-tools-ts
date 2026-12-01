@@ -6,7 +6,10 @@ the first crank releases exactly the burst to A. The next crank releases exactly
 min(refill × elapsed seconds, burst), using the bucket's actual `last_refill`
 difference; since it can release at most one burst, it always leaves work behind.
 A crank a full refill later must release a positive tranche at a later bucket tick
-and drain the remainder, and each observed bucket level stays within capacity.
+and drain the remainder, and each observed bucket level stays within capacity. A
+`closeenv` runs the queue inline and can release part of it during that wait, so
+the flow re-reads the bucket and the released amount right before the final crank
+and checks that crank against the latest tick.
 
 A redemption above even a full desyndication bucket is refused without a balance,
 supply or queue change; a smaller redemption burns and queues the exact amount.
