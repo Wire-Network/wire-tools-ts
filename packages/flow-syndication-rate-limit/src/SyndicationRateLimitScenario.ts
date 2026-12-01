@@ -328,6 +328,30 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
             Constants.FullRefillBudgetMs + ProtocolTiming.PollDeadlineBufferMs
         }
       ),
+      // A closeenv runs the queue inline, so the bucket may tick during the wait.
+      verifyStep(
+        Actor.Sysio,
+        "snapshot-latest-tick",
+        "record the bucket's latest tick and the released amount before the final crank",
+        async ctx => {
+          ctx.outputs.set(
+            Constants.RefillBucket,
+            await WireSyndicationTool.readBucket(
+              ctx,
+              SyndicationScenario.Chain,
+              SyndicationScenario.Token,
+              SysioSyndBucketDirection.SYNDICATION
+            )
+          )
+          ctx.outputs.set(
+            Constants.RefillReleased,
+            BigInt(
+              (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
+                .released
+            )
+          )
+        }
+      ),
       SyndicationScenario.planCrank(
         Actor.User,
         "finish-burst",
