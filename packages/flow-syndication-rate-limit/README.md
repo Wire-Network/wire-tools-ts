@@ -1,18 +1,28 @@
 # flow-syndication-rate-limit
 
-A then B syndicate in one consensus envelope, totaling twice the burst. A's item
-exceeds the burst, making arrival order observable. After bonding, the first crank
-releases exactly the burst to A; a repeat crank is required to execute in the same
-epoch and release zero. The next crank releases exactly min(k × refill, burst),
-using the bucket's actual epoch difference. A later crank drains the remainder,
-and each observed bucket level stays within capacity.
+A then B syndicate in one consensus envelope, totaling two bursts and one second of
+refill. A's item exceeds the burst, making arrival order observable. After bonding,
+the first release takes exactly the burst, all to A. A `closeenv` runs the queue
+inline, so it can release before or after any crank: the flow reads the releases from
+the trace API, starting from a block at which the envelope had released nothing, and
+checks the first release's own transaction rather than the live envelope.
+Every later check replays the bucket from that first burst through each traced
+release: each must take exactly the remaining intake up to the capped refill since the
+previous tick, at its own transaction's block second.
+A crank at least a second after the first burst refills part of a burst. The flow
+then reads the bucket, the envelope and both balances from one chain state (every
+release ticks the bucket, so it reads the bucket again last and repeats the reads
+until it is unchanged), waits until every block of the bucket's last tick is
+irreversible, and requires the replay through that tick to match the bucket's level
+and last refill, the envelope's release and both balances in arrival order.
+A crank a full refill later drains the remainder, and the replay through the final
+state must complete the intake and match it the same way.
 
 A redemption above even a full desyndication bucket is refused without a balance,
 supply or queue change; a smaller redemption burns and queues the exact amount.
 The flow then waits for the external destination wallet to receive that exact
 amount. A queued instruction alone cannot pass the flow.
-The flow synchronizes writes at epoch boundaries and fails if the required
-same-epoch crank pair crosses a boundary; it never weakens finality.
+The flow aligns both arrivals to one epoch and never weakens finality.
 
 Each run uses a fresh cluster. Scenario defaults opt into mock liquidity pools and
 the imported bonder, with 60-second epochs. Pair configuration is set by governance
