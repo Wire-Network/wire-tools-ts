@@ -51,6 +51,9 @@ export namespace ClusterManager {
    * here so every `Steps.processes.*` step can get-or-create against it.
    */
   export async function create(options: ClusterBuildOptions): Promise<Report> {
+    // Reject an invalid challenge window BEFORE `--force` removes an existing
+    // cluster path — resolve re-checks it, but only after the removal.
+    ClusterConfigProvider.assertSyndicationChallengeWindowSec(options)
     // The cluster path must be absent, or `--force` must authorize replacing
     // it — enforced BEFORE anything is resolved, bound, or written.
     prepareClusterPath(options)

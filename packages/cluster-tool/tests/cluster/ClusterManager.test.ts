@@ -240,6 +240,23 @@ describe("ClusterManager.create", () => {
       enableAutomaticUnderwriting: true
     })
   })
+
+  it("rejects an invalid challenge window BEFORE --force removes an existing cluster path", async () => {
+    const clusterPath = Path.join(root, "cluster"),
+      sentinel = Path.join(clusterPath, "review-sentinel")
+    Fs.mkdirSync(clusterPath, { recursive: true })
+    Fs.writeFileSync(sentinel, "")
+    for (const syndicationChallengeWindowSec of [0, -1, 1.5, 4_294_967_296]) {
+      await expect(
+        ClusterManager.create({
+          clusterPath,
+          force: true,
+          syndicationChallengeWindowSec
+        })
+      ).rejects.toThrow(/syndicationChallengeWindowSec must be a positive uint32/)
+      expect(Fs.existsSync(sentinel)).toBe(true)
+    }
+  })
 })
 
 describe("ClusterManager.destroy", () => {
