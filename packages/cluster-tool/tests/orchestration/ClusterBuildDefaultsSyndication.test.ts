@@ -127,11 +127,13 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       "delegate-andon-pull",
       "link-andon-pull",
       "delegate-andon-clear",
-      "link-andon-clear"
+      "link-andon-clear",
+      "link-andon-pullacct",
+      "link-andon-clearacct"
     ])
     expect(steps).not.toContain("set-panic-account")
     expect(steps).not.toContain("add-synd-puller")
-    expect(steps.indexOf("link-andon-clear")).toBeLessThan(
+    expect(steps.indexOf("link-andon-clearacct")).toBeLessThan(
       steps.indexOf("seed-registry")
     )
     // No key named: the panic account takes the cluster's initial key, the development key here.
@@ -177,11 +179,11 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     )
     if (!(phase instanceof ClusterBuildPhase))
       throw new Error("missing emergency stop phase")
-    expect(phase.steps).toHaveLength(5)
+    expect(phase.steps).toHaveLength(7)
     expect(phase.steps[0].input).toEqual({
       kind: "AccountSteps.RamGrantInput",
       account: "sysio.andon",
-      ramBytes: 10_400
+      ramBytes: 10_688
     })
     expect(
       BigInt(Name.from(Constants.PANIC_ACCOUNT).value.toString())
@@ -219,6 +221,23 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
           code: "sysio.andon",
           type: permission,
           requirement: permission
+        }
+      })
+    }
+
+    // The account-creation cord adds links only: both ride the existing pull/clear permissions.
+    for (const [index, [type, requirement]] of [
+      ["pullacct", "pull"],
+      ["clearacct", "clear"]
+    ].entries()) {
+      expect(phase.steps[5 + index].input).toEqual({
+        kind: "SystemContractSteps.LinkauthInput",
+        authorization: [{ actor: "sysio.andon", permission: "active" }],
+        data: {
+          account: "sysio.andon",
+          code: "sysio.andon",
+          type,
+          requirement
         }
       })
     }

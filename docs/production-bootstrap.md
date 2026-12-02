@@ -82,7 +82,7 @@ Every account's RAM is **finite** and **gifted from the `sysio` pool** as a cons
   standalone key. Governance (`sysio`, msig-backed in production) controls every system account and signs every
   `[sysio.X@active]` step. Stage 8 only ADDs `@sysio.code` weights on the eleven OPP accounts' **owner**
   authorities on top of that `sysio@active` base (never removing it). Stage 10 additionally creates and
-  links `sysio.andon@pull` and `sysio.andon@clear`, both children of its unchanged `active` permission.
+  links `sysio.andon@pull` and `sysio.andon@clear`, both children of its unchanged `active` permission, and links the account-creation cord's `pullacct` to `pull` and `clearacct` to `clear` (no further permissions).
 - The root **`sysio`** account is the one exception: its own `owner` and `active` carry a **standalone key**
   from genesis (cluster: `DEV_K1`; production: the bootstrap key). The bootstrap never rewrites them; a later
   governance **handoff** (below) replaces both with a governance authority. It is never a `sysio@active`
@@ -173,7 +173,7 @@ The bootstrap registers no node owner and issues no `sysio.roa::addpolicy`. It d
   use the request issuer's payer too: OPP underwriters need no extra bond-row RAM because their
   issuer is privileged, independently of the underwriter account's own privilege.
 - **`sysio.andon`** is the one account granted RAM: its native `pull` / `clear` permissions and action
-  links are billed to it by the chain, beyond its code + abi gift. Stage 10 raises its limit by `10400`
+  links are billed to it by the chain, beyond its code + abi gift. Stage 10 raises its limit by `10688`
   bytes with `sysio::setacctram`.
 
 ### Operator / epoch sizing
@@ -452,7 +452,9 @@ The delegate accounts of Stages 10 and 10a (`andon.panic`, `bond.judge`) hold ke
     `active` is one nothing satisfies, so nobody acts for the name itself either.
 
 ## Stage 10 — Emergency stop (`sysio.andon`)
-`sysio.andon` exposes `pull(reason)` and `clear(note)`. Authorization is configured with native
+`sysio.andon` exposes `pull(reason)` and `clear(note)` for the custody cord and `pullacct(reason)` and
+`clearacct(note)` for the account-creation cord. The account-creation actions share the custody cord's
+permissions: `pullacct` is linked to `sysio.andon@pull` and `clearacct` to `sysio.andon@clear`. Authorization is configured with native
 `sysio::updateauth` and `sysio::linkauth`; there is no contract-managed panic account or puller registry.
 Create the panic account first so the delegated authority can reference it.
 
@@ -468,10 +470,13 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
     cluster's initial key: `DEV_K1` on a local or flow cluster, the generated bios key under `SSM`.
     Against external outposts the key is required and `DEV_K1` is refused **(production: the
     governance-held panic key)**.
-28. **Permission RAM** — `sysio::setacctram({account:"sysio.andon", ram_bytes:<current limit + 10400>})` —
+28. **Permission RAM** — `sysio::setacctram({account:"sysio.andon", ram_bytes:<current limit + 10688>})` —
     `[sysio@active]`. `setacctram` sets an absolute limit, so the tooling reads the account's current
     `ram_quota` and adds the grant. Fund the native permission and link rows before creating them: the
     chain bills them to `sysio.andon`, and the contract deployment's RAM gift covers code/ABI only.
+    The 10688 bytes are the 10400 the two permissions, their delegates and the `pull` / `clear` links
+    need, plus 288 for the two `permission_link_object` rows of the account-creation links: each row
+    bills 144 bytes (40 fixed + 3 indices × 32, aligned to 16).
 29. **Delegate and link each action**, first `pull`, then `clear`. For each `permission`:
     - `sysio::updateauth({account:"sysio.andon", permission, parent:"active", auth:{threshold:1,
       keys:[], accounts:[{permission:{actor:"andon.panic",permission:"active"},weight:1},
@@ -479,9 +484,15 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
       Sort the authority's accounts by chain name value when substituting a production panic account.
     - `sysio::linkauth({account:"sysio.andon", code:"sysio.andon", type:permission,
       requirement:permission})` — `[sysio.andon@active]`.
+29b. **Link the account-creation actions**, first `pullacct`, then `clearacct`. No new permission:
+    `sysio::linkauth({account:"sysio.andon", code:"sysio.andon", type:"pullacct", requirement:"pull"})`
+    and `sysio::linkauth({account:"sysio.andon", code:"sysio.andon", type:"clearacct",
+    requirement:"clear"})`, each `[sysio.andon@active]` (the clio equivalents are
+    `set action permission sysio.andon sysio.andon pullacct pull` and `... clearacct clear`).
 
 The panic account signs with its own key but declares `[sysio.andon@pull]` for `pull({reason})` and
-`[sysio.andon@clear]` for `clear({note})`. Governance is also delegated in both authorities and retains
+`[sysio.andon@clear]` for `clear({note})`; the same permissions authorize `pullacct({reason})` and
+`clearacct({note})`. Governance is also delegated in both authorities and retains
 control through the parent `active` permission. Inspect both authorities and action links with
 `clio get account sysio.andon` before traffic begins.
 

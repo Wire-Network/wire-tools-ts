@@ -583,7 +583,8 @@ so no node owner can claim them, since a claim of an existing account is rejecte
 with an `active` nothing satisfies),
 `PanicAccount` + `EmergencyStop` (the panic account
 `Constants.PANIC_ACCOUNT`, then native `pull`/`clear` permissions and action links
-on `sysio.andon`, whose RAM a `sysio`-signed `setacctram` covers), `JudgeAccount` +
+on `sysio.andon`, plus the account-creation cord's `pullacct`/`clearacct` links to those same `pull`/`clear`
+permissions, whose RAM a `sysio`-signed `setacctram` covers), `JudgeAccount` +
 `BondRulings` (the judge account `Constants.JUDGE_ACCOUNT`, then native
 `rslvvalid`/`rslvinvalid` permissions and action links on `sysio.bond`; a ruling step
 declares its linked permission, which the judge or `sysio@active` satisfies) and
