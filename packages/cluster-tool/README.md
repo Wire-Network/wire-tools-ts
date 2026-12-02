@@ -633,12 +633,12 @@ Persisted shapes + their validated codecs live in `@wireio/cluster-tool-shared`
 schema behind `SchemaCodec.create<T>(schema)`).
 
 A flow is a `FlowScenario` composed onto the same engine via
-`FlowCLI.create(<Name>Scenario).run()`. See the 15 `flow-*` packages —
+`FlowCLI.create(<Name>Scenario).run()`. See the `flow-*` packages —
 `flow-batch-operator-slashing`, `flow-batch-operator-termination`,
 `flow-emergency-stop`, `flow-emissions-soak`, `flow-governance-handoff`,
 `flow-liq-syndication`, `flow-liq-yield`, `flow-node-owner-nft`,
 `flow-operator-collateral-deposit`,
-`flow-producer-registration`, `flow-syndication-challenge`,
+`flow-producer-registration`, `flow-solana-spl-custody`, `flow-syndication-challenge`,
 `flow-syndication-plugin-underwriting`, `flow-syndication-plugin-underwriting-cap`,
 `flow-syndication-rate-limit`,
 `flow-syndication-underwriting` — for end-to-end examples.

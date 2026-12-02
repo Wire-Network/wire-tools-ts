@@ -271,6 +271,22 @@ describe("confirmSignature", () => {
     ).resolves.toBeUndefined()
   })
 
+  it("waits for finalized status when the connection requires finality", async () => {
+    const finalized = SolanaClient.ConfirmationStatus.finalized
+    const getCommitment = jest.spyOn(connection, "commitment", "get").mockReturnValue(finalized)
+    statusSpy = jest.spyOn(connection, "getSignatureStatus")
+      .mockResolvedValueOnce(response(SolanaClient.ConfirmationStatus.confirmed, "rolled-back error"))
+      .mockResolvedValueOnce(response(SolanaClient.ConfirmationStatus.confirmed))
+      .mockResolvedValueOnce(response(finalized))
+    try {
+      await expect(confirmSignature(connection, "sig", "test", { intervalMs: 1 }))
+        .resolves.toBeUndefined()
+      expect(statusSpy).toHaveBeenCalledTimes(3)
+    } finally {
+      getCommitment.mockRestore()
+    }
+  })
+
   it("throws when the tx reports an error", async () => {
     mockStatus("processed", "tx-error")
     await expect(

@@ -12,7 +12,8 @@ const ProbeTimeoutMs = 3_000
 const Flows = [
   "flow-ethereum-round-trip",
   "flow-batch-relay-restart",
-  "flow-batch-roster-replacement"
+  "flow-batch-roster-replacement",
+  "flow-solana-spl-custody"
 ]
 
 // The real executable must terminate after its report, even when a client or
@@ -28,7 +29,8 @@ Module._load = request => {
   }})}}
   if (request.endsWith("Scenario.js")) return {
     EthereumHappyScenario: Scenario,
-    BatchRelayRestartScenario: Scenario, BatchRosterReplacementScenario: Scenario
+    BatchRelayRestartScenario: Scenario, BatchRosterReplacementScenario: Scenario,
+    SolanaSplCustodyScenario: Scenario
   }
   throw new Error("Unexpected executable dependency: " + request)
 }

@@ -83,12 +83,13 @@ export namespace SolanaOutpostTarget {
    *   build), or the program keypair is absent.
    */
   export function fromContext<C extends ClusterBuildContext>(
-    ctx: C
+    ctx: C,
+    commitment?: SolanaClient.FinalityOptions["commitment"]
   ): SolanaOutpostTarget {
     const { solanaPath, externalOutposts } = ctx.config,
       external = externalOutposts?.solana
     return {
-      connection: ctx.solana.connection,
+      connection: (commitment === SolanaClient.ConfirmationStatus.finalized ? ctx.finalizedSolana : ctx.solana).connection,
       solanaPath,
       programId:
         external?.programId != null

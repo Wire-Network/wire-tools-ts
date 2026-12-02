@@ -1264,7 +1264,10 @@ export namespace SolanaLiqSyndicationTool {
     transaction.recentBlockhash = blockhash
     const signed = await signer.signTransaction(transaction),
       signature = await connection.sendRawTransaction(signed.serialize(), {
-        skipPreflight: false
+        skipPreflight: false,
+        ...(connection.commitment === SolanaClient.ConfirmationStatus.finalized
+          ? { preflightCommitment: connection.commitment }
+          : {})
       })
     await confirmSignature(connection, signature, label)
     return signature
@@ -1631,7 +1634,7 @@ export namespace SolanaLiqSyndicationTool {
   // ── Step: SOL → liqSOL deposit (`liqsol_core::sol_to_liqsol`) ────────────
 
   /** Input for {@link planDepositForLiqsol} — one `sol_to_liqsol` write. */
-  export interface DepositForLiqsolInput extends StepInput {
+  export interface DepositForLiqsolInput extends StepInput, SolanaClient.FinalityOptions {
     readonly kind: "SolanaLiqSyndicationTool.DepositForLiqsolInput"
     /** Durable handle of the depositing user's persisted keypair. */
     readonly userName: string
@@ -1666,7 +1669,7 @@ export namespace SolanaLiqSyndicationTool {
     actor: Report.Actor,
     name: string,
     description: string,
-    options: ClusterBuildStepOptions,
+    options: ClusterBuildStepOptions & SolanaClient.FinalityOptions,
     userName: string,
     lamports: bigint,
     ephemeralStakeSeed: number = nextEphemeralStakeSeed(userName)
@@ -1680,7 +1683,8 @@ export namespace SolanaLiqSyndicationTool {
         kind: "SolanaLiqSyndicationTool.DepositForLiqsolInput",
         userName,
         lamports,
-        ephemeralStakeSeed
+        ephemeralStakeSeed,
+        ...(options.commitment == null ? {} : { commitment: options.commitment })
       },
       runDepositForLiqsol
     )
@@ -1886,8 +1890,9 @@ export namespace SolanaLiqSyndicationTool {
     // `sol_to_liqsol` reaches `deposit_to_reserve`, the one stake-touching
     // instruction of the six this tool drives — so it is the one that has to
     // stand off the runtime's epoch-rewards window.
-    await waitForEpochRewardsIdle(ctx, label)
-    await submitWithEpochRewardsRetry(ctx, label, () =>
+    const target = input.commitment == null ? ctx : SolanaOutpostTarget.fromContext(ctx, input.commitment)
+    await waitForEpochRewardsIdle(target, label)
+    await submitWithEpochRewardsRetry(target, label, () =>
       sendDeposit(ctx, input, label)
     )
   }
@@ -1952,7 +1957,7 @@ export namespace SolanaLiqSyndicationTool {
     const user = solanaSignerFromKeypair(
         SolanaFundingTool.loadKeypair(ctx.config.dataPath, input.userName)
       ),
-      target = SolanaOutpostTarget.fromContext(ctx),
+      target = SolanaOutpostTarget.fromContext(ctx, input.commitment),
       transaction = await depositForLiqsolTransaction(
         target,
         user,
@@ -2005,7 +2010,7 @@ export namespace SolanaLiqSyndicationTool {
   // ── Step: launch-state flip (`liqsol_core::set_wire_state`) ──────────────
 
   /** Input for {@link planSetWireState} — one `set_wire_state` admin write. */
-  export interface SetWireStateInput extends StepInput {
+  export interface SetWireStateInput extends StepInput, SolanaClient.FinalityOptions {
     readonly kind: "SolanaLiqSyndicationTool.SetWireStateInput"
     /** The launch state to move `GlobalState` to. */
     readonly wireState: WireState
@@ -2029,7 +2034,7 @@ export namespace SolanaLiqSyndicationTool {
     actor: Report.Actor,
     name: string,
     description: string,
-    options: ClusterBuildStepOptions,
+    options: ClusterBuildStepOptions & SolanaClient.FinalityOptions,
     wireState: WireState
   ): ClusterBuildStep<C, SetWireStateInput> {
     return ClusterBuildStep.create<C, SetWireStateInput>(
@@ -2037,7 +2042,9 @@ export namespace SolanaLiqSyndicationTool {
       name,
       description,
       options,
-      { kind: "SolanaLiqSyndicationTool.SetWireStateInput", wireState },
+      { kind: "SolanaLiqSyndicationTool.SetWireStateInput", wireState,
+        ...(options.commitment == null ? {} : { commitment: options.commitment })
+      },
       runSetWireState
     )
   }
@@ -2054,7 +2061,8 @@ export namespace SolanaLiqSyndicationTool {
     // otherwise submit a transition the program reverts with
     // `InvalidWireState` — a revert that reads as a program fault when it is
     // really "this cluster is already past that point".
-    const current = await readWireState(ctx)
+    const target = SolanaOutpostTarget.fromContext(ctx, input.commitment)
+    const current = await readWireState(target)
     Assert.ok(
       current !== input.wireState,
       `SolanaLiqSyndicationTool.planSetWireState: the outpost is ALREADY in ${input.wireState} — ` +
@@ -2069,7 +2077,6 @@ export namespace SolanaLiqSyndicationTool {
     const admin = solanaSignerFromKeypair(
         SolanaFundingTool.loadDeployerKeypair(ctx.config.dataPath)
       ),
-      target = SolanaOutpostTarget.fromContext(ctx),
       pdas = deriveBasePdas(target.solanaPath, target.programId),
       program = loadLiqsolProgram(target, admin),
       transaction = await program.methods
@@ -2087,7 +2094,7 @@ export namespace SolanaLiqSyndicationTool {
   // ── Step: map the liq token code (`liqsol_core::set_token_address`) ──────
 
   /** Input for {@link planSetLiqTokenAddress} — one `set_token_address` admin write. */
-  export interface SetLiqTokenAddressInput extends StepInput {
+  export interface SetLiqTokenAddressInput extends StepInput, SolanaClient.FinalityOptions {
     readonly kind: "SolanaLiqSyndicationTool.SetLiqTokenAddressInput"
     /** SlugName-packed depot `token_code` the outpost's liqSOL mint registers under. */
     readonly tokenCode: bigint
@@ -2116,7 +2123,7 @@ export namespace SolanaLiqSyndicationTool {
     actor: Report.Actor,
     name: string,
     description: string,
-    options: ClusterBuildStepOptions,
+    options: ClusterBuildStepOptions & SolanaClient.FinalityOptions,
     tokenCode: bigint
   ): ClusterBuildStep<C, SetLiqTokenAddressInput> {
     return ClusterBuildStep.create<C, SetLiqTokenAddressInput>(
@@ -2124,7 +2131,9 @@ export namespace SolanaLiqSyndicationTool {
       name,
       description,
       options,
-      { kind: "SolanaLiqSyndicationTool.SetLiqTokenAddressInput", tokenCode },
+      { kind: "SolanaLiqSyndicationTool.SetLiqTokenAddressInput", tokenCode,
+        ...(options.commitment == null ? {} : { commitment: options.commitment })
+      },
       runSetLiqTokenAddress
     )
   }
@@ -2139,7 +2148,7 @@ export namespace SolanaLiqSyndicationTool {
     const admin = solanaSignerFromKeypair(
         SolanaFundingTool.loadDeployerKeypair(ctx.config.dataPath)
       ),
-      target = SolanaOutpostTarget.fromContext(ctx),
+      target = SolanaOutpostTarget.fromContext(ctx, input.commitment),
       pdas = deriveBasePdas(target.solanaPath, target.programId),
       program = loadLiqsolProgram(target, admin),
       transaction = await program.methods

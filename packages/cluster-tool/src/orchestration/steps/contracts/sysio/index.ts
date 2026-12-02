@@ -13,6 +13,7 @@ import { MsigContractSteps } from "./MsigContractSteps.js"
 import { OpregContractSteps } from "./OpregContractSteps.js"
 import { RoaContractSteps } from "./RoaContractSteps.js"
 import { SwapContractSteps } from "./SwapContractSteps.js"
+import { CustContractSteps } from "./CustContractSteps.js"
 import { SyndContractSteps } from "./SyndContractSteps.js"
 import { SystemContractSteps } from "./SystemContractSteps.js"
 import { TokenContractSteps } from "./TokenContractSteps.js"
@@ -41,6 +42,7 @@ export namespace SysioContractSteps {
   export import roa = RoaContractSteps
   export import swap = SwapContractSteps
   export import synd = SyndContractSteps
+  export import cust = CustContractSteps
   export import system = SystemContractSteps
   export import token = TokenContractSteps
   export import tokens = TokensContractSteps

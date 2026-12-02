@@ -111,6 +111,11 @@ export class SolanaClient {
 }
 
 export namespace SolanaClient {
+  /** Opt a Solana step into finalized reads and transaction confirmation. */
+  export interface FinalityOptions {
+    readonly commitment?: ConfirmationStatus.finalized
+  }
+
   /**
    * Default commitment for every harness-created `Connection` (and anchor
    * provider). `finalized` slows every RPC round-trip; `processed` lets polls

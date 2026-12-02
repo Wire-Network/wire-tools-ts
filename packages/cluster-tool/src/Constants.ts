@@ -193,6 +193,7 @@ export namespace Constants {
     "sysio.andon",
     "sysio.bond",
     "sysio.synd",
+    "sysio.cust",
     "sysio.councl",
     NODE_OWNERS_AUTHORITY,
     COUNCIL_AUTHORITY,
@@ -595,6 +596,7 @@ export namespace Constants {
     "sysio.andon": "contracts/sysio.andon",
     "sysio.bond": "contracts/sysio.bond",
     "sysio.synd": "contracts/sysio.synd",
+    "sysio.cust": "contracts/sysio.cust",
     "sysio.councl": "contracts/sysio.councl"
   } as const
 
@@ -616,7 +618,8 @@ export namespace Constants {
     "sysio.swap",
     "sysio.liq",
     "sysio.bond",
-    "sysio.synd"
+    "sysio.synd",
+    "sysio.cust"
   ] as const
 
   /** Plugins loaded on a batch-operator node. */

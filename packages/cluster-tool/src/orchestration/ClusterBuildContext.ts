@@ -46,8 +46,10 @@ export class ClusterBuildContext<
    */
   readonly completedPhases: Report.Phase[] = []
 
+  private irreversibleWireClient: WireClient | null = null
   private wireClient: WireClient | null = null
   private ethereumClient: EthereumClient | null = null
+  private finalizedSolanaClient: SolanaClient | null = null
   private solanaClient: SolanaClient | null = null
 
   constructor(
@@ -76,6 +78,19 @@ export class ClusterBuildContext<
     }))
   }
 
+  /** Query the irreversible state of a batch operator using its registered HTTP binding. */
+  get irreversibleWire(): WireClient {
+    const { address, ports } = this.config.bind.nodeop
+    const [operator] = ports.batch
+    Assert.ok(operator, "Irreversible WIRE reads need a batch operator")
+    return (this.irreversibleWireClient ??= new WireClient({
+      clusterPath: this.config.clusterPath,
+      binary: this.config.executables.clio,
+      nodeopUrl: toURL(operator.http, toDialAddress(address)),
+      kiodUrl: null
+    }))
+  }
+
   /**
    * The Ethereum client, bound to the cluster's anvil RPC. Refused under an
    * external-outpost config: that config is trusted and the harness never
@@ -101,17 +116,29 @@ export class ClusterBuildContext<
    * Refused under an external-outpost config, like {@link ethereum}.
    */
   get solana(): SolanaClient {
+    return (this.solanaClient ??= this.createSolanaClient())
+  }
+
+  /** The same registered validator RPC, with finalized reads as its default. */
+  get finalizedSolana(): SolanaClient {
+    return (this.finalizedSolanaClient ??= this.createSolanaClient(
+      SolanaClient.ConfirmationStatus.finalized
+    ))
+  }
+
+  private createSolanaClient(commitment = SolanaClient.DefaultCommitment): SolanaClient {
     Assert.ok(
       this.config.externalOutposts == null,
       "ClusterBuildContext.solana: the harness never contacts an external Solana outpost"
     )
-    return (this.solanaClient ??= new SolanaClient(
+    return new SolanaClient(
       toURL(
         this.config.bind.solana.ports.http,
         toDialAddress(this.config.bind.solana.address)
       ),
-      new SolanaWallet(Keypair.generate())
-    ))
+      new SolanaWallet(Keypair.generate()),
+      commitment
+    )
   }
 
   /**

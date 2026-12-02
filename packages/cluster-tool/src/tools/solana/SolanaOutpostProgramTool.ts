@@ -263,7 +263,7 @@ export namespace SolanaOutpostProgramTool {
     programId?: PublicKey
   ): anchor.Program<anchor.Idl> {
     const provider = new anchor.AnchorProvider(connection, wallet, {
-      commitment: SolanaClient.DefaultCommitment
+      commitment: connection.commitment ?? SolanaClient.DefaultCommitment
     })
     return new anchor.Program(
       readIdlAt(solanaPath, ProgramName, programId),
