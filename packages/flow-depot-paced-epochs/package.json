@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-depot-paced-epochs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "commonjs",
   "description": "Flow: each outpost chain's epochs are paced by the depot — an idle chain stays put, traffic makes it due, a strict majority decides at once, and a late delivery inside the window is credited",

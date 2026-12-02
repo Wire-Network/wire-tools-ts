@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-syndication-plugin-underwriting-recovery",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "commonjs",
   "description": "An offline underwriter recovers after Solana prunes the original envelope digest",

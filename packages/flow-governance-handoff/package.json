@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-governance-handoff",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "commonjs",
   "description": "Flow: tier-1 node owners take sysio through sysio.nodes, govern it by msig, absorb a late owner, then hand it to a stand-in council",
