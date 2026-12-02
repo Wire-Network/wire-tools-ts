@@ -2,6 +2,7 @@ import { uniq } from "lodash"
 import { NestedError, type NestedErrorContext } from "@wireio/shared"
 import {
   ABI,
+  type Checksum256,
   contracts,
   SignedTransaction,
   SysioContracts,
@@ -30,7 +31,9 @@ const { msig } = contracts.sysio
  * Every action is built by sdk-core's msig builders (`contracts.sysio.msig`):
  * `propose` declares `{proposer, sysio.payer}` ahead of the proposer's own
  * permission, so the proposer pays the CPU and NET of carrying the proposed
- * transaction, and the builders encode the proposed transaction whole.
+ * transaction, and the builders encode the proposed transaction whole. Every
+ * `approve` names the proposal's contents by their hash, which the contract
+ * checks against the proposal.
  */
 export namespace MsigContractSteps {
   /**
@@ -148,21 +151,41 @@ export namespace MsigContractSteps {
     })
   }
 
-  /** Input for {@link planApprove} — the generated `sysio.msig::approve` data. */
+  /**
+   * The generated `sysio.msig::approve` data with its `proposal_hash`
+   * optional: an approval planned before its proposal exists leaves it out,
+   * and {@link runApprove} names the proposal's contents when it runs.
+   */
+  export interface ApproveData extends Omit<
+    SysioContracts.SysioMsigApproveAction,
+    "proposal_hash"
+  > {
+    /**
+     * The sha256 of the proposed transaction (its transaction ID) the
+     * approval names. Authoritative when given; when absent, the hash of the
+     * proposal on chain when the step runs.
+     */
+    proposal_hash?: SysioContracts.SysioMsigApproveAction["proposal_hash"]
+  }
+
+  /** Input for {@link planApprove} — one `sysio.msig::approve`. */
   export interface ApproveInput extends StepInput {
     readonly kind: "MsigContractSteps.ApproveInput"
-    /** The proposal and the approving permission, which signs. */
-    readonly data: SysioContracts.SysioMsigApproveAction
+    /** The proposal, the approving permission, which signs, and the contents it names. */
+    readonly data: ApproveData
   }
 
   /**
-   * `sysio.msig::approve` — record `data.level`'s approval of the proposal.
+   * `sysio.msig::approve` — record `data.level`'s approval of the proposal's
+   * contents. The contract refuses an approval whose hash does not name the
+   * contents the proposal holds.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
    * @param description - One-line description.
    * @param options - Step option overrides.
-   * @param data - The proposer, the proposal's name and the approving permission.
+   * @param data - The proposer, the proposal's name, the approving permission
+   *   and, optionally, the hash of the contents approved.
    * @returns The definition step.
    */
   export function planApprove<C extends ClusterBuildContext = ClusterBuildContext>(
@@ -170,7 +193,7 @@ export namespace MsigContractSteps {
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
-    data: SysioContracts.SysioMsigApproveAction
+    data: ApproveData
   ): ClusterBuildStep<C, ApproveInput> {
     return ClusterBuildStep.create<C, ApproveInput>(
       actor,
@@ -183,7 +206,10 @@ export namespace MsigContractSteps {
   }
 
   /**
-   * Named runner — ONE `sysio.msig::approve`, signed by the approving permission.
+   * Named runner — ONE `sysio.msig::approve`, signed by the approving
+   * permission. It names the contents in `input.data.proposal_hash`, or, when
+   * that is absent, the proposal's contents as it reads them now
+   * ({@link readProposalHash}).
    *
    * @param ctx - The build context.
    * @param input - The approval.
@@ -195,11 +221,41 @@ export namespace MsigContractSteps {
     signal: AbortSignal
   ): Promise<void> {
     signal.throwIfAborted()
-    const { proposer, proposal_name: proposalName, level, proposal_hash: proposalHash } =
-      input.data
+    const {
+      proposer,
+      proposal_name: proposalName,
+      level,
+      proposal_hash: proposalHash = await readProposalHash(ctx.wire, input.data)
+    } = input.data
+    signal.throwIfAborted()
+    log.info(
+      `${level.actor}@${level.permission} approves ${proposer}/${proposalName} at ${proposalHash}`
+    )
     await ctx.wire.invokeTransaction(
       msig.buildApproveAction({ proposer, proposalName, level, proposalHash })
     )
+  }
+
+  /**
+   * The hash that names the contents of `data`'s proposal as it stands on
+   * chain: sdk-core's `MsigClient` reads the proposal whole (`getproposal`,
+   * or its tables) and `assertProposalHash` returns the hash of its packed
+   * transaction once it equals the proposal's `trx_hash`.
+   *
+   * @param wire - The WIRE client.
+   * @param data - The approval, naming the proposer and the proposal.
+   * @returns The proposed transaction's ID.
+   * @throws Error when the proposal, its packed transaction or its `trx_hash`
+   *   is missing, or the bytes do not match the `trx_hash`.
+   */
+  async function readProposalHash(
+    wire: WireClient,
+    data: ApproveData
+  ): Promise<Checksum256> {
+    const proposal = await new msig.MsigClient({
+      client: wire.api
+    }).getProposal(data.proposer, data.proposal_name)
+    return msig.assertProposalHash(proposal)
   }
 
   /** Input for {@link planExec} — the generated `sysio.msig::exec` data. */
