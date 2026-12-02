@@ -34,7 +34,7 @@ import {
   type ClusterBuildStepOptions
 } from "../ClusterBuildStep.js"
 import { ClusterConfigProvider } from "../../config/ClusterConfigProvider.js"
-import { Constants, ProtocolTiming } from "../../Constants.js"
+import { Constants } from "../../Constants.js"
 import { WireSyndicationTool } from "../../tools/wire/WireSyndicationTool.js"
 import { SolanaFundingTool } from "../../tools/solana/SolanaFundingTool.js"
 import { ContractSteps } from "./ContractSteps.js"
