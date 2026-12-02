@@ -34,6 +34,22 @@ sudo apt-get install -y \
 
 `openjdk-21-jre-headless` runs the ANTLR parser generator of wire-sysio's query engine plugin at build time.
 
+Install the matching LLVM, Clang, and LLD 23.1 packages for the CDT source build
+from the [LLVM APT repository](https://apt.llvm.org/). Sysio uses the Clang 18
+packages from the preceding step.
+
+```bash
+. /etc/os-release
+sudo mkdir -p /usr/share/keyrings
+sudo curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /usr/share/keyrings/apt-llvm.asc
+suite="llvm-toolchain-${VERSION_CODENAME}-23"
+printf 'deb [signed-by=/usr/share/keyrings/apt-llvm.asc] https://apt.llvm.org/%s/ %s main\n' \
+  "$VERSION_CODENAME" "$suite" | sudo tee /etc/apt/sources.list.d/apt-llvm.list >/dev/null
+sudo apt-get update
+sudo apt-get install -y -t "$suite" \
+  clang-23 llvm-23-dev libclang-23-dev libclang-rt-23-dev lld-23 patchelf
+```
+
 ### 1.2 Toolchains (one-time)
 
 Install only what's missing. The Solana / Anchor / Rust versions are pinned by `wire-solana`
@@ -81,6 +97,9 @@ anchor --version   # anchor-cli 0.31.0
 node --version     # must be >= 24.9
 pnpm --version     # 10.x
 clang-18 --version
+clang-23 --version
+llvm-config-23 --version
+wasm-ld-23 --version
 cmake --version
 ninja --version
 ```
@@ -153,16 +172,16 @@ local prefix that `wire-sysio` is pointed at.
 cd "$WIRE_ROOT/wire-cdt"
 ./vcpkg/bootstrap-vcpkg.sh       # one-time
 
-cmake -S . -B build/release -G Ninja \
+CC=/usr/bin/clang-23 CXX=/usr/bin/clang++-23 cmake -S . -B build/release -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_CCACHE=ON \
-    -DCMAKE_C_COMPILER="$CC" \
-    -DCMAKE_CXX_COMPILER="$CXX" \
+    -DCMAKE_C_COMPILER=/usr/bin/clang-23 \
+    -DCMAKE_CXX_COMPILER=/usr/bin/clang++-23 \
     -DCMAKE_TOOLCHAIN_FILE="$PWD/vcpkg/scripts/buildsystems/vcpkg.cmake" \
     -DCMAKE_INSTALL_PREFIX="$WIRE_ROOT/wire-install" \
     -DCMAKE_PREFIX_PATH="$WIRE_ROOT/wire-install"
 
-cmake --build build/release -j"$NUM_JOBS"
+CC=/usr/bin/clang-23 CXX=/usr/bin/clang++-23 cmake --build build/release -j"$NUM_JOBS"
 cmake --install build/release
 ```
 
