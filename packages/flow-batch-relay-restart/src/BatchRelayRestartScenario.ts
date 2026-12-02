@@ -90,8 +90,8 @@ export class BatchRelayRestartScenario extends EthereumRoundTripScenario {
 /** Relay selection for the interruption. */
 export namespace BatchRelayRestartScenario {
   /**
-   * Select every planned relay: the window seats at least two groups, each with its own relay, and the
-   * interruption stops them all, so none delivers while the payout waits.
+   * Select every planned relay: the interruption stops them all, so none delivers while the payout
+   * waits.
    * @param ctx - The live cluster context and its deployed chain clients.
    * @returns The planned relay nodes.
    */

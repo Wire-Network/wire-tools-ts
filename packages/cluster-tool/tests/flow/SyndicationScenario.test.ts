@@ -160,7 +160,8 @@ describe("syndication scenario accounting", () => {
         current_batch_op_group: 0,
         batch_op_groups: [],
         is_paused: false,
-        previous_group: []
+        previous_group: [],
+        next_group: []
       })
     jest.spyOn(ctx.wire, "getSysioContract").mockReturnValue(contract as never)
     jest.spyOn(contract.tables.epochstate, "query").mockResolvedValue({

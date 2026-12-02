@@ -150,6 +150,23 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
     expect(seated).not.toContain(producer.ethereum.address)
   })
 
+  it("seats the default fixed schedule as ONE group of every batch operator", () => {
+    const ctx = context({ batchOperatorCount: 3 }),
+      addresses = seedBatchOperators(ctx),
+      roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
+    expect(roster.groups).toHaveLength(1)
+    expect([...roster.groups[0]].sort()).toEqual([...addresses].sort())
+  })
+
+  it("leaves a standby past a fixed schedule's one group OUT of the roster", () => {
+    const ctx = context({ batchOperatorCount: 4, operatorsPerEpoch: 3 }),
+      addresses = seedBatchOperators(ctx),
+      roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
+    expect(roster.groups).toHaveLength(1)
+    expect(roster.groups[0]).toHaveLength(3)
+    expect(roster.groups[0]).not.toContain(addresses[3])
+  })
+
   it("sizes group 0 by the depot's operators-per-epoch (the consensus threshold)", () => {
     // `OPPInbound` derives its threshold from `batchOpGroups[0].length`, so a
     // group 0 wider than the depot's active group would demand deliveries that
@@ -287,7 +304,8 @@ describe("Steps.ethereumOutpost.runOppBootstrap", () => {
       current_batch_op_group: 1,
       batch_op_groups: [["acct.aaaaa"], ["acct.bbbbb"]],
       is_paused: false,
-      previous_group: []
+      previous_group: [],
+      next_group: []
     }
   }
 

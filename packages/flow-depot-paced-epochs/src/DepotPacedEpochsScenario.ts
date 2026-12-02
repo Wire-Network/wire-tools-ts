@@ -59,6 +59,7 @@ export class DepotPacedEpochsScenario extends FlowScenario {
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     batchOperatorCount: Constants.BatchOperatorCount,
+    batchOpGroups: Constants.BatchOperatorGroupCount,
     // The imported LIQSOL is what the redeemer desyndicates: the depot-queued traffic to Solana.
     enableMockSyndicationImport: true
   }

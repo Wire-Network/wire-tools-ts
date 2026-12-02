@@ -576,7 +576,8 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
           current_batch_op_group: 0,
           batch_op_groups: [],
           is_paused: false,
-          previous_group: []
+          previous_group: [],
+          next_group: []
         }) as Awaited<ReturnType<typeof Steps.contracts.sysio.epoch.readEpochStates>>[OutpostChainCodename]
     jest
       .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")

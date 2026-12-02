@@ -155,7 +155,8 @@ function epochState(epochIndex, groups = [["batchop.d"], Group, Following], curs
     current_batch_op_group: cursor,
     batch_op_groups: groups,
     is_paused: false,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 

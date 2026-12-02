@@ -16,8 +16,8 @@
  * chain whose `due_at` does not read — unknown, never treated as idle; then `u` while its
  * current epoch is still undecided. `qreports=` lists each chain's backlog reports in its
  * current epoch (`sysio.msgch::qreports`): the reporters `r` over the seats `s` of its group on
- * duty, then `+r/s` for the next group of its window, which reports too, counting only members
- * that are ACTIVE and not EVICTED from the chain; reports from a strict majority of one group's
+ * duty, then `+r/s` for its next group (the window's, or the group a fixed schedule announced), which
+ * reports too, counting only members that are ACTIVE and not EVICTED from the chain; reports from a strict majority of one group's
  * seats record the chain's traffic, the two groups' never adding up; `?` while unknown)
  * plus `NOISE-TAIL:` / `FAIL-TAIL:` quote lines whenever those deltas are
  * positive. Everything derivable derives from `<cluster-path>/cluster-config.json`
@@ -1048,16 +1048,19 @@ export function chainGroupOnDuty(state) {
 }
 
 /**
- * A chain's next group: `epochstate.batch_op_groups[current_batch_op_group + 1]`, the group the next
- * advance puts on duty, whose backlog reports `sysio.msgch` tallies over its own seats.
+ * A chain's next group, the group the next advance puts on duty, whose backlog reports
+ * `sysio.msgch` tallies over its own seats: `epochstate.batch_op_groups[current_batch_op_group + 1]`
+ * on a rotating window, else the group a fixed schedule announced (`epochstate.next_group`).
  *
  * @param {object} state the chain's epoch row.
- * @return {string[] | null} the group's accounts, one per seat, or null when the window holds none.
+ * @return {string[] | null} the group's accounts, one per seat, or null when there is none.
  */
 export function chainNextGroup(state) {
   const cursor = state?.current_batch_op_group,
-    group = Number.isInteger(cursor) ? state?.batch_op_groups?.[cursor + 1] : undefined
-  return Array.isArray(group) ? group : null
+    windowGroup = Number.isInteger(cursor) ? state?.batch_op_groups?.[cursor + 1] : undefined,
+    announced = state?.next_group
+  if (Array.isArray(windowGroup)) return windowGroup
+  return Array.isArray(announced) && announced.length > 0 ? announced : null
 }
 
 /**
@@ -1126,7 +1129,7 @@ export function chainBacklogReports(reports, state, chain, eligible, group = cha
 /**
  * Every watched chain's current-epoch backlog reports, for the heartbeat line —
  * `ETHEREUM:2/3+0/3,SOLANA:0/3` (reporters / seats of the group on duty, then `+` those of the next
- * group when the window holds one, {@link chainBacklogReports}); `?` for an unknown count, and for a
+ * group when there is one, {@link chainNextGroup}, {@link chainBacklogReports}); `?` for an unknown count, and for a
  * chain before its genesis advance or without a row.
  *
  * @param {string[]} chains the watched chains.

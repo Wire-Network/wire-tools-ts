@@ -385,11 +385,12 @@ test("the dispute operators serve only the contested chain, and no schedule is r
   Assert.notEqual(Constants.RunningChain, Constants.ContestedChain)
 })
 
-test("the bootstrap shape is two groups of the dispute operators' size, the depot's floor", () => {
+test("the bootstrap shape is two groups of the dispute operators' size, the smallest rotating window", () => {
   const { scenario } = plannedBuild()
   Assert.equal(scenario.defaults.operatorsPerEpoch, Constants.DisputeOperators.length)
-  Assert.equal(scenario.defaults.batchOpGroups, MinBatchOperatorGroups)
-  Assert.equal(scenario.defaults.batchOperatorCount, MinBatchOperatorGroups * Constants.DisputeOperators.length)
+  Assert.equal(scenario.defaults.batchOpGroups, 2)
+  Assert.ok(scenario.defaults.batchOpGroups > MinBatchOperatorGroups)
+  Assert.equal(scenario.defaults.batchOperatorCount, 2 * Constants.DisputeOperators.length)
 })
 
 test("every miss rail runs at the loosest value the contract accepts", () => {
@@ -428,10 +429,10 @@ test("the ACTIVE flips start with headroom before the chain is due, then the nex
 })
 
 test("the kept-due advances are budgeted one effective contested-chain epoch per group, and one more", () => {
-  Assert.equal(Constants.GroupEpochBudget, MinBatchOperatorGroups + 1)
+  Assert.equal(Constants.GroupEpochBudget, Constants.DisputeBatchOperatorGroupCount + 1)
   Assert.equal(
     Constants.groupDeadlineMs(),
-    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, MinBatchOperatorGroups + 1)
+    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.DisputeBatchOperatorGroupCount + 1)
   )
 })
 

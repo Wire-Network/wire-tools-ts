@@ -34,44 +34,67 @@ describe("BatchOperatorSchedule.resolve", () => {
     })
 
   describe("derived shape (no overrides)", () => {
-    // groups = 3; assert(size % 2 == 1); total = groups * size — which admits
-    // exactly the ODD multiples of 3, where total lands ON the roster.
-    it.each([
-      [3, 1],
-      [9, 3],
-      [15, 5],
-      [21, 7]
-    ])("derives an exact odd size for a roster of %i → %i per group", (roster, size) => {
-      expect(resolve(roster)).toEqual({
-        operatorsPerEpoch: size,
-        batchOpGroups: 3,
-        batchOperatorMinimumActive: roster
-      })
-    })
-
-    it.each([1, 4, 5, 6, 7, 20])(
-      "rejects a roster of %i off the odd/3-divisible lattice",
+    // groups = 1, a fixed schedule; assert(size % 2 == 1); total = size — one
+    // group of the whole roster, so exactly the ODD rosters up to the group
+    // ceiling.
+    it.each([1, 3, 5, 7])(
+      "derives one group of the whole roster of %i",
       roster => {
-        expect(() => resolve(roster)).toThrow(/must be ODD and divisible by 3/)
+        expect(resolve(roster)).toEqual({
+          operatorsPerEpoch: roster,
+          batchOpGroups: MinBatchOperatorGroups,
+          batchOperatorMinimumActive: roster
+        })
       }
     )
 
-    it("names the escape hatch in the lattice error", () => {
+    it.each([2, 4, 6])("rejects an EVEN roster of %i", roster => {
+      expect(() => resolve(roster)).toThrow(
+        /batch-operator-count must be ODD and at most 7 — got/
+      )
+    })
+
+    it.each([9, 21])(
+      "rejects a roster of %i past the group ceiling",
+      roster => {
+        expect(() => resolve(roster)).toThrow(
+          /batch-operator-count must be ODD and at most 7 — got/
+        )
+      }
+    )
+
+    it("names the default and the escape hatch in the roster error", () => {
       expect(() => resolve(20)).toThrow(
-        /pass --operators-per-epoch OR --batch-op-groups to state a shape explicitly/
+        /the default schedule is one group of every batch operator; pass --operators-per-epoch OR --batch-op-groups to state a shape explicitly/
       )
     })
   })
 
   describe("explicit overrides", () => {
     // Review finding: an explicit shape must be held to what the DEPOT requires
-    // (total <= roster), not to the derived-path lattice — a roster of 6 with a
-    // 1 x 3 shape is legal and used to be rejected outright.
-    it("accepts a legal explicit shape on an off-lattice roster", () => {
+    // (total <= roster), not to the derived shape — a roster of 6 with a 1 x 3
+    // shape is legal and used to be rejected outright.
+    it("accepts a legal explicit shape on a roster the default cannot seat", () => {
       expect(resolve(6, 1, 3)).toEqual({
         operatorsPerEpoch: 1,
         batchOpGroups: 3,
         batchOperatorMinimumActive: 3
+      })
+    })
+
+    it("defaults an explicit size to one group, leaving the rest of the roster standing by", () => {
+      expect(resolve(4, 3)).toEqual({
+        operatorsPerEpoch: 3,
+        batchOpGroups: MinBatchOperatorGroups,
+        batchOperatorMinimumActive: 3
+      })
+    })
+
+    it("derives a rotating window from an explicit group COUNT", () => {
+      expect(resolve(9, undefined, 3)).toEqual({
+        operatorsPerEpoch: 3,
+        batchOpGroups: 3,
+        batchOperatorMinimumActive: 9
       })
     })
 
@@ -89,7 +112,7 @@ describe("BatchOperatorSchedule.resolve", () => {
       )
     })
 
-    it("keeps a derived size ODD when the group COUNT is off the lattice", () => {
+    it("keeps a derived size ODD when the roster does not divide by the group COUNT", () => {
       // 21 / 5 = 4.2 → floor 4 → down to 3; 3 x 5 = 15 ≤ 21.
       expect(resolve(21, undefined, 5)).toMatchObject({
         operatorsPerEpoch: 3,
@@ -140,13 +163,15 @@ describe("BatchOperatorSchedule.resolve", () => {
       )
     })
 
-    it("rejects a group count below MIN_BATCH_OP_GROUPS (2)", () => {
-      expect(() => resolve(21, 7, 1)).toThrow(
-        /batchOpGroups: batch-op-groups is below the depot floor of 2/
-      )
+    it("accepts one group, the fixed schedule, at the depot's floor", () => {
+      expect(resolve(21, 7, MinBatchOperatorGroups)).toEqual({
+        operatorsPerEpoch: 7,
+        batchOpGroups: 1,
+        batchOperatorMinimumActive: 7
+      })
     })
 
-    it("accepts a group count at MIN_BATCH_OP_GROUPS", () => {
+    it("accepts two groups, the smallest rotating window", () => {
       expect(resolve(21, 7, 2)).toEqual({
         operatorsPerEpoch: 7,
         batchOpGroups: 2,
@@ -177,10 +202,11 @@ describe("BatchOperatorSchedule.resolve", () => {
       }
     )
 
-    it("accepts the largest legal DERIVED roster (21 = 7 x 3)", () => {
-      expect(resolve(21)).toMatchObject({
+    it("accepts the largest legal DERIVED roster (one group of 7)", () => {
+      expect(resolve(MaxOperatorsPerEpoch)).toEqual({
         operatorsPerEpoch: 7,
-        batchOperatorMinimumActive: 21
+        batchOpGroups: 1,
+        batchOperatorMinimumActive: 7
       })
     })
 
@@ -209,9 +235,9 @@ describe("BatchOperatorSchedule.resolve", () => {
     it("pins the ceilings against the contract", () => {
       expect(MaxOperatorsPerEpoch).toBe(7)
       expect(MaxBatchOperatorGroups).toBe(8)
-      expect(MinBatchOperatorGroups).toBe(2)
+      expect(MinBatchOperatorGroups).toBe(1)
       expect(MaxScheduledBatchOperators).toBe(56)
-      expect(DefaultBatchOperatorGroupCount).toBe(3)
+      expect(DefaultBatchOperatorGroupCount).toBe(MinBatchOperatorGroups)
       expect(MaxBatchOperatorRoster).toBe(26)
     })
   })
@@ -221,7 +247,8 @@ describe("BatchOperatorSchedule.resolve", () => {
     // safeParse, and failures carry structured issue PATHS (not just prose).
     it("safeParses a legal shape into the inferred type", () => {
       const result = BatchOperatorScheduleSchema.safeParse({
-        batchOperatorCount: 21
+        batchOperatorCount: 21,
+        batchOpGroups: 3
       })
       expect(result.success).toBe(true)
       const schedule: BatchOperatorSchedule = result.data

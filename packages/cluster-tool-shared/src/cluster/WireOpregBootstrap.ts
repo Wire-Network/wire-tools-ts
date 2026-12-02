@@ -221,7 +221,8 @@ export const WireOpregBootstrapBatchOperatorGroupsSchema = z
       .min(1)
       .describe(
         "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): " +
-          "groups[k] serves the chain's epoch k + 1; each member is the accountName of a BATCH operator in operators"
+          "groups[k] serves the chain's epoch k + 1, and a fixed schedule's one group every epoch; " +
+          "each member is the accountName of a BATCH operator in operators"
       )
   })
   .describe("One outpost chain's initial batch-operator schedule, built by sysio.epoch::schbatchgps")

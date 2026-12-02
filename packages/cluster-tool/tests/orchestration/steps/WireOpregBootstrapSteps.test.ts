@@ -79,7 +79,8 @@ function epochStateRow(
     current_batch_op_group: 0,
     batch_op_groups: groups,
     is_paused: false,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 

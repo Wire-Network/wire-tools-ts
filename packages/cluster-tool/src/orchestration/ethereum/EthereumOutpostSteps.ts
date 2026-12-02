@@ -46,8 +46,9 @@ export namespace EthereumOutpostSteps {
    * of this deploy, precisely so the roster names the random keys the daemons
    * later sign `epochIn` with. Nothing derives an address ahead of its key.
    *
-   * Group `k` serves epoch `1 + k` and its length is that epoch's consensus
-   * threshold (WNE-27), so the grouping is sized by the depot's own
+   * Group `k` serves epoch `1 + k` (the one group of a fixed schedule serves
+   * every epoch) and its length is that epoch's consensus threshold (WNE-27),
+   * so the grouping is sized by the depot's own
    * `operators_per_epoch` / `batch_op_groups` from
    * {@link BatchOperatorSchedule.resolve}. Which operator lands in which group
    * is the depot's decision (`sysio.epoch::schbatchgps`), read back by the seed
@@ -277,7 +278,8 @@ export namespace EthereumOutpostSteps {
    * with — plus the slot the depot serves epoch 1 from. Mirrors
    * `SolanaOutpostSteps.resolveOppBootstrapSeed`, minus Solana's single-group
    * packet cap: `installInitialRoster` takes the whole window, so slot `k`
-   * serves epoch `1 + k` exactly as a delivered `BATCH_OPERATOR_GROUPS` would.
+   * serves epoch `1 + k`, and a fixed schedule's one group every epoch, exactly
+   * as a delivered `BATCH_OPERATOR_GROUPS` would.
    *
    * @param batchOperators - every provisioned batch operator (from `ctx.keyStore`).
    * @param window - the Ethereum chain's `epochstate.batch_op_groups` (account names per slot).

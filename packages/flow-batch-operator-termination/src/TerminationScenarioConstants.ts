@@ -36,6 +36,11 @@ export namespace TerminationScenarioConstants {
    */
   export const BatchOperatorCount = 9
   /**
+   * Groups of each chain's rotating window. The flow follows the operator into a
+   * window tail group and out of it again, which only a rotating window does.
+   */
+  export const BatchOperatorGroupCount = 3
+  /**
    * Override for `terminate_max_consecutive_misses`: a run of more than 2 missed
    * scheduled epochs of the missed chain evicts it by the consecutive rail.
    */

@@ -1116,7 +1116,7 @@ describe("ClusterConfigProvider", () => {
     })
   })
 
-  describe("resolve batch-operator roster lattice", () => {
+  describe("resolve batch-operator default roster", () => {
     let environment: ResolveEnvironment
 
     beforeEach(() => {
@@ -1137,26 +1137,26 @@ describe("ClusterConfigProvider", () => {
       }
     }
 
-    // NO accept case drives a full resolve here: a 21-operator topology claims
-    // ~50 ports under the host-global bind lock, which starves every other
-    // suite's resolve. The default roster's accept path is exercised by every
-    // other `resolve` test in this file, and the admissible lattice is covered
-    // lock-free in ClusterBuildDefaultsEpochShape.
+    // NO accept case drives a full resolve here: a 7-operator topology claims
+    // a cluster's worth of ports under the host-global bind lock, which starves
+    // every other suite's resolve. The default roster's accept path is exercised
+    // by every other `resolve` test in this file, and the admissible rosters are
+    // covered lock-free in ClusterBuildDefaultsEpochShape.
 
-    // 4/20 are even; 5/7 are odd but not 3-divisible; 6 is 3-divisible but even
-    // (an even quotient = an even group size, which breaks the strict-majority
-    // path-2 threshold). Every one used to bootstrap ~15 min and then revert in
-    // `schbatchgps` with "not enough available batch operators".
-    it.each([1, 4, 5, 7, 20])(
-      "rejects a roster of %i off the odd/3-divisible lattice",
+    // The default schedule is one group of the whole roster: 4/20 are even (an
+    // even group breaks the strict-majority threshold) and 9 is past the
+    // seven-member group ceiling. Each would bootstrap ~15 min and then revert
+    // in `sysio.epoch::setconfig`.
+    it.each([4, 9, 20])(
+      "rejects a roster of %i that one odd group cannot seat",
       async batchOperatorCount => {
         await expect(
           ClusterConfigProvider.resolve(rosterOptions(batchOperatorCount))
-        ).rejects.toThrow(/must be ODD and divisible by 3/)
+        ).rejects.toThrow(/must be ODD and at most 7/)
       }
     )
 
-    // The lattice constants themselves are pinned in BatchOperatorSchedule.test.ts.
+    // The schedule constants themselves are pinned in BatchOperatorSchedule.test.ts.
 
     // The explicit-shape acceptance case (`6` with a 1 x 3 shape) is covered
     // lock-free in BatchOperatorSchedule.test.ts — driving it through `resolve`

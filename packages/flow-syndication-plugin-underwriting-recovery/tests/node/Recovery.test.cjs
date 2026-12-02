@@ -80,10 +80,14 @@ test("pruned history authenticates only a newer accepted Solana checkpoint", () 
 test("every rotation retains a strict majority with the funded relay offline", () => {
   const schedule = BatchOperatorSchedule.resolve(new Scenario().defaults),
     liveInAffectedGroup = schedule.operatorsPerEpoch - Constants.FundedOperatorCount
-  Assert.equal(schedule.batchOpGroups, 3)
+  Assert.equal(schedule.batchOpGroups, Constants.BatchOperatorGroupCount)
   Assert.equal(schedule.operatorsPerEpoch, 3)
   Assert.ok(liveInAffectedGroup > schedule.operatorsPerEpoch / 2)
-  const undersized = BatchOperatorSchedule.resolve({ batchOperatorCount: 3 })
+  // The same rotation over three relays seats one per group, which the funded relay's outage leaves empty.
+  const undersized = BatchOperatorSchedule.resolve({
+    batchOperatorCount: 3,
+    batchOpGroups: Constants.BatchOperatorGroupCount
+  })
   Assert.ok(undersized.operatorsPerEpoch - Constants.FundedOperatorCount <= undersized.operatorsPerEpoch / 2)
 })
 

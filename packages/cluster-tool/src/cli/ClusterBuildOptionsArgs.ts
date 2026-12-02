@@ -35,6 +35,10 @@ import { match, P } from "ts-pattern"
 import type { Argv, Options as YargsOption } from "yargs"
 import { z } from "zod"
 import { Constants } from "../Constants.js"
+import {
+  MaxBatchOperatorRoster,
+  MaxOperatorsPerEpoch
+} from "../config/BatchOperatorSchedule.js"
 import type { ClusterBuildOptions } from "../config/ClusterBuildOptions.js"
 import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { QueryEngineConfigProvider } from "../config/QueryEngineConfigProvider.js"
@@ -556,7 +560,7 @@ export function buildOptionShape(
     producerCount: leaf(CliDefault.producerCount, "producer account count"),
     batchOperatorCount: leaf(
       CliDefault.batchOperatorCount,
-      "batch operator count — ODD and divisible by 3 (3, 9, 15, 21) unless --operators-per-epoch OR --batch-op-groups is given; max 26"
+      `batch operator count — ODD and at most ${MaxOperatorsPerEpoch} (one group of every batch operator) unless --operators-per-epoch OR --batch-op-groups is given; max ${MaxBatchOperatorRoster}`
     ),
     underwriterCount: leaf(CliDefault.underwriterCount, "underwriter count"),
     apiCount: leaf(
@@ -597,7 +601,7 @@ export function buildOptionShape(
     ),
     batchOpGroups: optionalLeaf(
       OptionLeafType.number,
-      "batch-op group COUNT (batch_op_groups); omit to derive from batchOperatorCount"
+      "batch-op group COUNT (batch_op_groups); omit for one group, a fixed schedule (two or more rotate)"
     ),
     epochRetentionEnvelopeLogCount: optionalLeaf(
       OptionLeafType.number,

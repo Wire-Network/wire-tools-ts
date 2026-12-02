@@ -32,6 +32,7 @@ export class SyndicationPluginUnderwritingRecoveryScenario extends SyndicationSc
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
+    batchOpGroups: Constants.BatchOperatorGroupCount,
     underwriterCount: 0
   }
 

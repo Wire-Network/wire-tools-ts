@@ -320,14 +320,17 @@ before the operator `createlink` calls in Stage 12.
 
 ## Stage 9 — OPP / application configuration (epoch, opreg, genesis producer registration, emissions, snapshot attestation, dclaim)
 20. `sysio.epoch::setconfig({chain_code, epoch_duration_sec, traffic_wait_sec:0, late_window_sec:0,
-    operators_per_epoch:1, batch_operator_minimum_active:3, batch_op_groups:3,
+    operators_per_epoch:3, batch_operator_minimum_active:3, batch_op_groups:1,
     epoch_retention_envelope_log_count:10})` —
     `[sysio.epoch@active]` — once per outpost chain (`ETHEREUM`, then `SOLANA`): each chain runs its own
-    consensus epoch, with its own `epochcfg` / `epochstate` row. Sizing is computed from the operator counts
-    and is the same on every chain, since every bootstrapped batch operator serves every chain:
-    `batch_op_groups = min(3, batchOperatorCount)`, `operators_per_epoch = ceil(batchOperatorCount /
-    batch_op_groups)`, `batch_operator_minimum_active = operators_per_epoch * batch_op_groups` (cluster
-    `batchOperatorCount = 3` ⇒ `3, 1, 3`). `epoch_duration_sec` is the chain's `outpostEpochDurationSec`
+    consensus epoch, with its own `epochcfg` / `epochstate` row. Sizing is the same on every chain, since
+    every bootstrapped batch operator serves every chain: one group of every bootstrapped batch operator,
+    `batch_op_groups = 1`, `operators_per_epoch = batch_operator_minimum_active = batchOperatorCount` (an
+    odd count of at most 7; cluster `batchOperatorCount = 3` ⇒ `1, 3, 3`, decided by two). One group is a
+    fixed schedule: the group stays on duty every epoch, and when a member leaves the serving pool (or a
+    non-bootstrapped operator becomes eligible) the next advance announces the new group
+    (`epochstate.next_group`) and the advance after puts it on duty. Two or more groups rotate instead.
+    `epoch_duration_sec` is the chain's `outpostEpochDurationSec`
     (default `60` for `ETHEREUM` and `30` for `SOLANA`, or `epochDurationSec` when that is set; the contract's
     floor is 10) **(production: Ethereum 60 s, Solana 30 s)**: the chain's minimum time between two envelopes.
     Epochs are depot-paced: a chain advances only once it has traffic (a general-lane outbound attestation,
@@ -721,7 +724,8 @@ IDL whose `OutboundMessageBuffer` and `LatestOutboundEnvelope` layouts do not pl
 
 Each batch operator's relay pushes, as `<operator>@active`: `sysio.msgch::deliver`, `sysio.msgch::chkcons`,
 `sysio.msgch::reportqueue` (its report of the outpost's outbound backlog; reports from a strict majority of the
-seats of the chain's group on duty, or of its next group, give the chain traffic), `sysio.chalg::chkdispute`,
+seats of the chain's group on duty, or of its next group (the window's, or the group a fixed schedule announced), give the
+chain traffic), `sysio.chalg::chkdispute`,
 `sysio.epoch::tickeconomy`, `sysio.swap::tickyield`,
 `sysio.liq::queueyield`, and `sysio.kicker::kick` while the plugin's kick crank is on (`--batch-kick-crank`, on by
 default). The bootstrap links none of them, so `<operator>@active` authorizes them all; an operator whose

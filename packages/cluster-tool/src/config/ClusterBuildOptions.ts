@@ -83,7 +83,7 @@ export interface ClusterBuildOptions {
   syndicationChallengeWindowSec?: number
   /** `operators_per_epoch` (batch-op group SIZE) — omit to derive from `batchOperatorCount`. */
   operatorsPerEpoch?: number
-  /** `batch_op_groups` (group COUNT) — omit to derive from `batchOperatorCount`. */
+  /** `batch_op_groups` (group COUNT) — omit for one group, a fixed schedule; two or more rotate. */
   batchOpGroups?: number
   /** `epoch_retention_envelope_log_count` — omit for the bootstrap default. */
   epochRetentionEnvelopeLogCount?: number
