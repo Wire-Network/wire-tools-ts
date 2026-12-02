@@ -97,7 +97,8 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
         expect(step.input).toEqual({
           kind: "SyndContractSteps.SetconfigInput",
           data: Steps.registry.syndicationConfigRegistrations(
-            createUniformOutpostEpochDurations(epochDurationSec)
+            createUniformOutpostEpochDurations(epochDurationSec),
+            cluster.context.config.syndicationChallengeWindowSec
           )[index]
         })
       )

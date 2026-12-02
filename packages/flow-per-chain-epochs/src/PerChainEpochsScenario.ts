@@ -59,6 +59,7 @@ export class PerChainEpochsScenario extends FlowScenario {
   override readonly defaults: ClusterBuildOptions = {
     outpostEpochDurationSec: Constants.OutpostEpochDurationSec,
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     batchOperatorCount: Constants.BatchOperatorCount,
     adHocCount: Constants.AdHocDaemonCount,
     // The flow observes membership, not eviction: at its ceiling the percent rail can breach only

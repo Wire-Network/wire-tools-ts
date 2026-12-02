@@ -21,7 +21,8 @@ import {
   type ClusterBuild,
   type ClusterBuildContext,
   type ClusterBuildOptions,
-  type ImportSeedChainKind
+  type ImportSeedChainKind,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { LcoImportScenarioConstants as Constants } from "./LcoImportScenarioConstants.js"
 import { LcoImportScenarioExports as Exports } from "./LcoImportScenarioExports.js"
@@ -208,6 +209,7 @@ export class LcoImportScenario extends FlowScenario {
     "The bootstrap imports each outpost's frozen launch export; stakers link and hold their LIQ, purchasers claim their WIRE, and the LCO pool trades"
 
   readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     lcoImport: Constants.LcoImport
   }

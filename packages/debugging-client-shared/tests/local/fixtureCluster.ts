@@ -101,6 +101,7 @@ export function makeFixtureCluster(): FixtureCluster {
     outpostEpochDurationSec: createUniformOutpostEpochDurations(60),
     economicEpochDurationSec: 60,
     economicStartTime: null,
+    syndicationChallengeWindowSec: 60,
     solanaSlotsPerEpoch: DefaultSolanaSlotsPerEpoch,
     operatorsPerEpoch: null,
     batchOpGroups: null,

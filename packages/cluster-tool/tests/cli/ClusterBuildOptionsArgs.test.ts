@@ -60,6 +60,7 @@ interface RecordedOption {
   describe?: string
   default?: unknown
   demandOption?: boolean
+  requiresArg?: boolean
   alias?: string
   choices?: readonly string[]
 }
@@ -364,6 +365,12 @@ describe("applyClusterBuildOptionsArgs registration", () => {
     )
   })
 
+  it("EVERY non-boolean flag requires its argument, so a bare flag errors at the parser instead of reading as unset", () => {
+    register().forEach(config =>
+      expect(config.requiresArg).toBe(config.type !== "boolean")
+    )
+  })
+
   it("demands the four root paths only when a default is not seeded", () => {
     const bare = register()
     expect(bare.get("cluster-path")?.demandOption).toBe(true)
@@ -391,6 +398,19 @@ describe("applyClusterBuildOptionsArgs registration", () => {
     expect(registered.get("economic-epoch-duration-sec")?.describe).toContain(
       `at least ${ClusterConfigProvider.MinimumEconomicEpochDurationSec}), else ${ClusterConfigProvider.DefaultEconomicEpochDurationSec}`
     )
+  })
+
+  it("registers --syndication-challenge-window-sec with NO seeded default, a scenario pin seeding it", () => {
+    const flag = "syndication-challenge-window-sec",
+      registered = register(RequiredPaths)
+    expect(registered.get(flag)).toMatchObject({ type: "number", demandOption: false })
+    expect(registered.get(flag)?.default).toBeUndefined()
+    expect(registered.get(flag)?.describe).toContain(
+      `omit for ${ClusterConfigProvider.DefaultSyndicationChallengeWindowSec}`
+    )
+    expect(
+      register({ ...RequiredPaths, syndicationChallengeWindowSec: 60 }).get(flag)?.default
+    ).toBe(60)
   })
 
   it("registers --chain-state-db-size-mb with NO seeded default (SHARED-31)", () => {

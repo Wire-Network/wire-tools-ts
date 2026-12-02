@@ -76,6 +76,11 @@ export interface ClusterBuildOptions {
    * after the consensus genesis advance.
    */
   economicStartTime?: string
+  /**
+   * `sysio.synd::setconfig.window_sec` of every shadow pair — the syndication challenge
+   * window, seconds. Flows pin `ProtocolTiming.SyndicationChallengeWindowSec`.
+   */
+  syndicationChallengeWindowSec?: number
   /** `operators_per_epoch` (batch-op group SIZE) — omit to derive from `batchOperatorCount`. */
   operatorsPerEpoch?: number
   /** `batch_op_groups` (group COUNT) — omit to derive from `batchOperatorCount`. */

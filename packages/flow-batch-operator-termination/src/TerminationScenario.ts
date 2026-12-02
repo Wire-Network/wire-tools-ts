@@ -89,6 +89,7 @@ export class TerminationScenario extends FlowScenario {
     "Batch operator bonds WIRE on the depot, is evicted from the chain it misses while staying ACTIVE with its bond, standing operators keep both outposts advancing, and governance termination pays the bond back"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     batchOperatorCount: Constants.BatchOperatorCount,
     terminateMaxConsecutiveMisses: Constants.TerminateMaxConsecutiveMisses,

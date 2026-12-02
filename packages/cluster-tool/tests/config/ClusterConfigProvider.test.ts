@@ -83,6 +83,21 @@ describe("ClusterConfigProvider", () => {
         })
       ).rejects.toThrow(/clusterPath is required/)
     })
+    it("fails fast on a challenge window outside the positive uint32 range, before any port is claimed", async () => {
+      for (const syndicationChallengeWindowSec of [0, -1, 1.5, 4_294_967_296]) {
+        await expect(
+          ClusterConfigProvider.resolve({
+            buildPath: "/b",
+            clusterPath: "/c",
+            ethereumPath: "/e",
+            solanaPath: "/s",
+            syndicationChallengeWindowSec
+          })
+        ).rejects.toThrow(
+          /syndicationChallengeWindowSec must be a positive uint32/
+        )
+      }
+    })
   })
 
   describe("resolveBatchOperatorUnderwriting", () => {

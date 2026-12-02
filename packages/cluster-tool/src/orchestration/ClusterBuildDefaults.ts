@@ -1222,7 +1222,8 @@ export namespace ClusterBuildDefaults {
       "SyndicationConfig",
       "Configure sysio.bond + each shadow pair on sysio.synd",
       {},
-      config.outpostEpochDurationSec
+      config.outpostEpochDurationSec,
+      config.syndicationChallengeWindowSec
     )
     // The launch-data import of each outpost's frozen export: positions, WIRE claims and the
     // LCO pool. Epoch-zero only (importsynd, regliqpool) and the first mint of each imported

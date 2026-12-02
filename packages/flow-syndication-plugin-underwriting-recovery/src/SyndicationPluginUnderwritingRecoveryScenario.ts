@@ -28,6 +28,7 @@ export class SyndicationPluginUnderwritingRecoveryScenario extends SyndicationSc
     enableMockLiqPools: true,
     enableBatchOperatorUnderwriting: true,
     batchOperatorUnderwriting: { fundedOperatorCount: Constants.FundedOperatorCount },
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,

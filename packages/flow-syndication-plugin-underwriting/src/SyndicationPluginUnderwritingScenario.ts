@@ -15,7 +15,8 @@ import {
   verifyStep,
   SyndicationScenario,
   type ClusterBuild,
-  type ClusterBuildOptions
+  type ClusterBuildOptions,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { SyndicationPluginUnderwritingScenarioConstants as Constants } from "./SyndicationPluginUnderwritingScenarioConstants.js"
 
@@ -37,6 +38,7 @@ export class SyndicationPluginUnderwritingScenario extends SyndicationScenario {
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
     enableBatchOperatorUnderwriting: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,

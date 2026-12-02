@@ -41,6 +41,7 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
     logging: { levels: { console: Level.debug } },
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,

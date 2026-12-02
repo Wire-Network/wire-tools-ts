@@ -16,7 +16,8 @@ import {
   pollUntil,
   verifyStep,
   type ClusterBuild,
-  type ClusterBuildOptions
+  type ClusterBuildOptions,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { SlashingScenarioConstants as Constants } from "./SlashingScenarioConstants.js"
 import { SlashingScenarioDisputeSteps as DisputeSteps } from "./steps/SlashingScenarioDisputeSteps.js"
@@ -215,6 +216,7 @@ export class SlashingScenario extends FlowScenario {
     "Three divergent batch-operator deliveries open a dispute; Tier-1 owners vote the canonical checksum; non-canonical deliverers are slashed"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
     // Enough bootstrapped batch ops to keep the rest of the network healthy

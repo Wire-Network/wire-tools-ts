@@ -302,6 +302,7 @@ export class NodeOwnerNftScenario extends FlowScenario {
     "ERC-1155 mint + sysio.roa create-in-flow node-owner registration: CONFIRMED happy path, per-reason soft-fail audits, depot hard-aborts"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
