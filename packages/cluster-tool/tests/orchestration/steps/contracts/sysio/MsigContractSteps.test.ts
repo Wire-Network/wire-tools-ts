@@ -6,6 +6,7 @@ import {
   SysioContracts,
   Transaction
 } from "@wireio/sdk-core"
+import { Deferred } from "@wireio/shared"
 import type { WireClient } from "@wireio/cluster-tool/clients/wire"
 import { Steps } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
@@ -270,6 +271,29 @@ describe("Steps.contracts.sysio.msig", () => {
         )
       ).rejects.toThrow()
       expect(getProposal).not.toHaveBeenCalled()
+      expect(invokeTransaction).not.toHaveBeenCalled()
+    })
+
+    it("pushes nothing when the step is aborted while the proposal is being read", async () => {
+      const { ctx, invokeTransaction } = msigContext(),
+        controller = new AbortController(),
+        lookupStarted = new Deferred<void>(),
+        lookup = new Deferred<contracts.sysio.msig.MsigProposal>()
+      jest
+        .spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+        .mockImplementation(() => {
+          lookupStarted.resolve()
+          return lookup.promise
+        })
+      const approval = MsigSteps.runApprove(
+        ctx,
+        { kind: "MsigContractSteps.ApproveInput", data: Approval },
+        controller.signal
+      )
+      await lookupStarted.promise
+      controller.abort()
+      lookup.resolve(OnChainProposal)
+      await expect(approval).rejects.toMatchObject({ name: "AbortError" })
       expect(invokeTransaction).not.toHaveBeenCalled()
     })
   })

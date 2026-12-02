@@ -227,6 +227,7 @@ export namespace MsigContractSteps {
       level,
       proposal_hash: proposalHash = await readProposalHash(ctx.wire, input.data)
     } = input.data
+    signal.throwIfAborted()
     log.info(
       `${level.actor}@${level.permission} approves ${proposer}/${proposalName} at ${proposalHash}`
     )
