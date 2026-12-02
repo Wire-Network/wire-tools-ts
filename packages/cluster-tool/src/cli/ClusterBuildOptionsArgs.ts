@@ -766,6 +766,9 @@ export function toYargsOption(
       // enum member is assignable to yargs' literal union directly.
       type: optionLeaf.type,
       describe: optionLeaf.describe,
+      // A bare non-boolean flag would parse as `undefined`, read as "unset", and
+      // silently take the resolve default — require its argument at the parser.
+      requiresArg: optionLeaf.type !== OptionLeafType.boolean,
       // yargs mandates `undefined` for "no default"; normalize `null` at the boundary.
       default: seeded ?? undefined,
       demandOption: optionLeaf.required && seeded == null,
@@ -871,21 +874,25 @@ export function applyCustodyDocumentArgs(yargs: Argv): Argv {
   return yargs
     .option(SignatureProviderSSMFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "SSM publish settings as inline JSON ({awsSecretIdPattern, version?}) or a file path (required when --signature-provider-type SSM; the regions come from awsClusterNodeConfig)"
     })
     .option(SignatureProviderKMSFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "KMS custody settings for the K1 / EM / ED keys as inline JSON ({awsKeyAliasPattern, awsRegion, keyTypes?, version?}) or a file path (SSM clusters only; keyTypes names the custodied curves, default [\"K1\",\"EM\",\"ED\"] — K1 reaches the batch operators' account keys only, never a producer's block-signing key; [\"EM\",\"ED\"] keeps K1 in SSM for a nodeop without WIRE K1 KMS signing, dropping ED keeps it in SSM for one without Solana KMS signing; the keys are adopted by alias and never leave KMS)"
     })
     .option(ClusterBuildOptionsFileFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "path to a ClusterBuildOptions JSON document (every option leaf + the collateral arrays + signatureProvider.ssm / signatureProvider.kms); explicit flags beat the file, the file beats WIRE_* env"
     })
     .option(AWSClusterNodeConfigFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "path to an AWSClusterNodeConfig JSON file (the AWS account + every region secrets replicate to, plus its ssm and kms settings)"
     })

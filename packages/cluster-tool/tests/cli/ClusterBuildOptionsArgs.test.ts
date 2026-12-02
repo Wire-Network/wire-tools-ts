@@ -60,6 +60,7 @@ interface RecordedOption {
   describe?: string
   default?: unknown
   demandOption?: boolean
+  requiresArg?: boolean
   alias?: string
   choices?: readonly string[]
 }
@@ -361,6 +362,12 @@ describe("applyClusterBuildOptionsArgs registration", () => {
       expect(
         typeof config.describe === "string" && config.describe.length > 0
       ).toBe(true)
+    )
+  })
+
+  it("EVERY non-boolean flag requires its argument, so a bare flag errors at the parser instead of reading as unset", () => {
+    register().forEach(config =>
+      expect(config.requiresArg).toBe(config.type !== "boolean")
     )
   })
 
