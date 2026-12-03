@@ -591,8 +591,23 @@ export namespace ClusterConfigProvider {
     // means an illegal topology never claims a cluster's worth of ports (nor
     // holds the host-global bind lock) on its way to failing.
     assertExternalOutpostMockData(options)
-    const judgePublicKey = resolveDelegatePublicKey(options, "judgePublicKey"),
-      panicPublicKey = resolveDelegatePublicKey(options, "panicPublicKey"),
+    const awsClusterNodeConfig = resolveAWSClusterNodeConfig(
+        options.awsClusterNodeConfig
+      ),
+      signatureProvider = resolveSignatureProvider(
+        options.signatureProvider,
+        awsClusterNodeConfig
+      ),
+      judgePublicKey = resolveDelegatePublicKey(
+        options,
+        "judgePublicKey",
+        signatureProvider.type
+      ),
+      panicPublicKey = resolveDelegatePublicKey(
+        options,
+        "panicPublicKey",
+        signatureProvider.type
+      ),
       lcoImport = resolveLcoImport(options),
       batchOperatorCount = assertBatchOperatorSchedule(options),
       apiCount = assertApiCount(options),
@@ -611,13 +626,6 @@ export namespace ClusterConfigProvider {
       executables = await resolveExecutables(buildPath),
       report = resolveReport(options.report, clusterPath),
       logging = resolveLogging(options.logging),
-      awsClusterNodeConfig = resolveAWSClusterNodeConfig(
-        options.awsClusterNodeConfig
-      ),
-      signatureProvider = resolveSignatureProvider(
-        options.signatureProvider,
-        awsClusterNodeConfig
-      ),
       externalOutposts = await loadExternalOutposts(
         options.externalOutpostConfig
       )
@@ -697,19 +705,29 @@ export namespace ClusterConfigProvider {
     }
   }
 
+  /** A custodied delegate account's key ({@link custodiedDelegateAccounts}). */
+  export interface DelegateKey {
+    /** The delegate account, also the key's secret-id `{account}` segment. */
+    account: Constants.DelegateAccount
+    /** The account's `owner` and `active` key. */
+    wire: WireKeyPair
+  }
+
   /**
-   * A resolved config PLUS the genesis-time private key material a build needs
-   * before ANY step runs. Deliberately NOT a zod/persisted shape: it carries
-   * PRIVATE keys and must never reach `cluster-config.json` (only the publics
-   * do, as `config.initialKey` / `config.initialFinalizerKey`).
+   * A resolved config PLUS the private key material a build needs before ANY
+   * step runs. Deliberately NOT a zod/persisted shape: it carries PRIVATE keys
+   * and must never reach `cluster-config.json` (only the bios publics do, as
+   * `config.initialKey` / `config.initialFinalizerKey`).
    */
   export interface ClusterConfigWithBiosKeys {
-    /** The resolved config; its `initialKey` / `initialFinalizerKey` ARE these keys' publics. */
+    /** The resolved config; its `initialKey` / `initialFinalizerKey` ARE the bios keys' publics. */
     config: ClusterConfig
     /** The bios node's block-signing (K1) key — genesis `initial_key`. */
     biosWire: WireKeyPair
     /** The bios node's finality (BLS) key — genesis `initial_finalizer_key`. */
     biosFinalizer: WireFinalizerKeyPair
+    /** The custodied delegate accounts' keys; empty outside SSM. */
+    delegates: DelegateKey[]
   }
 
   /**
@@ -727,10 +745,12 @@ export namespace ClusterConfigProvider {
    *   exists (so re-creating a cluster keeps its identity), otherwise generated.
    *   A generated `initial_key` changes `genesis.json`, and therefore the CHAIN
    *   ID, versus a dev-key cluster — expected and unavoidable: the genesis
-   *   authority is part of the chain's identity.
+   *   authority is part of the chain's identity. The same adopt-or-create
+   *   resolves the K1 key of every custodied delegate account
+   *   ({@link custodiedDelegateAccounts}) under the account name.
    *
    * @param options - Caller options.
-   * @returns The resolved config plus the bios key material.
+   * @returns The resolved config plus the bios and delegate key material.
    */
   export async function resolveWithBiosKeys(
     options: ClusterBuildOptions
@@ -740,11 +760,12 @@ export namespace ClusterConfigProvider {
       return {
         config,
         biosWire: KeyGenerator.BiosK1Key,
-        biosFinalizer: KeyGenerator.BiosBLSKey
+        biosFinalizer: KeyGenerator.BiosBLSKey,
+        delegates: []
       }
     }
     const keyContext = KeyGenerator.context(config.buildPath),
-      [biosWire, biosFinalizer] = await Promise.all([
+      [biosWire, biosFinalizer, delegates] = await Promise.all([
         adoptOrCreateKey(
           config,
           KeyType.K1,
@@ -758,6 +779,18 @@ export namespace ClusterConfigProvider {
           NodeConfig.BiosName,
           keyContext,
           "bios node finality (BLS) — genesis initial_finalizer_key"
+        ),
+        Promise.all(
+          custodiedDelegateAccounts(config).map(async account => ({
+            account,
+            wire: await adoptOrCreateKey(
+              config,
+              KeyType.K1,
+              account,
+              keyContext,
+              `${account} owner and active (K1)`
+            )
+          }))
         )
       ])
     return {
@@ -767,7 +800,8 @@ export namespace ClusterConfigProvider {
         initialFinalizerKey: biosFinalizer.publicKey
       },
       biosWire,
-      biosFinalizer
+      biosFinalizer,
+      delegates
     }
   }
 
@@ -909,7 +943,7 @@ export namespace ClusterConfigProvider {
   /** What a delegate account's key holder can do, as {@link resolveDelegatePublicKey}'s refusals word it. */
   interface DelegateReach {
     /** The delegate account. */
-    readonly account: string
+    readonly account: Constants.DelegateAccount
     /** What the account does — why a deployed cluster must name the key. */
     readonly holds: string
     /** What the account could never do under a key that cannot sign. */
@@ -937,30 +971,57 @@ export namespace ClusterConfigProvider {
     }
   } as const satisfies Partial<Record<keyof ClusterBuildOptions, DelegateReach>>
 
+  /** A {@link ClusterBuildOptions} member naming a delegate account's key (`judgePublicKey`, `panicPublicKey`). */
+  type DelegatePublicKeyOption = keyof typeof DelegateReaches
+
+  /**
+   * The delegate accounts ({@link Constants.DELEGATE_ACCOUNTS}) whose key the cluster
+   * custodies: under SSM, each one the caller named no key for. Their K1 keys are
+   * adopted or created in SSM under the account name ({@link resolveWithBiosKeys}) and
+   * published there. Under KEY / KIOD none: an unnamed delegate takes the initial key.
+   *
+   * @param config - The resolved cluster config.
+   * @returns The custodied delegate accounts.
+   */
+  export function custodiedDelegateAccounts(
+    config: ClusterConfig
+  ): Constants.DelegateAccount[] {
+    return config.signatureProvider.type !== SignatureProviderType.SSM
+      ? []
+      : (Object.keys(DelegateReaches) as DelegatePublicKeyOption[])
+          .filter(optionKey => config[optionKey] == null)
+          .map(optionKey => DelegateReaches[optionKey].account)
+  }
+
   /**
    * The key a delegate account (`bond.judge`, `andon.panic`) is created under, or
-   * `null` for the cluster's initial key. Whoever holds it keeps the account's
-   * reach after `sysio` is handed to governance, so a build against EXTERNAL
-   * outposts must name it and may not name the well-known development key.
+   * `null` when none is named: an SSM cluster then custodies one
+   * ({@link custodiedDelegateAccounts}), any other takes the initial key. Whoever
+   * holds it keeps the account's reach after `sysio` is handed to governance, so a
+   * build against EXTERNAL outposts must name it or custody it in SSM, and may not
+   * name the well-known development key.
    *
    * @param options - The caller's options (the named key and `externalOutpostConfig`).
    * @param optionKey - Which delegate's key to resolve.
+   * @param signatureProviderType - The cluster's resolved signature provider.
    * @returns The key in its canonical `PUB_` spelling, the one `clio create account`
    *   parses whatever spelling the caller used, or `null` when none was named.
    * @throws When the key is not a public key or is a BLS key, which cannot sign a
-   *   transaction, or when external mode names none or the development key, under
-   *   either type its private key signs for.
+   *   transaction, or when external mode names the development key (under either
+   *   type its private key signs for) or, outside SSM, names none.
    */
   function resolveDelegatePublicKey(
     options: ClusterBuildOptions,
-    optionKey: keyof typeof DelegateReaches
+    optionKey: DelegatePublicKeyOption,
+    signatureProviderType: SignatureProviderType
   ): string {
     const { [optionKey]: publicKey = null, externalOutpostConfig } = options,
       { account, holds, acts, exposes } = DelegateReaches[optionKey]
     if (publicKey == null) {
       Assert.ok(
-        externalOutpostConfig == null,
-        `${optionKey} is required with externalOutpostConfig: ${account} ${holds}, so a deployed cluster must name the key that holds it.`
+        externalOutpostConfig == null ||
+          signatureProviderType === SignatureProviderType.SSM,
+        `${optionKey} is required with externalOutpostConfig outside SSM: ${account} ${holds}, so a deployed cluster must name the key that holds it or custody one in SSM.`
       )
       return null
     }

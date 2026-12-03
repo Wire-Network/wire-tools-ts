@@ -254,6 +254,29 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
+   * The key a delegate account ({@link Constants.DELEGATE_ACCOUNTS}) is created
+   * under: its custodied key, seeded into the key store at config time
+   * (`ClusterConfigProvider.custodiedDelegateAccounts`), else the key the caller
+   * named, else the cluster's initial key.
+   *
+   * @param context - The build context (its key store and config).
+   * @param account - The delegate account.
+   * @param namedKey - The caller's key for it (`judgePublicKey` / `panicPublicKey`), if any.
+   * @returns The public key to create the account under.
+   */
+  export function delegatePublicKey(
+    context: ClusterBuildContext,
+    account: Constants.DelegateAccount,
+    namedKey: string
+  ): string {
+    return (
+      context.keyStore.operator(account)?.wire.publicKey ??
+      namedKey ??
+      context.config.initialKey
+    )
+  }
+
+  /**
    * Compose every bootstrap phase onto `cluster` (order = the top-level sequence).
    *
    * @param cluster - The build to compose onto.
@@ -265,8 +288,16 @@ export namespace ClusterBuildDefaults {
     launchSolanaOutpost: CreateOptions<C>["launchSolanaOutpost"]
   ): void {
     const config = cluster.context.config,
-      // Each delegate's key: the caller's, or the cluster's initial key when none was named.
-      { judgePublicKey, panicPublicKey, initialKey } = config,
+      judgePublicKey = delegatePublicKey(
+        cluster.context,
+        Constants.JUDGE_ACCOUNT,
+        config.judgePublicKey
+      ),
+      panicPublicKey = delegatePublicKey(
+        cluster.context,
+        Constants.PANIC_ACCOUNT,
+        config.panicPublicKey
+      ),
       producers = range(config.producerCount).map(index => producerName(index)),
       batchOperators = Constants.batchOperatorLabels(config.batchOperatorCount),
       plannedNodes = NodeConfig.plan(config),
@@ -969,7 +1000,7 @@ export namespace ClusterBuildDefaults {
         {},
         Constants.PANIC_ACCOUNT,
         PanicAccountWireFunding,
-        panicPublicKey ?? initialKey
+        panicPublicKey
       )
     )
     ClusterBuildPhase.create<C>(
@@ -1013,7 +1044,7 @@ export namespace ClusterBuildDefaults {
         {},
         Constants.JUDGE_ACCOUNT,
         JudgeAccountWireFunding,
-        judgePublicKey ?? initialKey
+        judgePublicKey
       )
     )
     ClusterBuildPhase.create<C>(

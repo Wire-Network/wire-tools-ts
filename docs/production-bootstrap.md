@@ -467,10 +467,10 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
     active:<panic key>})` — `[sysio@active]`. It gets no resource grant: `pull` and `clear` are
     billed to `sysio.andon`. No WIRE is transferred to it. Whoever holds the panic key can pull and
     clear the cord, and keeps that reach after the governance handoff. The cluster tooling takes it
-    from `--panic-public-key` (`panicPublicKey` in a build-options document) and falls back to the
-    cluster's initial key: `DEV_K1` on a local or flow cluster, the generated bios key under `SSM`.
-    Against external outposts the key is required and `DEV_K1` is refused **(production: the
-    governance-held panic key)**.
+    from `--panic-public-key` (`panicPublicKey` in a build-options document). When none is named,
+    an `SSM` cluster adopts or creates the key in SSM under `andon.panic`, and any other cluster
+    falls back to its initial key (`DEV_K1`). Against external outposts outside `SSM` the key is
+    required, and `DEV_K1` is always refused **(production: the governance-held panic key)**.
 28. **Permission RAM** — `sysio::setacctram({account:"sysio.andon", ram_bytes:<current limit + 10400>})` —
     `[sysio@active]`. `setacctram` sets an absolute limit, so the tooling reads the account's current
     `ram_quota` and adds the grant. Fund the native permission and link rows before creating them: the
@@ -507,10 +507,10 @@ refused. `ClusterBuildDefaults` implements the sequence below; its bond steps de
     active:<judge key>})` — `[sysio@active]`. It gets no resource grant: the rulings are billed to
     `sysio.bond`. No WIRE is transferred to it. Whoever holds the judge key can rule any request VALID
     or INVALID, and keeps that reach after the governance handoff. The cluster tooling takes it from
-    `--judge-public-key` (`judgePublicKey` in a build-options document) and falls back to the
-    cluster's initial key: `DEV_K1` on a local or flow cluster, the generated bios key under `SSM`.
-    Against external outposts the key is required and `DEV_K1` is refused **(production: the judge's
-    hardware or multisig key)**.
+    `--judge-public-key` (`judgePublicKey` in a build-options document). When none is named, an
+    `SSM` cluster adopts or creates the key in SSM under `bond.judge`, and any other cluster falls
+    back to its initial key (`DEV_K1`). Against external outposts outside `SSM` the key is required,
+    and `DEV_K1` is always refused **(production: the judge's hardware or multisig key)**.
 29b. **Permission RAM** — `sysio::setacctram({account:"sysio.bond", ram_bytes:<current limit + 10400>})` —
     `[sysio@active]`, read and added as in step 28.
 29c. **Delegate and link each ruling**, first `rslvvalid`, then `rslvinvalid`. For each `permission`:

@@ -1,6 +1,7 @@
 import Path from "node:path"
 import { createUniformOutpostEpochDurations } from "@wireio/cluster-tool-shared"
-import { Name } from "@wireio/sdk-core"
+import { OperatorType } from "@wireio/opp-typescript-models"
+import { KeyType, Name, PrivateKey } from "@wireio/sdk-core"
 import { Constants } from "@wireio/cluster-tool/Constants"
 import {
   ClusterBuildDefaults,
@@ -15,6 +16,7 @@ import {
   type ResolveEnvironment
 } from "../config/resolveEnvironmentFixture.js"
 
+import { fixtureContext } from "../config/clusterBuildContextFixture.js"
 import { collectPhaseNames, collectStepNames } from "./clusterBuildFixture.js"
 
 describe("ClusterBuildDefaults — underwriting, syndication and the emergency stop", () => {
@@ -367,5 +369,49 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     expect(names.indexOf("MockLiqPools")).toBe(
       names.indexOf("SyndicationConfig") + 1
     )
+  })
+})
+
+describe("ClusterBuildDefaults.delegatePublicKey", () => {
+  /** A K1 pair seeded for a custodied delegate. */
+  function custodiedKey() {
+    const privateKey = PrivateKey.generate(KeyType.K1)
+    return {
+      type: KeyType.K1 as const,
+      publicKey: privateKey.toPublic().toString(),
+      privateKey: privateKey.toString()
+    }
+  }
+
+  it("takes the custodied key from the key store over a named key", () => {
+    const ctx = fixtureContext(),
+      wire = custodiedKey()
+    ctx.keyStore.setOperator({
+      label: Constants.JUDGE_ACCOUNT,
+      publicationLabel: Constants.JUDGE_ACCOUNT,
+      account: Constants.JUDGE_ACCOUNT,
+      type: OperatorType.UNKNOWN,
+      wire
+    })
+    expect(
+      ClusterBuildDefaults.delegatePublicKey(ctx, Constants.JUDGE_ACCOUNT, FixtureJudgePublicKey)
+    ).toBe(wire.publicKey)
+  })
+
+  it("takes the named key when none is custodied", () => {
+    expect(
+      ClusterBuildDefaults.delegatePublicKey(
+        fixtureContext(),
+        Constants.PANIC_ACCOUNT,
+        FixturePanicPublicKey
+      )
+    ).toBe(FixturePanicPublicKey)
+  })
+
+  it("falls back to the cluster's initial key when none is custodied or named", () => {
+    const ctx = fixtureContext()
+    expect(
+      ClusterBuildDefaults.delegatePublicKey(ctx, Constants.PANIC_ACCOUNT, null)
+    ).toBe(ctx.config.initialKey)
   })
 })

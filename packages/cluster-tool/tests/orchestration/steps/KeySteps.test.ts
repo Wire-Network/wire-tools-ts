@@ -451,16 +451,16 @@ describe("Steps.keys", () => {
     const config = ssmConfig(),
       publications = Steps.keys.signatureProviderKeyPublications(config)
 
-    it("enumerates the GENESIS identity, every producer ACCOUNT, and every operator — a SHARED node publishes nothing under its own name", () => {
+    it("enumerates the GENESIS identity, every producer ACCOUNT, every operator and both custodied delegates — a SHARED node publishes nothing under its own name", () => {
       // Fixture topology: bios K1+BLS (2) + 21 producer ACCOUNTS × K1+BLS (42) + 3 batch
-      // operators × 3 K1/EM/ED (9) = 53.
+      // operators × 3 K1/EM/ED (9) + 2 delegate accounts × K1 (2) = 55.
       //
       // All 21 accounts share ONE node, so each owns its finalizer key (a shared one would fail
       // `regfinkey`'s global uniqueness check), and BOTH halves of an account's set are
       // published under ITS label, because custody is per-identity — the K1 it shares with its
       // node is republished here rather than referenced across labels.
       const producerAccounts = producerNodesOf(config).flatMap(node => node.producers)
-      expect(publications).toHaveLength(11 + producerAccounts.length * 2)
+      expect(publications).toHaveLength(13 + producerAccounts.length * 2)
       producerNodesOf(config).forEach(node =>
         expect(
           publications.filter(
@@ -711,6 +711,34 @@ describe("Steps.keys", () => {
       expect(batchK1?.version).toBe("v4")
     })
 
+    it("publishes each custodied delegate's K1 under its account name with the genesis keys", () => {
+      Constants.DELEGATE_ACCOUNTS.forEach(account =>
+        expect(
+          publications.filter(publication => publication.label === account)
+        ).toEqual([
+          expect.objectContaining({
+            label: account,
+            publicationLabel: account,
+            keyType: KeyType.K1,
+            secretId: `/wire/test/${account}/K1`,
+            publishPhase: Steps.keys.SignatureKeyPublishPhase.beforeNodes
+          })
+        ])
+      )
+    })
+
+    it("publishes nothing for a delegate the caller named a key for", () => {
+      const named = Steps.keys.signatureProviderKeyPublications(
+        ssmConfig({ judgePublicKey: Constants.DEV_K1_PUBLIC_KEY })
+      )
+      expect(
+        named.filter(publication => publication.label === Constants.JUDGE_ACCOUNT)
+      ).toEqual([])
+      expect(
+        named.filter(publication => publication.label === Constants.PANIC_ACCOUNT)
+      ).toHaveLength(1)
+    })
+
     it("throws on a KEY provider (SSM settings required)", () => {
       expect(() =>
         Steps.keys.signatureProviderKeyPublications(fixtureConfig())
@@ -759,8 +787,8 @@ describe("Steps.keys", () => {
       )
       expect(children).toContain(phase)
       expect(phase.name).toBe("PublishNodeSignatureProviderKeys")
-      // Genesis (bios K1+BLS) + every producer ACCOUNT (K1+BLS each).
-      // The bios entries MUST be here and not in the operator phase: that phase
+      // Genesis (bios K1+BLS) + every producer ACCOUNT (K1+BLS each) + each custodied
+      // delegate account's K1. The bios entries MUST be here and not in the operator phase: that phase
       // composes after BiosNode has already started, so publishing them there
       // would leave the bios daemon fetching parameters that do not yet exist.
       // The producer ACCOUNTS are here for the same reason: a producing node renders one
@@ -775,7 +803,9 @@ describe("Steps.keys", () => {
         ...producerAccounts.flatMap(label => [
           `publish-${label}-K1`,
           `publish-${label}-BLS`
-        ])
+        ]),
+        `publish-${Constants.JUDGE_ACCOUNT}-K1`,
+        `publish-${Constants.PANIC_ACCOUNT}-K1`
       ])
     })
 

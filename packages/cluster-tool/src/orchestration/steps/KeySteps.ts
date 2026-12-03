@@ -184,8 +184,9 @@ export namespace KeySteps {
 
   /**
    * Open the kiod wallet and import every key needed for the run: the BIOS dev
-   * K1 + BLS keys plus every generated node K1/BLS and operator K1. Requires
-   * {@link planGenerateNodeKeys} to have run first.
+   * K1 + BLS keys, every custodied delegate account's K1, plus every generated
+   * node K1/BLS and operator K1. Requires {@link planGenerateNodeKeys} to have
+   * run first.
    */
   export function planCreateWallet<C extends ClusterBuildContext = ClusterBuildContext>(
     actor: Report.Actor,
@@ -203,7 +204,7 @@ export namespace KeySteps {
     )
   }
 
-  /** Named runner — `wallet.getOrCreate()` then import the BIOS + generated keys. */
+  /** Named runner — `wallet.getOrCreate()` then import the BIOS, delegate and generated keys. */
   export async function runCreateWallet<C extends ClusterBuildContext>(
     ctx: C,
     _input: null,
@@ -228,12 +229,20 @@ export namespace KeySteps {
             isNotEmpty
           )
         )
-        .getOrElse([])
+        .getOrElse([]),
+      // A custodied delegate's key, so the harness signs through its delegated
+      // permissions (an andon pull or clear, a bond ruling) as it does where the
+      // delegate holds the initial key.
+      delegateKeys = Constants.DELEGATE_ACCOUNTS.map(
+        account => ctx.keyStore.operator(account)?.wire.privateKey
+      ).filter(isNotEmpty)
     // DEDUPED: `kiod` rejects a re-import with `key_exist_exception`.
     //
     // Each batch/underwriter operator's UNIQUE wire key is imported by its own
     // materialize step.
-    await wallet.addPrivateKey(...new Set([...genesisKeys, ...nodeKeys]))
+    await wallet.addPrivateKey(
+      ...new Set([...genesisKeys, ...delegateKeys, ...nodeKeys])
+    )
   }
 
   // ── D21 adopt-existing (the GENERATION seam) ───────────────────────────────
@@ -806,8 +815,9 @@ export namespace KeySteps {
    * plan-time fan-out over {@link SignatureProviderKeyIdentity} rows: the
    * genesis identity (bios K1/BLS), every
    * genesis producer account (K1/BLS, under the publication label
-   * `NodeConfig.producerPublicationLabel` derives), and every
-   * batch/underwriter operator (K1 wire / EM ethereum / ED solana).
+   * `NodeConfig.producerPublicationLabel` derives), every
+   * batch/underwriter operator (K1 wire / EM ethereum / ED solana), and every
+   * custodied delegate account (K1, `ClusterConfigProvider.custodiedDelegateAccounts`).
    *
    * Under SSM the bios node is NOT exempt — it renders `SSM:` specs like any
    * other node, so its keys MUST be published or it cannot start. Each entry
@@ -868,7 +878,17 @@ export namespace KeySteps {
         ),
         ...range(config.underwriterCount).map(index =>
           operatorKeyIdentity(Constants.underwriterLabel(index), OperatorType.UNDERWRITER)
-        )
+        ),
+        // Custodied delegate accounts — their K1, resolved at config time beside the
+        // bios keys and seeded into the key store under the account name. No daemon
+        // fetches it; published with the genesis keys so it is in SSM before the
+        // bootstrap creates the account under it.
+        ...ClusterConfigProvider.custodiedDelegateAccounts(config).map(account => ({
+          label: account,
+          publicationLabel: account,
+          publishPhase: SignatureKeyPublishPhase.beforeNodes,
+          keyTypes: [KeyType.K1]
+        }))
       ],
       publications = identities.flatMap(identity =>
         publishedKeyTypes(config, identity).map(keyType =>

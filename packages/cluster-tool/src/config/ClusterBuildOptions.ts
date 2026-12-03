@@ -189,15 +189,17 @@ export interface ClusterBuildOptions {
   /**
    * The public key on `bond.judge`'s `owner` and `active` (`--judge-public-key`): whoever
    * holds it can rule any `sysio.bond` request, and keeps that reach after `sysio` is handed
-   * to governance. When omitted the judge takes the cluster's initial key. REQUIRED with
-   * `externalOutpostConfig`, where the development key is refused.
+   * to governance. When omitted, an SSM cluster adopts or creates the judge's key in SSM
+   * under `bond.judge`; any other takes the cluster's initial key. REQUIRED with
+   * `externalOutpostConfig` outside SSM, and never the development key there.
    */
   judgePublicKey?: string
   /**
    * The public key on `andon.panic`'s `owner` and `active` (`--panic-public-key`): whoever
    * holds it can pull and clear the depot emergency stop, and keeps that reach after `sysio`
-   * is handed to governance. When omitted the panic account takes the cluster's initial key.
-   * REQUIRED with `externalOutpostConfig`, where the development key is refused.
+   * is handed to governance. When omitted, an SSM cluster adopts or creates the panic
+   * account's key in SSM under `andon.panic`; any other takes the cluster's initial key.
+   * REQUIRED with `externalOutpostConfig` outside SSM, and never the development key there.
    */
   panicPublicKey?: string
   // launch-data (LCO) import
