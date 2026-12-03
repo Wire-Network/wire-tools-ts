@@ -285,6 +285,43 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     expect(cluster.context.config.initialKey).toBe(Constants.DEV_K1_PUBLIC_KEY)
   })
 
+  it("adopts or creates the delegate keys before composing, and creates each account under its custodied key", async () => {
+    const custodied = PrivateKey.generate(KeyType.K1).toPublic().toString(),
+      adoptOrCreate = jest
+        .spyOn(Steps.keys, "adoptOrCreateDelegateKeys")
+        .mockImplementation(async ctx => {
+          Constants.DELEGATE_ACCOUNTS.forEach(account =>
+            ctx.keyStore.setOperator({
+              label: account,
+              publicationLabel: account,
+              account,
+              type: OperatorType.UNKNOWN,
+              wire: {
+                type: KeyType.K1,
+                publicKey: custodied,
+                awsKmsRegion: "us-east-1",
+                awsKmsKeyId: `alias/wire/dev/${account}/K1`
+              }
+            })
+          )
+        })
+    try {
+      const cluster = await ClusterBuildDefaults.create(baseOptions())
+      expect(adoptOrCreate).toHaveBeenCalledWith(cluster.context)
+      ;[
+        ["PanicAccount", Constants.PANIC_ACCOUNT],
+        ["JudgeAccount", Constants.JUDGE_ACCOUNT]
+      ].forEach(([phase, account]) =>
+        expect(findPhase(cluster, phase).steps[0].input).toMatchObject({
+          account,
+          publicKey: custodied
+        })
+      )
+    } finally {
+      adoptOrCreate.mockRestore()
+    }
+  })
+
   it("creates the judge account under the key the caller names", async () => {
     const cluster = await ClusterBuildDefaults.create({
       ...baseOptions(),

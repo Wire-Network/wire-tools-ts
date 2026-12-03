@@ -228,6 +228,8 @@ export namespace ClusterBuildDefaults {
         [],
         createContext
       )
+    // The delegate accounts are created under these keys, so compose reads them.
+    await Steps.keys.adoptOrCreateDelegateKeys(cluster.context)
     compose(cluster, launchSolanaOutpost)
     return cluster
   }
@@ -255,9 +257,9 @@ export namespace ClusterBuildDefaults {
 
   /**
    * The key a delegate account ({@link Constants.DELEGATE_ACCOUNTS}) is created
-   * under: its custodied key, seeded into the key store at config time
-   * (`ClusterConfigProvider.custodiedDelegateAccounts`), else the key the caller
-   * named, else the cluster's initial key.
+   * under: its KMS key, seeded into the key store before compose
+   * (`KeySteps.adoptOrCreateDelegateKeys`), else the key the caller named, else the
+   * cluster's initial key.
    *
    * @param context - The build context (its key store and config).
    * @param account - The delegate account.

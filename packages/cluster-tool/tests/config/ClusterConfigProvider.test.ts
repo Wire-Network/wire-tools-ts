@@ -26,7 +26,6 @@ import {
   NodeConfig,
   NodeRole,
   QueryEngineConfigProvider,
-  SSMClientProvider,
   type ClusterBuildOptions
 } from "@wireio/cluster-tool/config"
 import { fixtureConfig, PersistedFixture } from "./clusterConfigFixture.js"
@@ -74,6 +73,25 @@ function fixtureSSMOptions(): ClusterBuildOptions {
       regions: ["us-east-1"],
       ssm: null,
       kms: null
+    }
+  }
+}
+
+/**
+ * {@link fixtureSSMOptions} with KMS settings custodying only the outpost curves: a
+ * delegate account's K1 lives in KMS whatever `keyTypes` names.
+ */
+function fixtureKMSOptions(): ClusterBuildOptions {
+  const ssm = fixtureSSMOptions()
+  return {
+    ...ssm,
+    signatureProvider: {
+      ...ssm.signatureProvider,
+      kms: {
+        awsKeyAliasPattern: "alias/wire/{cluster}/{account}/{keyType}",
+        awsRegion: "us-east-1",
+        keyTypes: [KeyType.EM, KeyType.ED]
+      }
     }
   }
 }
@@ -2012,9 +2030,9 @@ describe("ClusterConfigProvider", () => {
         expect(config[optionKey]).toBe(publicKey)
       })
 
-      it("accepts an external SSM build that names no key for it, custodying the key in SSM", async () => {
+      it("accepts an external KMS build that names no key for it, custodying the key in KMS", async () => {
         const config = await ClusterConfigProvider.resolve(
-          externalOptions(fixtureSSMOptions())
+          externalOptions(fixtureKMSOptions())
         )
         expect(config[optionKey]).toBeNull()
         expect(ClusterConfigProvider.custodiedDelegateAccounts(config)).toEqual([
@@ -2022,10 +2040,18 @@ describe("ClusterConfigProvider", () => {
         ])
       })
 
-      it("refuses the development key against external outposts under SSM too", async () => {
+      it("refuses an external SSM build without KMS that names no key for it", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(externalOptions(fixtureSSMOptions()))
+        ).rejects.toThrow(
+          new RegExp(`${optionKey} is required with externalOutpostConfig without signatureProvider\\.kms`)
+        )
+      })
+
+      it("refuses the development key against external outposts under KMS too", async () => {
         const resolved = ClusterConfigProvider.resolve(
           externalOptions({
-            ...fixtureSSMOptions(),
+            ...fixtureKMSOptions(),
             [optionKey]: Constants.DEV_K1_PUBLIC_KEY
           })
         )
@@ -2034,12 +2060,12 @@ describe("ClusterConfigProvider", () => {
         )
       })
 
-      it("custodies the key of a local SSM build that names none, and not of one that names it", async () => {
+      it("custodies the key of a local KMS build that names none, and not of one that names it", async () => {
         const unnamed = await ClusterConfigProvider.resolve(
-            localOptions(fixtureSSMOptions())
+            localOptions(fixtureKMSOptions())
           ),
           named = await ClusterConfigProvider.resolve(
-            localOptions({ ...fixtureSSMOptions(), [optionKey]: publicKey })
+            localOptions({ ...fixtureKMSOptions(), [optionKey]: publicKey })
           )
         expect(ClusterConfigProvider.custodiedDelegateAccounts(unnamed)).toContain(
           delegateAccount
@@ -2049,9 +2075,11 @@ describe("ClusterConfigProvider", () => {
         )
       })
 
-      it("custodies no key outside SSM, where an unnamed delegate takes the initial key", async () => {
-        const config = await ClusterConfigProvider.resolve(localOptions())
-        expect(ClusterConfigProvider.custodiedDelegateAccounts(config)).toEqual([])
+      it("custodies no key without KMS settings, where an unnamed delegate takes the initial key", async () => {
+        const keyMode = await ClusterConfigProvider.resolve(localOptions()),
+          ssmOnly = await ClusterConfigProvider.resolve(localOptions(fixtureSSMOptions()))
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(keyMode)).toEqual([])
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(ssmOnly)).toEqual([])
       })
 
       it.each([
@@ -2121,96 +2149,6 @@ describe("ClusterConfigProvider", () => {
         await ClusterConfigProvider.resolveWithBiosKeys(keyModeOptions())
       expect(resolved.biosWire).toBe(KeyGenerator.BiosK1Key)
       expect(resolved.biosFinalizer).toBe(KeyGenerator.BiosBLSKey)
-    })
-
-    it("KEY mode custodies no delegate key", async () => {
-      const resolved =
-        await ClusterConfigProvider.resolveWithBiosKeys(keyModeOptions())
-      expect(resolved.delegates).toEqual([])
-    })
-
-    describe("under SSM", () => {
-      /** The judge's K1, which SSM already holds; the panic account's is unpublished. */
-      const publishedJudgeKey = PrivateKey.generate(KeyType.K1)
-      let read: jest.SpyInstance<
-        ReturnType<typeof SSMClientProvider.getParameterAcrossRegions>,
-        Parameters<typeof SSMClientProvider.getParameterAcrossRegions>
-      >
-
-      /** The chain-native value SSM holds at `secretId`, or nothing when it is unpublished. */
-      function publishedValue(secretId: string): string {
-        const keyType = secretId.slice(secretId.lastIndexOf("/") + 1)
-        if (secretId.includes(`/${NodeConfig.BiosName}/`))
-          return PrivateKey.from(
-            keyType === KeyType[KeyType.BLS]
-              ? Constants.DEV_BLS_PRIVATE_KEY
-              : Constants.DEV_K1_PRIVATE_KEY
-          ).toNativeString()
-        return secretId.includes(`/${Constants.JUDGE_ACCOUNT}/`)
-          ? publishedJudgeKey.toNativeString()
-          : null
-      }
-
-      /** The secret id of `account`'s K1, as the fixture pattern renders it. */
-      function delegateSecretId(account: string): string {
-        return `/wire/${AWSAccountName.dev}/${account}/${KeyType[KeyType.K1]}`
-      }
-
-      beforeEach(() => {
-        read = jest
-          .spyOn(SSMClientProvider, "getParameterAcrossRegions")
-          .mockImplementation(async (_regions, secretId) => publishedValue(secretId))
-      })
-
-      afterEach(() => {
-        jest.restoreAllMocks()
-      })
-
-      it("adopts a delegate's K1 SSM holds and creates the one it does not, each under its account name", async () => {
-        const resolved = await ClusterConfigProvider.resolveWithBiosKeys({
-            ...keyModeOptions(),
-            ...fixtureSSMOptions()
-          }),
-          judge = resolved.delegates.find(
-            delegate => delegate.account === Constants.JUDGE_ACCOUNT
-          ),
-          panic = resolved.delegates.find(
-            delegate => delegate.account === Constants.PANIC_ACCOUNT
-          )
-        expect(resolved.delegates).toHaveLength(Constants.DELEGATE_ACCOUNTS.length)
-        expect(
-          PublicKey.from(judge.wire.publicKey).equals(publishedJudgeKey.toPublic())
-        ).toBe(true)
-        expect(panic.wire.type).toBe(KeyType.K1)
-        expect(
-          PublicKey.from(panic.wire.publicKey).equals(publishedJudgeKey.toPublic())
-        ).toBe(false)
-        expect(panic.wire.publicKey).not.toBe(resolved.config.initialKey)
-        const secretIds = read.mock.calls.map(([, secretId]) => secretId)
-        expect(secretIds).toEqual(
-          expect.arrayContaining(
-            Constants.DELEGATE_ACCOUNTS.map(account => delegateSecretId(account))
-          )
-        )
-        // The custodied keys live in the key store, never in the persisted config.
-        expect(resolved.config.judgePublicKey).toBeNull()
-        expect(resolved.config.panicPublicKey).toBeNull()
-      })
-
-      it("neither reads nor custodies a delegate key the caller names", async () => {
-        const resolved = await ClusterConfigProvider.resolveWithBiosKeys({
-          ...keyModeOptions(),
-          ...fixtureSSMOptions(),
-          judgePublicKey: FixtureJudgePublicKey
-        })
-        expect(resolved.delegates.map(delegate => delegate.account)).toEqual([
-          Constants.PANIC_ACCOUNT
-        ])
-        expect(resolved.config.judgePublicKey).toBe(FixtureJudgePublicKey)
-        expect(read.mock.calls.map(([, secretId]) => secretId)).not.toContain(
-          delegateSecretId(Constants.JUDGE_ACCOUNT)
-        )
-      })
     })
 
     it("KEY mode's genesis authority stays byte-identical to the historical bootstrap", async () => {

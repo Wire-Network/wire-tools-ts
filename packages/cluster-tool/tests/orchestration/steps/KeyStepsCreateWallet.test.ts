@@ -98,33 +98,4 @@ describe("KeySteps.runCreateWallet", () => {
     const imported = importedKeys(addPrivateKey)
     expect(new Set(imported).size).toBe(imported.length)
   })
-
-  it("imports each custodied delegate account's key, so the harness signs through its delegated permissions", async () => {
-    const { ctx, addPrivateKey } = walletContext()
-    Constants.DELEGATE_ACCOUNTS.forEach(account =>
-      ctx.keyStore.setOperator({
-        label: account,
-        publicationLabel: account,
-        account,
-        type: OperatorType.UNKNOWN,
-        wire: wireKey(account)
-      })
-    )
-
-    await Steps.keys.runCreateWallet(ctx, null, signal)
-
-    expect(importedKeys(addPrivateKey)).toEqual(
-      expect.arrayContaining(
-        Constants.DELEGATE_ACCOUNTS.map(account => `PVT_K1_${account}`)
-      )
-    )
-  })
-
-  it("imports no delegate key when none is custodied", async () => {
-    const { ctx, addPrivateKey } = walletContext()
-
-    await Steps.keys.runCreateWallet(ctx, null, signal)
-
-    expect(importedKeys(addPrivateKey)).toEqual([])
-  })
 })

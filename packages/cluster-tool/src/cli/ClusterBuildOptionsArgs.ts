@@ -680,11 +680,11 @@ export function buildOptionShape(
     ),
     judgePublicKey: optionalLeaf(
       OptionLeafType.string,
-      "public key on bond.judge's owner and active, whose holder rules sysio.bond requests (default: a key adopted or created in SSM under bond.judge on an SSM cluster, else the cluster's initial key; required with --external-outpost-config outside SSM, which refuses the development key)"
+      "public key on bond.judge's owner and active, whose holder rules sysio.bond requests (default: a K1 key adopted or created in KMS on a cluster with signatureProvider.kms, else the cluster's initial key; required with --external-outpost-config without KMS, which refuses the development key)"
     ),
     panicPublicKey: optionalLeaf(
       OptionLeafType.string,
-      "public key on andon.panic's owner and active, whose holder pulls and clears the depot emergency stop (default: a key adopted or created in SSM under andon.panic on an SSM cluster, else the cluster's initial key; required with --external-outpost-config outside SSM, which refuses the development key)"
+      "public key on andon.panic's owner and active, whose holder pulls and clears the depot emergency stop (default: a K1 key adopted or created in KMS on a cluster with signatureProvider.kms, else the cluster's initial key; required with --external-outpost-config without KMS, which refuses the development key)"
     ),
     // ── launch-data (LCO) import: each outpost's frozen pre-launch export ──
     ethereumBootstrapJsonFile: optionalLeaf(

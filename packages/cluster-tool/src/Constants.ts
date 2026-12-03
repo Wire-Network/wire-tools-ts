@@ -342,7 +342,7 @@ export namespace Constants {
   /**
    * The `sysio.andon` panic account: besides `sysio`, the one account that may pull and
    * clear the depot's emergency stop. The bootstrap creates it (under `panicPublicKey`; when
-   * none is named, under a key an SSM cluster adopts or creates in SSM, else the cluster's
+   * none is named, under a key a KMS cluster adopts or creates in KMS, else the cluster's
    * initial key) and delegates the native `sysio.andon@pull` and `@clear` permissions to it.
    */
   export const PANIC_ACCOUNT = "andon.panic"
@@ -350,7 +350,7 @@ export namespace Constants {
   /**
    * The `sysio.bond` judge account: besides `sysio`, the one account that may rule a
    * request VALID or INVALID. The bootstrap creates it (under `judgePublicKey`; when none
-   * is named, under a key an SSM cluster adopts or creates in SSM, else the cluster's
+   * is named, under a key a KMS cluster adopts or creates in KMS, else the cluster's
    * initial key) and delegates the native `sysio.bond@rslvvalid` and `@rslvinvalid`
    * permissions to it.
    */
@@ -364,6 +364,16 @@ export namespace Constants {
 
   /** One of the {@link DELEGATE_ACCOUNTS}. */
   export type DelegateAccount = (typeof DELEGATE_ACCOUNTS)[number]
+
+  /**
+   * Whether `account` is one of the {@link DELEGATE_ACCOUNTS}.
+   *
+   * @param account - An account name or key handle.
+   * @returns True for `andon.panic` and `bond.judge`.
+   */
+  export function isDelegateAccount(account: string): account is DelegateAccount {
+    return (DELEGATE_ACCOUNTS as readonly string[]).includes(account)
+  }
 
   /** The character between an account name's prefix and the rest of it. */
   export const ACCOUNT_NAME_SEPARATOR = "."

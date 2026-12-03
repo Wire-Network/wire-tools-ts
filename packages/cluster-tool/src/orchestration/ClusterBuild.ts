@@ -49,29 +49,6 @@ function seedGenesisAccount(
 }
 
 /**
- * Seed the key store with each custodied delegate account
- * (`ClusterConfigProvider.custodiedDelegateAccounts`), whose key an SSM cluster
- * resolves at CONFIG time beside the bios keys. Keyed and published by the account
- * name; `OperatorType.UNKNOWN` like the genesis identity, so no operator listing by
- * type picks it up. The bootstrap creates the account under this key, publishes it
- * to SSM, and imports it into the wallet.
- */
-function seedDelegateAccounts(
-  context: ClusterBuildContext,
-  resolved: ClusterConfigProvider.ClusterConfigWithBiosKeys
-): void {
-  resolved.delegates.forEach(({ account, wire }) =>
-    context.keyStore.setOperator({
-      label: account,
-      publicationLabel: account,
-      account,
-      type: OperatorType.UNKNOWN,
-      wire
-    })
-  )
-}
-
-/**
  * The CDK-like engine + the phase-tree root. Phases and phase-groups self-register
  * through their `create()` factory onto this build (or onto an enclosing group);
  * {@link build} runs the top-level children as a sequential sequence, stopping at
@@ -113,10 +90,10 @@ export class ClusterBuild<
 
   /**
    * Async factory — resolves options → {@link ClusterConfig} **plus its
-   * config-time key material** ({@link ClusterConfigProvider.resolveWithBiosKeys}
+   * genesis-time key material** ({@link ClusterConfigProvider.resolveWithBiosKeys}
    * — the ONE consumer of that entry point), builds the context (the flow's `C`
-   * via `createContext`, default base), seeds the bios account and any custodied
-   * delegate accounts into its key store, and pre-registers `children`.
+   * via `createContext`, default base), seeds the bios account into its key
+   * store, and pre-registers `children`.
    *
    * @param options - Caller options.
    * @param children - Phases / groups to pre-register.
@@ -134,7 +111,6 @@ export class ClusterBuild<
         ? createContext(config, log)
         : (new ClusterBuildContext(config, log) as C)
     seedGenesisAccount(context, resolved)
-    seedDelegateAccounts(context, resolved)
     return ClusterBuild.forContext(context, children)
   }
 

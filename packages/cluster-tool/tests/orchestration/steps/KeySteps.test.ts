@@ -2,6 +2,7 @@ import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
 import { ethers } from "ethers"
+import { uniq } from "lodash"
 import { Keypair } from "@solana/web3.js"
 import { KeySpec, KeyUsageType } from "@aws-sdk/client-kms"
 import { OperatorType } from "@wireio/opp-typescript-models"
@@ -24,7 +25,8 @@ import {
   NodeRole
 } from "@wireio/cluster-tool/config"
 import { KMSClientProvider } from "@wireio/cluster-tool/config/KMSClientProvider"
-import { Steps, type ClusterBuildContext } from "@wireio/cluster-tool/orchestration"
+import { ClusterBuildContext, Steps } from "@wireio/cluster-tool/orchestration"
+import { getLogger } from "@wireio/cluster-tool/logging"
 import { Report, StepExtraRecorder } from "@wireio/cluster-tool/report"
 import { WireOperatorProvisioningTool } from "@wireio/cluster-tool/tools/wire"
 import type { WireFinalizerKeyPair } from "@wireio/cluster-tool/types/KeyPair"
@@ -35,6 +37,10 @@ import {
   fixtureProducerTopologyOverrides
 } from "../../config/clusterConfigFixture.js"
 import { fixtureContext } from "../../config/clusterBuildContextFixture.js"
+import {
+  FixtureJudgePublicKey,
+  fixtureExternalOutposts
+} from "../../config/resolveEnvironmentFixture.js"
 import { fixtureOperatorAccount } from "../outputs/operatorAccountFixture.js"
 
 /** The `SSMClient` constructor config — region-less means the ambient region. */
@@ -117,7 +123,7 @@ interface MockKmsCommand {
 interface MockKmsKey {
   arn: string
   keyType: KMSCustodiedKeyType
-  wallet?: ethers.HDNodeWallet
+  wallet?: ethers.BaseWallet
   keypair?: Keypair
 }
 
@@ -213,7 +219,7 @@ function seedKmsSolanaKey(
 /** Bind a secp256k1 key for `wallet` under `aliasName` as a WIRE K1 key — the adopt-existing case of a batch operator's account key; a single-Region key unless `multiRegion`. */
 function seedKmsWireKey(
   aliasName: string,
-  wallet = ethers.Wallet.createRandom(),
+  wallet: ethers.BaseWallet = ethers.Wallet.createRandom(),
   multiRegion = false
 ): MockKmsKey {
   const key: MockKmsKey = {
@@ -451,16 +457,16 @@ describe("Steps.keys", () => {
     const config = ssmConfig(),
       publications = Steps.keys.signatureProviderKeyPublications(config)
 
-    it("enumerates the GENESIS identity, every producer ACCOUNT, every operator and both custodied delegates — a SHARED node publishes nothing under its own name", () => {
+    it("enumerates the GENESIS identity, every producer ACCOUNT, and every operator — a SHARED node publishes nothing under its own name", () => {
       // Fixture topology: bios K1+BLS (2) + 21 producer ACCOUNTS × K1+BLS (42) + 3 batch
-      // operators × 3 K1/EM/ED (9) + 2 delegate accounts × K1 (2) = 55.
+      // operators × 3 K1/EM/ED (9) = 53.
       //
       // All 21 accounts share ONE node, so each owns its finalizer key (a shared one would fail
       // `regfinkey`'s global uniqueness check), and BOTH halves of an account's set are
       // published under ITS label, because custody is per-identity — the K1 it shares with its
       // node is republished here rather than referenced across labels.
       const producerAccounts = producerNodesOf(config).flatMap(node => node.producers)
-      expect(publications).toHaveLength(13 + producerAccounts.length * 2)
+      expect(publications).toHaveLength(11 + producerAccounts.length * 2)
       producerNodesOf(config).forEach(node =>
         expect(
           publications.filter(
@@ -711,34 +717,6 @@ describe("Steps.keys", () => {
       expect(batchK1?.version).toBe("v4")
     })
 
-    it("publishes each custodied delegate's K1 under its account name with the genesis keys", () => {
-      Constants.DELEGATE_ACCOUNTS.forEach(account =>
-        expect(
-          publications.filter(publication => publication.label === account)
-        ).toEqual([
-          expect.objectContaining({
-            label: account,
-            publicationLabel: account,
-            keyType: KeyType.K1,
-            secretId: `/wire/test/${account}/K1`,
-            publishPhase: Steps.keys.SignatureKeyPublishPhase.beforeNodes
-          })
-        ])
-      )
-    })
-
-    it("publishes nothing for a delegate the caller named a key for", () => {
-      const named = Steps.keys.signatureProviderKeyPublications(
-        ssmConfig({ judgePublicKey: Constants.DEV_K1_PUBLIC_KEY })
-      )
-      expect(
-        named.filter(publication => publication.label === Constants.JUDGE_ACCOUNT)
-      ).toEqual([])
-      expect(
-        named.filter(publication => publication.label === Constants.PANIC_ACCOUNT)
-      ).toHaveLength(1)
-    })
-
     it("throws on a KEY provider (SSM settings required)", () => {
       expect(() =>
         Steps.keys.signatureProviderKeyPublications(fixtureConfig())
@@ -787,8 +765,8 @@ describe("Steps.keys", () => {
       )
       expect(children).toContain(phase)
       expect(phase.name).toBe("PublishNodeSignatureProviderKeys")
-      // Genesis (bios K1+BLS) + every producer ACCOUNT (K1+BLS each) + each custodied
-      // delegate account's K1. The bios entries MUST be here and not in the operator phase: that phase
+      // Genesis (bios K1+BLS) + every producer ACCOUNT (K1+BLS each).
+      // The bios entries MUST be here and not in the operator phase: that phase
       // composes after BiosNode has already started, so publishing them there
       // would leave the bios daemon fetching parameters that do not yet exist.
       // The producer ACCOUNTS are here for the same reason: a producing node renders one
@@ -803,9 +781,7 @@ describe("Steps.keys", () => {
         ...producerAccounts.flatMap(label => [
           `publish-${label}-K1`,
           `publish-${label}-BLS`
-        ]),
-        `publish-${Constants.JUDGE_ACCOUNT}-K1`,
-        `publish-${Constants.PANIC_ACCOUNT}-K1`
+        ])
       ])
     })
 
@@ -1406,7 +1382,7 @@ describe("Steps.keys", () => {
         keyTypes: [KeyType.K1, KeyType.EM, KeyType.ED]
       }
       /** The `PUB_K1_…` a held secp256k1 point reports as. */
-      function wirePublicKeyOf(wallet: ethers.HDNodeWallet): string {
+      function wirePublicKeyOf(wallet: ethers.BaseWallet): string {
         return PublicKey.from({
           type: KeyType.K1,
           compressed: ethers.getBytes(
@@ -1617,6 +1593,127 @@ describe("Steps.keys", () => {
             ClusterConfigProvider.custodySource(allCurves, "node_00", KeyType.K1)
           )
         ).toBe("SSM:/wire/test/node_00/K1")
+      })
+
+      describe("adoptOrCreateDelegateKeys — each unnamed delegate's K1 in KMS, whatever keyTypes names", () => {
+        /** The alias the KMS pattern renders for a delegate account's K1. */
+        function delegateAlias(account: string): string {
+          return `alias/wire/test/${KMSClientProvider.aliasAccountSegment(account)}/K1`
+        }
+
+        /** A build context over the KMS fixture (`[EM, ED]`, no K1) plus `overrides`. */
+        function delegateContext(overrides: Partial<ClusterConfig> = {}): ClusterBuildContext {
+          return new ClusterBuildContext(
+            ssmKmsConfig({ ...fakeExecutables(), ...overrides }),
+            getLogger("KeySteps.test")
+          )
+        }
+
+        /** A secp256k1 wallet over the well-known development key. */
+        function developmentWallet(): ethers.Wallet {
+          return new ethers.Wallet(
+            `0x${Buffer.from(PrivateKey.from(Constants.DEV_K1_PRIVATE_KEY).data.array).toString("hex")}`
+          )
+        }
+
+        it("custodySource renders a delegate's K1 in KMS though kms.keyTypes omits K1, and in SSM without kms", () => {
+          Constants.DELEGATE_ACCOUNTS.forEach(account => {
+            expect(
+              ClusterConfigProvider.custodySource(ssmKmsConfig(), account, KeyType.K1)
+            ).toEqual({
+              type: SignatureProviderType.KMS,
+              awsKmsRegion: KmsRegion,
+              awsKmsKeyId: delegateAlias(account)
+            })
+            expect(
+              ClusterConfigProvider.custodySource(ssmConfig(), account, KeyType.K1).type
+            ).toBe(SignatureProviderType.SSM)
+          })
+        })
+
+        it("adopts a delegate's K1 behind its alias, creates the other's, and seeds both into the key store — SSM never consulted", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const { wallet } = seedKmsWireKey(delegateAlias(Constants.JUDGE_ACCOUNT)),
+            ctx = delegateContext()
+          await Steps.keys.adoptOrCreateDelegateKeys(ctx)
+          expect(ctx.keyStore.assertOperator(Constants.JUDGE_ACCOUNT)).toEqual({
+            label: Constants.JUDGE_ACCOUNT,
+            publicationLabel: Constants.JUDGE_ACCOUNT,
+            account: Constants.JUDGE_ACCOUNT,
+            type: OperatorType.UNKNOWN,
+            wire: {
+              type: KeyType.K1,
+              publicKey: wirePublicKeyOf(wallet),
+              awsKmsRegion: KmsRegion,
+              awsKmsKeyId: delegateAlias(Constants.JUDGE_ACCOUNT)
+            }
+          })
+          const panic = ctx.keyStore.assertOperator(Constants.PANIC_ACCOUNT),
+            created = kmsStore.get(delegateAlias(Constants.PANIC_ACCOUNT))
+          expect(panic.wire).toEqual({
+            type: KeyType.K1,
+            publicKey: wirePublicKeyOf(created.wallet),
+            awsKmsRegion: KmsRegion,
+            awsKmsKeyId: delegateAlias(Constants.PANIC_ACCOUNT)
+          })
+          expect(kmsCommandInputs("CreateKey")).toEqual([
+            expect.objectContaining({
+              KeySpec: KeySpec.ECC_SECG_P256K1,
+              KeyUsage: KeyUsageType.SIGN_VERIFY,
+              MultiRegion: true
+            })
+          ])
+          expect(kmsCommandInputs("CreateAlias")).toEqual([
+            { AliasName: delegateAlias(Constants.PANIC_ACCOUNT), TargetKeyId: created.arn }
+          ])
+          expect(mockSend).not.toHaveBeenCalled()
+        })
+
+        it("refuses a development K1 adopted from KMS against external outposts", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          seedKmsWireKey(delegateAlias(Constants.PANIC_ACCOUNT), developmentWallet())
+          const ctx = delegateContext({ externalOutposts: fixtureExternalOutposts() })
+          await expect(Steps.keys.adoptOrCreateDelegateKeys(ctx)).rejects.toThrow(
+            /panicPublicKey names no key, and the andon\.panic key in KMS is the development key, which externalOutpostConfig refuses: anyone could pull or clear the depot emergency stop/
+          )
+          expect(ctx.keyStore.operator(Constants.PANIC_ACCOUNT)).toBeUndefined()
+        })
+
+        it("adopts a development K1 from KMS on a local cluster", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          seedKmsWireKey(delegateAlias(Constants.PANIC_ACCOUNT), developmentWallet())
+          const ctx = delegateContext()
+          await Steps.keys.adoptOrCreateDelegateKeys(ctx)
+          expect(
+            PublicKey.from(ctx.keyStore.assertOperator(Constants.PANIC_ACCOUNT).wire.publicKey).equals(
+              PublicKey.from(Constants.DEV_K1_PUBLIC_KEY)
+            )
+          ).toBe(true)
+        })
+
+        it("custodies nothing for a named delegate, and nothing at all without kms settings", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const named = delegateContext({ judgePublicKey: FixtureJudgePublicKey })
+          await Steps.keys.adoptOrCreateDelegateKeys(named)
+          expect(named.keyStore.operator(Constants.JUDGE_ACCOUNT)).toBeUndefined()
+          // Only the unnamed panic account's alias is read (probed, then read back once created).
+          expect(
+            uniq(kmsCommandInputs("GetPublicKey").map(input => input.KeyId))
+          ).toEqual([delegateAlias(Constants.PANIC_ACCOUNT)])
+          mockKmsSend.mockClear()
+          const withoutKms = new ClusterBuildContext(
+            ssmConfig(fakeExecutables()),
+            getLogger("KeySteps.test")
+          )
+          await Steps.keys.adoptOrCreateDelegateKeys(withoutKms)
+          expect(withoutKms.keyStore.operators).toEqual([])
+          expect(mockKmsSend).not.toHaveBeenCalled()
+          expect(mockSend).not.toHaveBeenCalled()
+        })
       })
     })
 
