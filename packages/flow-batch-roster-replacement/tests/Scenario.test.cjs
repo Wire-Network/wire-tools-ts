@@ -381,7 +381,7 @@ test("replacement provisioning funds its real Solana signer and preserves roster
   const {
     ClusterBuild,
     OutputStore,
-    DefaultBatchOperatorGroupCount,
+    MinBatchOperatorGroups,
     WireOperatorProvisioningTool
   } = require("@wireio/cluster-tool")
   const scenario = new Scenario(),
@@ -407,14 +407,14 @@ test("replacement provisioning funds its real Solana signer and preserves roster
     funding.input.lamports,
     WireOperatorProvisioningTool.DefaultSolanaAirdropLamports
   )
-  Assert.equal(scenario.defaults.batchOpGroups, DefaultBatchOperatorGroupCount)
+  Assert.equal(scenario.defaults.batchOpGroups, Scenario.BatchOperatorGroupCount)
   Assert.equal(
     scenario.defaults.batchOperatorCount,
-    DefaultBatchOperatorGroupCount
+    Scenario.BatchOperatorGroupCount
   )
   Assert.ok(
-    scenario.defaults.batchOpGroups > 1,
-    "single-group current==next fallback cannot admit new membership safely"
+    scenario.defaults.batchOpGroups > MinBatchOperatorGroups,
+    "the replacement rides into a rotating window's tail, which a fixed schedule does not have"
   )
 })
 

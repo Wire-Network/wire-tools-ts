@@ -112,7 +112,8 @@ function chainRow(
     current_batch_op_group: 0,
     batch_op_groups: [],
     is_paused: paused,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 

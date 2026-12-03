@@ -92,6 +92,7 @@ export class TerminationScenario extends FlowScenario {
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     batchOperatorCount: Constants.BatchOperatorCount,
+    batchOpGroups: Constants.BatchOperatorGroupCount,
     terminateMaxConsecutiveMisses: Constants.TerminateMaxConsecutiveMisses,
     terminateMinimumPercentSamples: Constants.TerminateMinimumPercentSamples,
     // Without a requirement `meets_role_min` refuses every non-bootstrapped

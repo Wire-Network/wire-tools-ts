@@ -659,9 +659,19 @@ test("a chain's next group is the window's group after the one on duty", () => {
   Assert.deepEqual(chainNextGroup(windowRow(4, ["batchop.a"], ["batchop.b", "batchop.c"])), ["batchop.b", "batchop.c"])
   // The group on duty is the window's last, or there is no window, cursor or row.
   Assert.equal(chainNextGroup(groupRow(4, ["batchop.a"])), null)
+  Assert.equal(chainNextGroup({ ...groupRow(4, ["batchop.a"]), next_group: [] }), null)
   Assert.equal(chainNextGroup(epochRow(4)), null)
   Assert.equal(chainNextGroup({ ...windowRow(4, ["batchop.a"], ["batchop.b"]), current_batch_op_group: undefined }), null)
   Assert.equal(chainNextGroup(undefined), null)
+})
+
+test("a fixed schedule's next group is the group it announced", () => {
+  const fixed = { ...epochRow(4), current_batch_op_group: 0, batch_op_groups: [["batchop.a", "batchop.b", "batchop.c"]] }
+  Assert.equal(chainNextGroup(fixed), null)
+  Assert.deepEqual(
+    chainNextGroup({ ...fixed, next_group: ["batchop.b", "batchop.c", "batchop.d"] }),
+    ["batchop.b", "batchop.c", "batchop.d"]
+  )
 })
 
 test("each group's reporters count over its own seats only, never the other group's", () => {

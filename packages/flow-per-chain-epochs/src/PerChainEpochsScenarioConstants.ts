@@ -45,6 +45,11 @@ export namespace PerChainEpochsScenarioConstants {
    * when the flow's operator misses a delivery, so no chain stalls on it.
    */
   export const BatchOperatorCount = 9
+  /**
+   * Groups of each chain's rotating window. The flow watches the serving operator ride into, and
+   * out of, window tail groups over a rotation, which only a rotating window has.
+   */
+  export const BatchOperatorGroupCount = 3
 
   /** Ad-hoc node port pairs to reserve: one, the serving operator's relay daemon. */
   export const AdHocDaemonCount = 1

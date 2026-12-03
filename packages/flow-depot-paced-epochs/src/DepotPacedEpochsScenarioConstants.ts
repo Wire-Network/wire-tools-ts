@@ -31,6 +31,11 @@ export namespace DepotPacedEpochsScenarioConstants {
 
   /** Bootstrapped batch operators: 9, so each chain's window holds three groups of three. */
   export const BatchOperatorCount = 9
+  /**
+   * Groups of each chain's rotating window. The flow stops a member of the NEXT group and holds the
+   * group after it, which only a rotating window has.
+   */
+  export const BatchOperatorGroupCount = 3
 
   // ── Idle ──────────────────────────────────────────────────────────────────
 

@@ -294,7 +294,8 @@ export class EthereumOutpostBootstrapper {
    * Routed through `OutpostManager.execute` as the deployer (the manager's
    * post-handoff admin), exactly like `deployLocal.ts` wires the other
    * `restricted` setters. Every window slot is installed, so slot `k` serves
-   * epoch `1 + k` as a delivered window would.
+   * epoch `1 + k`, and a fixed schedule's one group every epoch, as a delivered
+   * window would.
    *
    * @param seed - the depot's window as EVM addresses + the slot serving epoch 1.
    */

@@ -106,8 +106,9 @@ Public keys are Wire-canonical (`PUB_<type>_…`); each key slot accepts only it
 
 ### Semantics
 
-- A chain's `groups[k]` serves that chain's epoch `k + 1`. The chain's genesis advance (epoch 0 → 1)
-  does not move its window; it first slides on the chain's 1 → 2 advance.
+- A chain's `groups[k]` serves that chain's epoch `k + 1`; a fixed schedule's one group (production's
+  shape) serves every epoch. The chain's genesis advance (epoch 0 → 1) does not move its window; a
+  rotating window first slides on the chain's 1 → 2 advance.
 - `activeGroupIndex` is `0` when the file is written: the front of a chain's window is always its
   current group.
 - A chain's schedule seats only the batch operators that joined it (`sysio.opreg::joinchain`); the

@@ -8,7 +8,6 @@ import type { SysioContracts } from "@wireio/sdk-core"
 import {
   ClusterBuildPhase,
   Constants,
-  DefaultBatchOperatorGroupCount,
   EthereumRoundTripScenario,
   EthereumOutpostBootstrapper,
   loadOutpostContract,
@@ -41,10 +40,10 @@ export class BatchRosterReplacementScenario extends EthereumRoundTripScenario {
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 1,
-    batchOperatorCount: DefaultBatchOperatorGroupCount,
+    batchOperatorCount: BatchRosterReplacementScenario.BatchOperatorGroupCount,
     adHocCount: 1,
     operatorsPerEpoch: 1,
-    batchOpGroups: DefaultBatchOperatorGroupCount,
+    batchOpGroups: BatchRosterReplacementScenario.BatchOperatorGroupCount,
     underwriterCount: 0,
     requiredBatchOperatorCollateral: [
       WireCollateralTool.createWireRequirement(
@@ -279,6 +278,11 @@ export class BatchRosterReplacementScenario extends EthereumRoundTripScenario {
 export namespace BatchRosterReplacementScenario {
   /** Nonbootstrap operator's durable key-store identity. */
   export const Label = "replacement"
+  /**
+   * Groups of each chain's rotating window, one bootstrapped relay each: the replacement rides into
+   * the window's tail. `flow-fixed-batch-op-group` covers a fixed schedule's replacement.
+   */
+  export const BatchOperatorGroupCount = 3
   /** One WIRE meets the installed admission minimum. */
   export const Collateral = 1_000_000_000n
   /** Ethereum next inbound epoch once both registries consumed replacement. */

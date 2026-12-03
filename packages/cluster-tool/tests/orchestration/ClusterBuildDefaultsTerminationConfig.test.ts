@@ -18,14 +18,25 @@ const ContractDefaultMinimumPercentSamples = 20
 const ContractMaximumMinimumPercentSamples = 100
 /** The contract's `MAX_TERMINATE_MAX_PCT_MISSES_24H`. */
 const ContractMaximumPercentMisses = 99
-/** A 60 s epoch with the default three groups: a resident operator is on duty every 180 s. */
-const DutyIntervalMs = 3 * 60 * 1_000
+/** The rotating window the duty-interval cases pin: three groups of one. */
+const RotatingGroups = 3
+/** The fixture's epoch duration (s). */
+const FixtureEpochDurationSec = 60
+/** A 60 s epoch with three groups: a resident operator is on duty every 180 s. */
+const DutyIntervalMs = RotatingGroups * FixtureEpochDurationSec * 1_000
+/** A 60 s epoch with the default fixed schedule: its one group is on duty every epoch. */
+const FixedDutyIntervalMs = FixtureEpochDurationSec * 1_000
 /** An hourly epoch: with three groups, eight duties fit the default 24 h window. */
 const HourlyEpochDurationSec = 3_600
 
-/** The persisted fixture (60 s epochs, three groups), reshaped for a case. Pure — no `resolve`. */
+/** The persisted fixture (60 s epochs, the default fixed schedule), reshaped for a case. Pure — no `resolve`. */
 function config(overrides: Partial<ClusterConfig>): ClusterConfig {
   return { ...PersistedFixture, ...overrides }
+}
+
+/** {@link config} on a rotating window of {@link RotatingGroups} groups. Pure — no `resolve`. */
+function rotating(overrides: Partial<ClusterConfig>): ClusterConfig {
+  return config({ batchOpGroups: RotatingGroups, ...overrides })
 }
 
 describe("ClusterBuildDefaults — sysio.opreg termination rails", () => {
@@ -85,6 +96,7 @@ describe("ClusterBuildDefaults — sysio.opreg termination rails", () => {
   it("refuses, before anything runs, a schedule whose window cannot reach the sample minimum", async () => {
     await expect(
       setconfigData({
+        batchOpGroups: RotatingGroups,
         outpostEpochDurationSec: {
           [OutpostChainCodename.ETHEREUM]: HourlyEpochDurationSec
         }
@@ -115,6 +127,22 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
     const window = ContractDefaultMinimumPercentSamples * DutyIntervalMs
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
+        rotating({ terminateWindowMs: window })
+      )
+    ).not.toThrow()
+    expect(() =>
+      ClusterBuildDefaults.assertTerminationWindow(
+        rotating({ terminateWindowMs: window - 1 })
+      )
+    ).toThrow(
+      /holds 19 duty rotations .*fewer than terminate_min_pct_samples \(20\)/
+    )
+  })
+
+  it("puts a fixed schedule's one group on duty every epoch", () => {
+    const window = ContractDefaultMinimumPercentSamples * FixedDutyIntervalMs
+    expect(() =>
+      ClusterBuildDefaults.assertTerminationWindow(
         config({ terminateWindowMs: window })
       )
     ).not.toThrow()
@@ -131,12 +159,12 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
     const window = 6 * DutyIntervalMs - 1
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
-        config({ terminateWindowMs: window, terminateMinimumPercentSamples: 5 })
+        rotating({ terminateWindowMs: window, terminateMinimumPercentSamples: 5 })
       )
     ).not.toThrow()
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
-        config({ terminateWindowMs: window, terminateMinimumPercentSamples: 6 })
+        rotating({ terminateWindowMs: window, terminateMinimumPercentSamples: 6 })
       )
     ).toThrow(
       /holds 5 duty rotations .*fewer than terminate_min_pct_samples \(6\)/
@@ -146,9 +174,9 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
   it("checks every chain's own schedule", () => {
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
-        config({
+        rotating({
           outpostEpochDurationSec: {
-            ...createUniformOutpostEpochDurations(60),
+            ...createUniformOutpostEpochDurations(FixtureEpochDurationSec),
             [OutpostChainCodename.SOLANA]: HourlyEpochDurationSec
           }
         })
@@ -159,7 +187,7 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
   it("accepts a sample minimum the hourly schedule's window holds", () => {
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
-        config({
+        rotating({
           outpostEpochDurationSec: createUniformOutpostEpochDurations(
             HourlyEpochDurationSec
           ),

@@ -85,6 +85,7 @@ export class EmissionsSoakScenario extends FlowScenario {
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
+    batchOpGroups: Constants.BatchOperatorGroupCount,
     underwriterCount: Constants.UnderwriterCount
   }
 

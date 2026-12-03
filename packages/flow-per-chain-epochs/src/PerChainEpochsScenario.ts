@@ -61,6 +61,7 @@ export class PerChainEpochsScenario extends FlowScenario {
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     batchOperatorCount: Constants.BatchOperatorCount,
+    batchOpGroups: Constants.BatchOperatorGroupCount,
     adHocCount: Constants.AdHocDaemonCount,
     // The flow observes membership, not eviction: at its ceiling the percent rail can breach only
     // when every seat was missed, a run the consecutive rail evicts first. One missed first seat

@@ -222,8 +222,8 @@ export class SlashingScenario extends FlowScenario {
     // Enough bootstrapped batch ops to keep the rest of the network healthy
     // while the dispute operators drive the contested outpost.
     batchOperatorCount: Constants.BootstrapBatchOperatorCount,
-    // Two groups (the depot's floor) of exactly DisputeOperators.length per
-    // chain, set at bootstrap and never changed mid-run. Every advance draws the
+    // Two groups (the smallest rotating window) of exactly DisputeOperators.length
+    // per chain, set at bootstrap and never changed mid-run. Every advance draws the
     // new tail group from the chain's pool, so the contested chain's advance
     // after the dispute operators turn ACTIVE seats exactly them as the tail,
     // on duty from the advance after.

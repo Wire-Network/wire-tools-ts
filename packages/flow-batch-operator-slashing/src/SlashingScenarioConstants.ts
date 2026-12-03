@@ -2,7 +2,6 @@ import { SlugName } from "@wireio/sdk-core"
 import {
   Constants,
   ManagedProcess,
-  MinBatchOperatorGroups,
   NodeopProcess,
   ProtocolTiming
 } from "@wireio/cluster-tool"
@@ -69,11 +68,13 @@ export namespace SlashingScenarioConstants {
   /** Group SIZE the dispute needs — three divergent deliveries, no majority. */
   export const DisputeOperatorCount = DisputeOperators.length
   /**
-   * Batch-operator groups per chain: the depot's floor. The advance after the
-   * dispute operators turn ACTIVE seats them as the window's new tail, and the
-   * advance after that makes them the contested chain's SOLE active group.
+   * Batch-operator groups per chain: two, the smallest rotating window. The
+   * advance after the dispute operators turn ACTIVE seats them as the window's
+   * new tail, and the advance after that makes them the contested chain's SOLE
+   * active group. A fixed schedule would instead seat them through an announced
+   * group, so the flow needs rotation.
    */
-  export const DisputeBatchOperatorGroupCount = MinBatchOperatorGroups
+  export const DisputeBatchOperatorGroupCount = 2
   /**
    * Bootstrapped batch operators provisioned by the harness — one window of
    * {@link DisputeBatchOperatorGroupCount} groups of {@link DisputeOperators}.length,

@@ -81,6 +81,7 @@ test("runs Ethereum at 60 s and Solana at 30 s, nine operators, the economic clo
   Assert.equal(defaults.epochDurationSec, undefined)
   Assert.equal(defaults.economicEpochDurationSec, 120)
   Assert.equal(defaults.batchOperatorCount, 9)
+  Assert.equal(defaults.batchOpGroups, 3)
   Assert.equal(defaults.enableMockSyndicationImport, true)
   // The flow's own minimums and the defaults' are the mainnet values.
   Assert.equal(Constants.EthereumEpochDurationSec, 60)

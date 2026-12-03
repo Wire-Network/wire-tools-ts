@@ -3,11 +3,20 @@ import { NestedError } from "@wireio/shared"
 import { z } from "zod"
 
 /**
- * Default `batch_op_groups`. Changing it changes the legal DERIVED roster
- * lattice AND the "on duty once every N epochs" rotation that `sysio.opreg`'s
- * termination window is validated against.
+ * The depot's floor on the group COUNT: one group, a FIXED schedule
+ * (`FIXED_SCHEDULE_GROUPS`) that keeps its members and changes only with an
+ * announcement one advance ahead (`epochstate.next_group`). Every larger count
+ * rotates. Keep in lock-step with the contract.
  */
-export const DefaultBatchOperatorGroupCount = 3
+export const MinBatchOperatorGroups = 1
+/**
+ * Default `batch_op_groups`: production's fixed schedule, one group holding
+ * every bootstrapped batch operator. A flow that needs rotation states its group
+ * count. Changing it changes the legal DERIVED roster AND the "on duty once
+ * every N epochs" interval that `sysio.opreg`'s termination window is validated
+ * against.
+ */
+export const DefaultBatchOperatorGroupCount = MinBatchOperatorGroups
 /**
  * Floor for the derived group SIZE — the depot rejects a zero size, so a group
  * COUNT wider than the roster still derives one-member groups (and then fails
@@ -24,12 +33,6 @@ export const MinimumOperatorsPerEpoch = 1
  */
 export const MaxOperatorsPerEpoch = 7
 export const MaxBatchOperatorGroups = 8
-/**
- * The depot's floor on the group COUNT (`MIN_BATCH_OP_GROUPS`): each envelope
- * announces the next epoch's group, so the group the slide appends sits behind
- * another one. Keep in lock-step with the contract.
- */
-export const MinBatchOperatorGroups = 2
 /**
  * The largest schedule window (`batch_operator_minimum_active`), derived from
  * the two ceilings above the way `sysio.epoch.hpp` derives
@@ -85,10 +88,8 @@ export const BatchOperatorScheduleOptionsSchema = z.object({
     // override as NULL (it must survive the JSON round-trip), and callers pass
     // that value straight through.
     .nullish(),
+  // A positive count is the depot's whole floor ({@link MinBatchOperatorGroups}).
   batchOpGroups: positiveCountSchema("batch-op-groups")
-    .refine(value => value >= MinBatchOperatorGroups, {
-      message: `batch-op-groups is below the depot floor of ${MinBatchOperatorGroups}`
-    })
     .refine(value => value <= MaxBatchOperatorGroups, {
       message: `batch-op-groups exceeds the depot ceiling of ${MaxBatchOperatorGroups}`
     })
@@ -113,7 +114,8 @@ export type BatchOperatorScheduleOptions = z.infer<
  * (`opp-consensus.md`).
  *
  * @param batchOperatorCount - Bootstrapped batch operators in the roster.
- * @param batchOpGroups - The sliding-window group COUNT (positive).
+ * @param batchOpGroups - The group COUNT (positive): one for a fixed schedule,
+ *   more for a rotating window.
  * @returns The derived group size.
  */
 function deriveOperatorsPerEpoch(
@@ -129,21 +131,22 @@ function deriveOperatorsPerEpoch(
 }
 
 /**
- * The depot's batch-operator sliding-window schedule, DERIVED from the options
- * and cross-validated in the same pass. The spec:
+ * The depot's batch-operator schedule, DERIVED from the options and
+ * cross-validated in the same pass. The spec:
  *
  * ```
- * groups = 3
+ * groups = 1                 // a fixed schedule, production's shape
  * assert(group_size % 2 == 1)
  * total  = groups * group_size
  * ```
  *
- * On the DERIVED path (the caller states NEITHER half) that admits exactly the
- * ODD multiples of 3 — `3, 9, 15, 21` — because `count / 3` must be a whole ODD
- * number for `total` to equal the roster. An explicit size or group count takes
- * the caller off that lattice and onto what the depot actually enforces
- * (`total <= roster`), so `{ count: 6, operatorsPerEpoch: 1, batchOpGroups: 3 }`
- * is legal.
+ * On the DERIVED path (the caller states NEITHER half) the one group holds every
+ * bootstrapped batch operator, which admits exactly the ODD rosters up to
+ * {@link MaxOperatorsPerEpoch} — `1, 3, 5, 7` — because `total` must equal the
+ * roster. An explicit size or group count takes the caller onto what the depot
+ * actually enforces (`total <= roster`), so `{ count: 4, operatorsPerEpoch: 3 }`
+ * (one group of three and a standby) and `{ count: 9, batchOpGroups: 3 }` (a
+ * rotating window of three groups of three) are legal.
  *
  * Cross-field rules live in the transform because each needs the whole resolved
  * triple; single-field ceilings stay on
@@ -154,7 +157,7 @@ export const BatchOperatorScheduleSchema =
     const { batchOperatorCount, operatorsPerEpoch, batchOpGroups } = options,
       groups = batchOpGroups ?? DefaultBatchOperatorGroupCount,
       // DERIVED = NEITHER half stated. An explicit group COUNT takes the caller
-      // off the `groups = 3` lattice just as an explicit size does.
+      // off the one-group default just as an explicit size does.
       isDerived = operatorsPerEpoch == null && batchOpGroups == null,
       size =
         operatorsPerEpoch ??
@@ -170,16 +173,16 @@ export const BatchOperatorScheduleSchema =
           `(an even group has no strict majority, so the depot's path-2 consensus threshold is undefined)`
       })
     }
-    // DERIVED path: the default shape is exact, so the roster must sit on the
-    // lattice. Checked before the generic fits rule so the actionable message
-    // wins for an off-lattice roster.
+    // DERIVED path: the default shape is exact, one group of the whole roster,
+    // so the roster must fit one group. Checked before the generic fits rule so
+    // the actionable message wins.
     if (isDerived && total !== batchOperatorCount) {
       ctx.addIssue({
         code: "custom",
         path: ["batchOperatorCount"],
         message:
-          `batch-operator-count must be ODD and divisible by ${DefaultBatchOperatorGroupCount} ` +
-          `(3, 9, 15, 21) — got ${batchOperatorCount}; ` +
+          `batch-operator-count must be ODD and at most ${MaxOperatorsPerEpoch} — got ${batchOperatorCount}; ` +
+          `the default schedule is one group of every batch operator; ` +
           `pass --operators-per-epoch OR --batch-op-groups to state a shape explicitly`
       })
     } else if (total > batchOperatorCount) {

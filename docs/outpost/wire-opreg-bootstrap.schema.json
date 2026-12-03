@@ -372,7 +372,7 @@
                       "description": "WIRE account name"
                     }
                   },
-                  "description": "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): groups[k] serves the chain's epoch k + 1; each member is the accountName of a BATCH operator in operators"
+                  "description": "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): groups[k] serves the chain's epoch k + 1, and a fixed schedule's one group every epoch; each member is the accountName of a BATCH operator in operators"
                 }
               },
               "required": [
@@ -419,7 +419,7 @@
                       "description": "WIRE account name"
                     }
                   },
-                  "description": "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): groups[k] serves the chain's epoch k + 1; each member is the accountName of a BATCH operator in operators"
+                  "description": "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): groups[k] serves the chain's epoch k + 1, and a fixed schedule's one group every epoch; each member is the accountName of a BATCH operator in operators"
                 }
               },
               "required": [

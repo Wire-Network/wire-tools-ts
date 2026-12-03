@@ -6,6 +6,7 @@ import {
   AttestationType,
   DebugOutpostEndpointsType,
   DesyndicateLIQ,
+  LIQYield,
   SyndicateLIQ
 } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
@@ -646,23 +647,48 @@ export class EmergencyStopScenario extends SyndicationScenario {
             "Complete mismatch evidence at automatic pull",
             { mismatches: rows }
           )
+          // The probe syndication found the shortfall and pulled the cord, whose
+          // reason names its sequence. `sysio.synd` keeps one mismatch row per
+          // chain and token and replaces it with each later shortfall report, so
+          // a yield report the outpost sent after the syndication may hold it.
+          Assert.ok(cord.pulled)
+          Assert.strictEqual(
+            cord.reason,
+            `custody shortfall ${SyndicationScenario.Chain} ${SyndicationScenario.Token} seq ${message.sequence}`
+          )
           const matchingRows = rows.filter(
-            row =>
-              row.chain_code === SyndicationScenario.Chain &&
-              BigInt(row.sequence) === message.sequence
+            row => row.chain_code === SyndicationScenario.Chain
           )
           Assert.strictEqual(matchingRows.length, 1)
           const mismatch = matchingRows[0]
-          EmergencyStopSteps.assertProbeMismatchIdentity(
-            mismatch,
-            ctx.outputs.assert(Constants.ProbeEpoch)
-          )
-          Assert.strictEqual(BigInt(mismatch.sequence), message.sequence)
-          Assert.strictEqual(BigInt(mismatch.reported), message.totalSyndicated)
-          // `reported` is the pool custody AT the syndication. The permissionless
-          // per-epoch `report_liq_yield` crank may claim pool rewards into the
-          // ATA afterwards, so tie the snapshot to the live balance through
-          // every later custody change, each of which must be that crank.
+          if (BigInt(mismatch.sequence) === message.sequence) {
+            EmergencyStopSteps.assertProbeMismatchIdentity(
+              mismatch,
+              ctx.outputs.assert(Constants.ProbeEpoch)
+            )
+            Assert.strictEqual(BigInt(mismatch.reported), message.totalSyndicated)
+          } else {
+            Assert.ok(BigInt(mismatch.sequence) > message.sequence)
+            const report = await EmergencyStopSteps.awaitYieldReport(
+              async () =>
+                (
+                  await readEnvelopeAttestations(
+                    oppDebuggingPath(ctx.config.clusterPath),
+                    DebugOutpostEndpointsType.OUTPOST_SOLANA_DEPOT,
+                    AttestationType.LIQ_YIELD
+                  )
+                ).map(bytes => LIQYield.fromBinary(bytes)),
+              BigInt(mismatch.sequence),
+              ProtocolTiming.SingleHopBudgetMs,
+              SyndicationScenario.PollMs
+            )
+            EmergencyStopSteps.assertYieldReportMismatch(mismatch, report)
+          }
+          // The syndication reported the pool custody AT the syndication. The
+          // permissionless per-epoch `report_liq_yield` crank may claim pool
+          // rewards into the ATA afterwards, so tie the snapshot to the live
+          // balance through every later custody change, each of which must be
+          // that crank.
           const custody = await SolanaLiqSyndicationTool.readSyndicationCustody(
             ctx,
             message.sequence
@@ -671,7 +697,7 @@ export class EmergencyStopScenario extends SyndicationScenario {
             "Pool custody at and after the shortfall syndication",
             { custody }
           )
-          Assert.strictEqual(BigInt(mismatch.reported), custody.syndication.after)
+          Assert.strictEqual(message.totalSyndicated, custody.syndication.after)
           const liveCustody = custody.laterChanges.reduce((previous, change) => {
             Assert.ok(
               change.onlyYieldClaims,
@@ -696,11 +722,6 @@ export class EmergencyStopScenario extends SyndicationScenario {
           Assert.ok(
             BigInt(mismatch.expected) > BigInt(mismatch.reported),
             "reported custody must be below outstanding"
-          )
-          Assert.ok(cord.pulled)
-          Assert.strictEqual(
-            cord.reason,
-            `custody shortfall ${SyndicationScenario.Chain} ${SyndicationScenario.Token} seq ${mismatch.sequence}`
           )
           ctx.outputs.set(Constants.Mismatches, rows)
         }

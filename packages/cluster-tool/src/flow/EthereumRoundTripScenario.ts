@@ -39,7 +39,7 @@ const { SysioSyndItemKind } = SysioContracts
  * either side would bring.
  */
 export abstract class EthereumRoundTripScenario extends FlowScenario {
-  // The smallest window the depot accepts: two one-relay groups, on duty in turn.
+  // The smallest window the depot accepts: one one-relay group, a fixed schedule.
   override readonly defaults = {
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,

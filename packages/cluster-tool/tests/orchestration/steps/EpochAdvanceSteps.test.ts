@@ -72,7 +72,8 @@ function epochState(
     current_batch_op_group: 0,
     batch_op_groups: [],
     is_paused: isPaused,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 

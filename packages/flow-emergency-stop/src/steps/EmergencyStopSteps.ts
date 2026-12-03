@@ -6,7 +6,7 @@ import { promisify, stripVTControlCharacters } from "node:util"
 
 import { BN } from "@coral-xyz/anchor"
 import { ComputeBudgetProgram } from "@solana/web3.js"
-import { ChainKind } from "@wireio/opp-typescript-models"
+import { ChainKind, LIQYield } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
 import { NestedError } from "@wireio/shared"
 import { match } from "ts-pattern"
@@ -24,6 +24,7 @@ import {
   getLogger,
   clearNonceCache,
   matchesProtoEnum,
+  pollFor,
   solanaSignerFromKeypair,
   type ClusterBuildContext,
   type ClusterBuildStepOptions,
@@ -456,6 +457,51 @@ export namespace EmergencyStopSteps {
       )
     )
     Assert.strictEqual(BigInt(row.epoch_index), BigInt(epoch))
+  }
+  /**
+   * Await the `LIQ_YIELD` attestation of `sequence` among those `readReports` returns: the debugging plugin saves
+   * each envelope after the depot accepts it, so the depot's mismatch row can name a report not yet on disk.
+   *
+   * @param readReports - Reads the yield attestations saved so far.
+   * @param sequence - The sequence the mismatch row holds.
+   * @param timeoutMs - Deadline from now (ms).
+   * @param intervalMs - Delay between reads (ms).
+   * @returns The attestation.
+   */
+  export function awaitYieldReport(
+    readReports: () => Promise<LIQYield[]>,
+    sequence: bigint,
+    timeoutMs: number,
+    intervalMs: number
+  ): Promise<LIQYield> {
+    return pollFor(
+      `the LIQ_YIELD attestation of sequence ${sequence}`,
+      async () => (await readReports()).find(report => report.sequence === sequence),
+      timeoutMs,
+      intervalMs
+    )
+  }
+  /**
+   * Identify a Solana yield report that replaced the probe's mismatch row: `sysio.synd` keeps one row per chain and
+   * token and replaces it with each later shortfall report, so the row holds the report's sequence and custody.
+   *
+   * @param row - The mismatch row.
+   * @param report - The `LIQ_YIELD` attestation whose sequence the row holds.
+   */
+  export function assertYieldReportMismatch(
+    row: SysioContracts.SysioSyndMismatchRowType,
+    report: LIQYield
+  ): void {
+    Assert.strictEqual(row.token_code, SyndicationScenario.Token)
+    Assert.ok(
+      matchesProtoEnum(
+        row.kind,
+        SysioContracts.SysioSyndItemKind,
+        SysioContracts.SysioSyndItemKind.YIELD
+      )
+    )
+    Assert.strictEqual(BigInt(row.sequence), report.sequence)
+    Assert.strictEqual(BigInt(row.reported), report.totalSyndicated)
   }
   /**
    * Whether `sysio.msgch::envlog` holds a Solana → depot envelope accepted after the row `afterId`

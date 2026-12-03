@@ -176,7 +176,7 @@ test("the post-settlement wait keeps Ethereum alone due: nothing is queued on ei
     [Constants.ETHEREUM_CHAIN_CODENAME]
   )
 })
-test("the round trip runs the depot's smallest window: two one-relay groups", () => {
+test("the round trip runs the depot's smallest window: one one-relay group, a fixed schedule", () => {
   const { defaults } = new EthereumHappyScenario()
   Assert.equal(defaults.batchOpGroups, MinBatchOperatorGroups)
   Assert.equal(defaults.operatorsPerEpoch, 1)

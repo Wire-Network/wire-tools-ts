@@ -68,6 +68,7 @@ test("runs Ethereum and Solana at two distinct durations, neither a multiple of 
   Assert.equal(defaults.epochDurationSec, undefined)
   Assert.equal(defaults.economicEpochDurationSec, Constants.EconomicEpochDurationSec)
   Assert.equal(defaults.batchOperatorCount, Constants.BatchOperatorCount)
+  Assert.equal(defaults.batchOpGroups, Constants.BatchOperatorGroupCount)
   Assert.equal(defaults.adHocCount, Constants.AdHocDaemonCount)
   Assert.equal(defaults.terminateMaxPercentMisses24h, ClusterBuildDefaults.MaxTerminateMaxPercentMisses24h)
   Assert.deepEqual(defaults.requiredBatchOperatorCollateral, [
