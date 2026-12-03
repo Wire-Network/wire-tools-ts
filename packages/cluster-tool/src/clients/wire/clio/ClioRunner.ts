@@ -10,7 +10,12 @@ import { getLogger, getValue } from "@wireio/shared"
 import { StepExtraRecorder } from "../../../report/tools/StepExtraRecorder.js"
 import { retry } from "../../../utils/asyncUtils.js"
 import { isNotEmpty } from "../../../utils/predicateUtils.js"
-import { maskSecretArgs } from "../../../utils/secretUtils.js"
+import {
+  maskSecretArgs,
+  redactErrorSecrets,
+  redactSecrets,
+  secretArgValues
+} from "../../../utils/secretUtils.js"
 
 const log = getLogger("ClioRunner")
 const execFileAsync = promisify(execFile)
@@ -119,7 +124,8 @@ export class ClioRunner {
       ...(this.config.kiodUrl ? ["--wallet-url", this.config.kiodUrl] : []),
       ...args
     ]
-    log.debug("clio %s", fullArgs.join(" "))
+    const maskedArgs = maskSecretArgs(fullArgs)
+    log.debug("clio %s", maskedArgs.join(" "))
     // Retries only a failed connection (`TransportFailurePattern`): nothing reached the
     // node, so even a push may re-run. Any other error is the result; a push not proven
     // unapplied (`isProvenUnapplied`) must never re-run, as clio re-signs it into a new
@@ -129,7 +135,7 @@ export class ClioRunner {
       // MASKED, not raw: this array is serialized verbatim into the Report, and
       // `wallet import --private-key …` / `wallet unlock --password …` carry the
       // secret in argv. The executable and every other argument survive intact.
-      command = maskSecretArgs([this.config.binary, ...fullArgs])
+      command = [this.config.binary, ...maskedArgs]
     try {
       const result = await retry(() => this.runOnce(fullArgs, options), {
         maxAttempts: ClioRunner.TransportRetryAttempts,
@@ -161,11 +167,16 @@ export class ClioRunner {
     }
   }
 
-  /** One clio subprocess execution (the retry loop above owns transport failures). */
+  /**
+   * One clio subprocess execution (the retry loop above owns transport failures).
+   * Every secret `fullArgs` carries is redacted from what this logs and throws:
+   * a failed `execFile` repeats the full argv in its message, stack and `cmd`.
+   */
   private async runOnce(
     fullArgs: string[],
     options: ClioRunOptions | ClioRunOptionsJson<any>
   ): Promise<any> {
+    const secrets = secretArgValues(fullArgs)
     try {
       const { stdout, stderr } = await execFileAsync(
         this.config.binary,
@@ -178,7 +189,7 @@ export class ClioRunner {
       asOption(stderr)
         .filter(isNotEmpty)
         .match({
-          Some: text => log.warn("clio stderr: %s", text),
+          Some: text => log.warn("clio stderr: %s", redactSecrets(text, secrets)),
           None: () => null
         })
       if (options.json) {
@@ -196,8 +207,9 @@ export class ClioRunner {
         return result
       }
       return stdout.trim()
-    } catch (error) {
-      const stderr = error?.stderr?.toString() ?? "",
+    } catch (caught) {
+      const error = redactErrorSecrets(caught, secrets),
+        stderr = error?.stderr?.toString() ?? "",
         stdout = error?.stdout?.toString() ?? ""
       asOption(stdout)
         .filter(isNotEmpty)

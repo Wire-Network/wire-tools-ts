@@ -5,13 +5,14 @@ import Path from "node:path"
 import { identity } from "lodash"
 
 import { ProcessSignalName } from "@wireio/cluster-tool-shared"
+import { ConsoleAppender, getLogger, Level, type LogRecord } from "@wireio/shared"
 import {
   ClioRunner,
   enrichClioError
 } from "@wireio/cluster-tool/clients/wire/clio"
 import { BindConfigProvider } from "@wireio/cluster-tool/config"
 import { StepExtraRecorder } from "@wireio/cluster-tool/report/tools"
-import { toURL } from "@wireio/cluster-tool/utils"
+import { RedactedMarker, toURL } from "@wireio/cluster-tool/utils"
 
 import { TransactionRejection } from "../../fixtures/clio/transactionRejection.js"
 
@@ -622,6 +623,86 @@ describe("ClioRunner", () => {
       )
       expect(ClioRunner.ErrorFragment.WalletAlreadyUnlocked).toBe(
         "Already unlocked"
+      )
+    })
+  })
+
+  describe("secret redaction", () => {
+    /** The members a failed clio run's error carries: node's `execFile` rejection, enriched. */
+    interface FailedRunError {
+      message: string
+      stack: string
+      cmd: string
+      stderr: string
+      code: number
+    }
+
+    /** A synthetic private key, passed the way `WireWallet.addPrivateKey` passes one. */
+    const SyntheticKey = "PVT_K1_syntheticRedactionProbe7x"
+    const importArgs = ["wallet", "import", "-n", "default", "--private-key", SyntheticKey]
+    let consoleAppend: jest.SpyInstance
+    const clioLog = getLogger("ClioRunner")
+
+    beforeEach(() => {
+      clioLog.setOverrideLevel(Level.debug)
+      consoleAppend = jest
+        .spyOn(ConsoleAppender.prototype, "append")
+        .mockImplementation(() => undefined)
+    })
+
+    afterEach(() => {
+      consoleAppend.mockRestore()
+      clioLog.setOverrideLevel(null)
+    })
+
+    /** Everything the ClioRunner logger emitted, its arguments and any error's text included. */
+    function loggedText(): string {
+      return consoleAppend.mock.calls
+        .map(([record]: [LogRecord]) => record)
+        .filter(record => record.category === "ClioRunner")
+        .flatMap(record => [
+          record.message,
+          record.errorMessage,
+          record.errorStack,
+          ...(record.args ?? []).map(arg =>
+            arg != null && typeof arg === "object"
+              ? JSON.stringify({ ...arg, message: arg.message, stack: arg.stack })
+              : String(arg)
+          )
+        ])
+        .join("\n")
+    }
+
+    it("masks the key in the debug log and the recorded command of a successful import", async () => {
+      const bin = makeScript("clio-import-ok.sh", `echo 'imported private key for: PUB_K1_x'`),
+        recorder = new StepExtraRecorder()
+      await StepExtraRecorder.runWith(recorder, () =>
+        new ClioRunner(config(bin)).run(importArgs)
+      )
+      const logged = loggedText()
+      expect(logged).toContain(RedactedMarker)
+      expect(logged).not.toContain(SyntheticKey)
+      expect(JSON.stringify(recorder.calls)).not.toContain(SyntheticKey)
+    })
+
+    it("redacts the key from a failed import's error, logs and record, keeping the error itself", async () => {
+      // A child that repeats its argv on stderr, as the failed execFile repeats it in its message and cmd.
+      const bin = makeScript("clio-import-fail.sh", `echo "bad key: $*" >&2; exit 1`),
+        recorder = new StepExtraRecorder(),
+        error: FailedRunError = await StepExtraRecorder.runWith(recorder, () =>
+          new ClioRunner(config(bin)).run(importArgs)
+        ).then(() => null, identity)
+      // Structural, not `instanceof Error`: the child's error comes from another realm.
+      expect(error).toMatchObject({ message: expect.any(String), stack: expect.any(String) })
+      ;[error.message, error.stack, error.cmd, error.stderr].forEach(text => {
+        expect(text).not.toContain(SyntheticKey)
+        expect(text).toContain(RedactedMarker)
+      })
+      expect(error.code).toBe(1)
+      expect(loggedText()).not.toContain(SyntheticKey)
+      expect(JSON.stringify(recorder.calls)).not.toContain(SyntheticKey)
+      expect(recorder.calls).toContainEqual(
+        expect.objectContaining({ client: "clio", kind: "cli", ok: false })
       )
     })
   })

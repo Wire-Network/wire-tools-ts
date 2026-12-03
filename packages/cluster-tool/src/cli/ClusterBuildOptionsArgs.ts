@@ -680,11 +680,11 @@ export function buildOptionShape(
     ),
     judgePublicKey: optionalLeaf(
       OptionLeafType.string,
-      "public key on bond.judge's owner and active, whose holder rules sysio.bond requests (default: the cluster's initial key; required with --external-outpost-config, which refuses the development key)"
+      "public key on bond.judge's owner and active, whose holder rules sysio.bond requests (default: a K1 key adopted or created in KMS on a cluster with signatureProvider.kms, signed only by its judgeSignerArn and administered only by its delegateKeyAdminArn, else the cluster's initial key; required with --external-outpost-config without KMS, which refuses the development key)"
     ),
     panicPublicKey: optionalLeaf(
       OptionLeafType.string,
-      "public key on andon.panic's owner and active, whose holder pulls and clears the depot emergency stop (default: the cluster's initial key; required with --external-outpost-config, which refuses the development key)"
+      "public key on andon.panic's owner and active, whose holder pulls and clears the depot emergency stop (default: a K1 key adopted or created in KMS on a cluster with signatureProvider.kms, signed only by its panicSignerArn and administered only by its delegateKeyAdminArn, else the cluster's initial key; required with --external-outpost-config without KMS, which refuses the development key)"
     ),
     // ── launch-data (LCO) import: each outpost's frozen pre-launch export ──
     ethereumBootstrapJsonFile: optionalLeaf(
@@ -886,7 +886,7 @@ export function applyCustodyDocumentArgs(yargs: Argv): Argv {
       type: "string",
       requiresArg: true,
       describe:
-        "KMS custody settings for the K1 / EM / ED keys as inline JSON ({awsKeyAliasPattern, awsRegion, keyTypes?, version?}) or a file path (SSM clusters only; keyTypes names the custodied curves, default [\"K1\",\"EM\",\"ED\"] — K1 reaches the batch operators' account keys only, never a producer's block-signing key; [\"EM\",\"ED\"] keeps K1 in SSM for a nodeop without WIRE K1 KMS signing, dropping ED keeps it in SSM for one without Solana KMS signing; the keys are adopted by alias and never leave KMS)"
+        "KMS custody settings for the K1 / EM / ED keys as inline JSON ({awsKeyAliasPattern, awsRegion, keyTypes?, version?, judgeSignerArn?, panicSignerArn?, delegateKeyAdminArn?}) or a file path (SSM clusters only; keyTypes names the custodied curves, default [\"K1\",\"EM\",\"ED\"] — K1 reaches the batch operators' account keys only, never a producer's block-signing key; [\"EM\",\"ED\"] keeps K1 in SSM for a nodeop without WIRE K1 KMS signing, dropping ED keeps it in SSM for one without Solana KMS signing; the keys are adopted by alias and never leave KMS)"
     })
     .option(ClusterBuildOptionsFileFlag, {
       type: "string",

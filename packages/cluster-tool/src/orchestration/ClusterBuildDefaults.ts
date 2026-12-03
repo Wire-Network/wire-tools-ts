@@ -15,6 +15,7 @@ import { WireClient } from "../clients/wire/WireClient.js"
 import { Constants, ProtocolTiming } from "../Constants.js"
 import { EthereumWallet } from "../clients/ethereum/EthereumWallet.js"
 import { BatchOperatorSchedule } from "../config/BatchOperatorSchedule.js"
+import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { DaemonConfig } from "../config/DaemonConfig.js"
 import { NodeConfig, NodeRole, producerName } from "../config/NodeConfig.js"
 import { WireLcoImportTool } from "../tools/wire/WireLcoImportTool.js"
@@ -265,8 +266,8 @@ export namespace ClusterBuildDefaults {
     launchSolanaOutpost: CreateOptions<C>["launchSolanaOutpost"]
   ): void {
     const config = cluster.context.config,
-      // Each delegate's key: the caller's, or the cluster's initial key when none was named.
-      { judgePublicKey, panicPublicKey, initialKey } = config,
+      // The caller's delegate keys; each account's step resolves its key when it runs.
+      { judgePublicKey, panicPublicKey } = config,
       producers = range(config.producerCount).map(index => producerName(index)),
       batchOperators = Constants.batchOperatorLabels(config.batchOperatorCount),
       plannedNodes = NodeConfig.plan(config),
@@ -953,6 +954,29 @@ export namespace ClusterBuildDefaults {
       )
     )
 
+    // ── the delegate accounts' KMS keys ──
+    // Adopted or created in KMS, each in its own reported step, for every delegate the
+    // caller named no key for on a cluster with KMS settings; the account steps below
+    // read them from the key store.
+    const custodiedDelegates = ClusterConfigProvider.custodiedDelegateAccounts(config)
+    if (custodiedDelegates.length > 0) {
+      ClusterBuildPhase.create<C>(
+        prerequisites,
+        "DelegateKeys",
+        "Adopt or create the delegate accounts' K1 keys in KMS"
+      ).push(
+        ...custodiedDelegates.map(account =>
+          Steps.keys.planAdoptOrCreateDelegateKey<C>(
+            Actor.Sysio,
+            `adopt-or-create-${account}-key`,
+            `adopt or create ${account}'s K1 key in KMS, signed only by its configured signer`,
+            {},
+            account
+          )
+        )
+      )
+    }
+
     // ── the depot's emergency stop ──
     // Provision the panic delegate, under the configured key, before referencing it in
     // native authorities. Arm both action links before traffic; privileged sysio.synd
@@ -962,14 +986,14 @@ export namespace ClusterBuildDefaults {
       "PanicAccount",
       "Create the sysio.andon panic account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-panic-account",
         `create ${Constants.PANIC_ACCOUNT}, the account that may pull and clear the cord`,
         {},
         Constants.PANIC_ACCOUNT,
         PanicAccountWireFunding,
-        panicPublicKey ?? initialKey
+        panicPublicKey
       )
     )
     ClusterBuildPhase.create<C>(
@@ -1006,14 +1030,14 @@ export namespace ClusterBuildDefaults {
       "JudgeAccount",
       "Create the sysio.bond judge account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-judge-account",
         `create ${Constants.JUDGE_ACCOUNT}, the account that may rule a bond request`,
         {},
         Constants.JUDGE_ACCOUNT,
         JudgeAccountWireFunding,
-        judgePublicKey ?? initialKey
+        judgePublicKey
       )
     )
     ClusterBuildPhase.create<C>(

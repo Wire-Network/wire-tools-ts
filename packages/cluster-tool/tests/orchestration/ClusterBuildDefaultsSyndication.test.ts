@@ -135,14 +135,18 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     expect(steps.indexOf("link-andon-clear")).toBeLessThan(
       steps.indexOf("seed-registry")
     )
-    // No key named: the panic account takes the cluster's initial key, the development key here.
+    // No key named: the step resolves the key when it runs (the initial key here).
     expect(findPhase(cluster, "PanicAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "andon.panic",
       fundWireAmount: 0n,
-      publicKey: cluster.context.config.initialKey
+      namedPublicKey: null
     })
-    expect(cluster.context.config.initialKey).toBe(Constants.DEV_K1_PUBLIC_KEY)
+    expect(findPhase(cluster, "PanicAccount").steps[0].runner).toBe(
+      Steps.user.runProvisionDelegate
+    )
+    // No KMS settings: no delegate key is adopted or created.
+    expect(collectPhaseNames(cluster.children)).not.toContain("DelegateKeys")
   })
 
   it("creates the panic account under the key the caller names", async () => {
@@ -151,15 +155,15 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       panicPublicKey: FixturePanicPublicKey
     })
     expect(findPhase(cluster, "PanicAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "andon.panic",
       fundWireAmount: 0n,
-      publicKey: FixturePanicPublicKey
+      namedPublicKey: FixturePanicPublicKey
     })
-    // The judge's key is its own option: unnamed, it stays on the initial key.
+    // The judge's key is its own option: unnamed, it stays unnamed.
     expect(findPhase(cluster, "JudgeAccount").steps[0].input).toMatchObject({
       account: "bond.judge",
-      publicKey: Constants.DEV_K1_PUBLIC_KEY
+      namedPublicKey: null
     })
   })
 
@@ -273,14 +277,13 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       "delegate-bond-rslvinvalid",
       "link-bond-rslvinvalid"
     ])
-    // No key named: the judge takes the cluster's initial key, the development key here.
+    // No key named: the step resolves the key when it runs (the initial key here).
     expect(findPhase(cluster, "JudgeAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "bond.judge",
       fundWireAmount: 0n,
-      publicKey: cluster.context.config.initialKey
+      namedPublicKey: null
     })
-    expect(cluster.context.config.initialKey).toBe(Constants.DEV_K1_PUBLIC_KEY)
   })
 
   it("creates the judge account under the key the caller names", async () => {
@@ -289,15 +292,15 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       judgePublicKey: FixtureJudgePublicKey
     })
     expect(findPhase(cluster, "JudgeAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "bond.judge",
       fundWireAmount: 0n,
-      publicKey: FixtureJudgePublicKey
+      namedPublicKey: FixtureJudgePublicKey
     })
-    // The panic account's key is its own option: unnamed, it stays on the initial key.
+    // The panic account's key is its own option: unnamed, it stays unnamed.
     expect(findPhase(cluster, "PanicAccount").steps[0].input).toMatchObject({
       account: "andon.panic",
-      publicKey: Constants.DEV_K1_PUBLIC_KEY
+      namedPublicKey: null
     })
   })
 
