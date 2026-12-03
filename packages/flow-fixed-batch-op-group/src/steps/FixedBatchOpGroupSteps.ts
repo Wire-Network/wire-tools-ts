@@ -3,11 +3,7 @@ import Assert from "node:assert"
 import { SysioContracts } from "@wireio/sdk-core"
 import { getLogger } from "@wireio/shared"
 
-import {
-  OutpostChainCodename,
-  OutpostChainCodenames,
-  type PerOutpostChain
-} from "@wireio/cluster-tool-shared"
+import { OutpostChainCodename, OutpostChainCodenames } from "@wireio/cluster-tool-shared"
 import {
   ClusterBuildStep,
   MinBatchOperatorGroups,
@@ -200,25 +196,6 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
-   * Every outpost chain's `epochstate` row, or `null` when the read fails (logged): a poll retries.
-   *
-   * @param ctx - The build context.
-   * @returns The rows, or `null`.
-   */
-  async function tryReadEpochStates(
-    ctx: ClusterBuildContext
-  ): Promise<PerOutpostChain<SysioContracts.SysioEpochEpochStateType>> {
-    try {
-      return await Steps.contracts.sysio.epoch.readEpochStates(ctx)
-    } catch (error) {
-      log.debug(
-        `[fixed-batch-op-group] epochstate read transient: ${error instanceof Error ? error.message : String(error)}`
-      )
-      return null
-    }
-  }
-
-  /**
    * The budget of a wait on one advance of `chain` (ms): its epoch-advance budget.
    *
    * @param ctx - The build context.
@@ -340,8 +317,8 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
-   * Named runner — poll the chain's `epochstate`, keeping it due, until the announcement holds, then
-   * store the epoch of the read that showed it.
+   * Named runner — keeping the chain due, judge each `epochstate` snapshot the pump decides on until
+   * one shows the announcement, then store that snapshot's epoch.
    *
    * @param ctx - The build context.
    * @param input - The chain and both groups' labels.
@@ -362,8 +339,8 @@ export namespace FixedBatchOpGroupSteps {
         ctx,
         [chain],
         `the ${chain} schedule announces [${next.join(", ")}] while [${current.join(", ")}] is on duty`,
-        async () => {
-          const state = (await tryReadEpochStates(ctx))?.[chain]
+        async snapshot => {
+          const state = snapshot?.[chain]
           return isAnnouncedAhead(state, chain, current, next) ? state : null
         },
         advanceBudgetMs(ctx, chain),
@@ -421,8 +398,9 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
-   * Named runner — poll the chain's `epochstate`, keeping it due, until it advances past the
-   * recorded announcement epoch, then require the group on duty in the epoch after it.
+   * Named runner — keeping the chain due, judge each `epochstate` snapshot the pump decides on until
+   * one is past the recorded announcement epoch, then require the group on duty in the epoch after
+   * it.
    *
    * @param ctx - The build context.
    * @param input - The chain and the group's labels.
@@ -445,8 +423,7 @@ export namespace FixedBatchOpGroupSteps {
       [chain],
       `[${group.join(", ")}] takes duty on the ${chain} fixed schedule in epoch ${announcedEpoch + 1}, ` +
         `the one after its announcement`,
-      async () =>
-        isOnDutyAfterAnnouncement((await tryReadEpochStates(ctx))?.[chain], chain, group, announcedEpoch),
+      async snapshot => isOnDutyAfterAnnouncement(snapshot?.[chain], chain, group, announcedEpoch),
       advanceBudgetMs(ctx, chain),
       Constants.PollIntervalMs,
       signal

@@ -203,18 +203,20 @@ export namespace EpochAdvanceSteps {
 
   /**
    * {@link pollUntil} that keeps `chains` due while it waits. Each check reads the `epochstate`
-   * snapshot FIRST ({@link readKeepDueSnapshot}), then runs `predicate`, and only while the
+   * snapshot FIRST ({@link readKeepDueSnapshot}), then runs `predicate` on it, and only while the
    * predicate does not hold runs one {@link keepChainsDue} pass on that snapshot. The order closes
    * the race of a chain that advances between the predicate and the pump's read: the snapshot
    * still shows its traffic, so the pump adds none, and a wait that is already satisfied never
-   * pumps. THE form of every wait that needs a chain to advance with nothing queued on either
-   * side; a wait on a queued message (depot outbound, or an outpost → depot delivery the relays
-   * report as the outpost's backlog) polls without it.
+   * pumps. `predicate` gets the snapshot the pump decides on, so a wait on `epochstate` judges
+   * that snapshot instead of reading again. THE form of every wait that needs a chain to advance
+   * with nothing queued on either side; a wait on a queued message (depot outbound, or an outpost
+   * → depot delivery the relays report as the outpost's backlog) polls without it.
    *
    * @param ctx - The build context.
    * @param chains - The chains the wait needs to advance.
    * @param label - What is awaited (the timeout message).
-   * @param predicate - Async check; `true` ends the wait.
+   * @param predicate - Async check of the pass's snapshot (`null` when its read failed); `true`
+   *   ends the wait.
    * @param timeoutMs - Deadline from now (ms).
    * @param intervalMs - Delay between checks (ms).
    * @param signal - Abort signal.
@@ -224,7 +226,7 @@ export namespace EpochAdvanceSteps {
     ctx: C,
     chains: readonly Constants.OutpostChainCodename[],
     label: string,
-    predicate: () => Promise<boolean>,
+    predicate: (snapshot: PerOutpostChain<SysioContracts.SysioEpochEpochStateType>) => Promise<boolean>,
     timeoutMs: number,
     intervalMs: number,
     signal: AbortSignal
@@ -233,7 +235,7 @@ export namespace EpochAdvanceSteps {
       label,
       async () => {
         const snapshot = await readKeepDueSnapshot(ctx, chains)
-        if (await predicate()) return true
+        if (await predicate(snapshot)) return true
         await keepChainsDue(ctx, chains, snapshot, signal)
         return false
       },
@@ -244,13 +246,15 @@ export namespace EpochAdvanceSteps {
 
   /**
    * {@link pollFor} that keeps `chains` due while it waits ({@link pollUntilKeepingDue}'s
-   * read-and-capture form, with the same order: snapshot, then `read`, then a pump on the
-   * snapshot only while `read` yields nothing).
+   * read-and-capture form, with the same order: snapshot, then `read` on it, then a pump on the
+   * snapshot only while `read` yields nothing). `read` gets the snapshot the pump decides on, so a
+   * wait on `epochstate` judges that snapshot instead of reading again.
    *
    * @param ctx - The build context.
    * @param chains - The chains the wait needs to advance.
    * @param label - What is awaited (the timeout message).
-   * @param read - Async read; a value (anything but `null` / `undefined`) ends the wait.
+   * @param read - Async read given the pass's snapshot (`null` when its read failed); a value
+   *   (anything but `null` / `undefined`) ends the wait.
    * @param timeoutMs - Deadline from now (ms).
    * @param intervalMs - Delay between reads (ms).
    * @param signal - Abort signal.
@@ -261,7 +265,7 @@ export namespace EpochAdvanceSteps {
     ctx: C,
     chains: readonly Constants.OutpostChainCodename[],
     label: string,
-    read: () => Promise<T>,
+    read: (snapshot: PerOutpostChain<SysioContracts.SysioEpochEpochStateType>) => Promise<T>,
     timeoutMs: number,
     intervalMs: number,
     signal: AbortSignal
@@ -270,7 +274,7 @@ export namespace EpochAdvanceSteps {
       label,
       async () => {
         const snapshot = await readKeepDueSnapshot(ctx, chains),
-          value = await read()
+          value = await read(snapshot)
         if (value == null) await keepChainsDue(ctx, chains, snapshot, signal)
         return value
       },

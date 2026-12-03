@@ -56,19 +56,37 @@ function readRowsInOrder(chain, rows) {
   }))
 }
 
-/** Mock both keep-due polls as loops of at most `checks` checks, then a timeout. */
+/**
+ * Mock both keep-due polls as loops of at most `checks` checks, then a timeout. Each check hands
+ * the predicate or read one `readEpochStates` snapshot (`null` when the read fails), as the
+ * helpers do.
+ */
 function pollEachRow(checks) {
+  const snapshot = () => Steps.contracts.sysio.epoch.readEpochStates().catch(() => null)
   mock.method(Steps.epochAdvance, "pollForKeepingDue", async (_ctx, _chains, label, readValue) => {
     for (let check = 0; check < checks; check++) {
-      const value = await readValue()
+      const value = await readValue(await snapshot())
       if (value != null) return value
     }
     throw new Error(`Timed out waiting for: ${label}`)
   })
   mock.method(Steps.epochAdvance, "pollUntilKeepingDue", async (_ctx, _chains, label, predicate) => {
-    for (let check = 0; check < checks; check++) if (await predicate()) return
+    for (let check = 0; check < checks; check++) if (await predicate(await snapshot())) return
     throw new Error(`Timed out waiting for: ${label}`)
   })
+}
+
+/**
+ * Mock `readEpochStates` to show `chain` as `row` once, then fail every later read; returns the
+ * stubbed `notetraffic` runner.
+ */
+function readOnceThenFail(chain, row) {
+  let reads = 0
+  mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => {
+    if (reads++ > 0) throw new Error("rpc down")
+    return { [Ethereum]: fixedState(Group), [Solana]: fixedState(Group), [chain]: row }
+  })
+  return mock.method(Steps.contracts.sysio.epoch, "runNotetraffic", async () => undefined)
 }
 
 /** The input of {@link FixedBatchOpGroupSteps.runAwaitGroupAnnounced} for `chain`. */
@@ -308,6 +326,23 @@ describe("the replacement takes duty in the epoch after its announcement", () =>
       FixedBatchOpGroupSteps.runAwaitGroupOnDuty(ctx, onDutyInput(Ethereum), signal),
       /in ETHEREUM epoch 13, the one after the announcement, \[batchop.a, batchop.b, batchop.c\] is on duty/
     )
+  })
+})
+
+describe("the runners judge the snapshot the keep-due pump decides on", () => {
+  test("an announcement the snapshot shows ends the wait without a second read", async () => {
+    const ctx = context(),
+      notetraffic = readOnceThenFail(Solana, fixedState(Group, Replaced, 12))
+    await FixedBatchOpGroupSteps.runAwaitGroupAnnounced(ctx, announcedInput(Solana), signal)
+    Assert.equal(ctx.outputs.assert(FixedBatchOpGroupSteps.announcedEpochKey(Solana)), 12)
+    Assert.equal(notetraffic.mock.callCount(), 0)
+  })
+  test("a handoff the snapshot shows in the epoch after the announcement ends the wait without a second read", async () => {
+    const ctx = context(),
+      notetraffic = readOnceThenFail(Ethereum, fixedState(Replaced, [], 13))
+    ctx.outputs.set(FixedBatchOpGroupSteps.announcedEpochKey(Ethereum), 12)
+    await FixedBatchOpGroupSteps.runAwaitGroupOnDuty(ctx, onDutyInput(Ethereum), signal)
+    Assert.equal(notetraffic.mock.callCount(), 0)
   })
 })
 

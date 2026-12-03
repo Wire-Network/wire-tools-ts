@@ -632,7 +632,7 @@ describe("WireEconomicClockTool", () => {
         keepingDue = jest
           .spyOn(Steps.epochAdvance, "pollUntilKeepingDue")
           .mockImplementation(async (_ctx, _chains, _label, predicate) => {
-            while (!(await predicate())) {
+            while (!(await predicate(null))) {
               /* each failed check would pump; the reads advance the fixture */
             }
           })
