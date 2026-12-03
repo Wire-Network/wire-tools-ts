@@ -87,7 +87,16 @@ jest.mock("@aws-sdk/client-kms", () => ({
     .mockImplementation((input: unknown) => ({ kind: "CreateAlias", input })),
   GetKeyPolicyCommand: jest
     .fn()
-    .mockImplementation((input: unknown) => ({ kind: "GetKeyPolicy", input }))
+    .mockImplementation((input: unknown) => ({ kind: "GetKeyPolicy", input })),
+  DescribeKeyCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "DescribeKey", input })),
+  ListKeyPoliciesCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "ListKeyPolicies", input })),
+  ListGrantsCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "ListGrants", input }))
 }))
 
 /** The AWS account the mocked STS reports the harness acting in — every mocked key's account. */
@@ -142,6 +151,62 @@ interface MockKmsKey {
   keypair?: Keypair
   /** Its key policy; AWS's default ({@link awsDefaultKeyPolicy}) when absent. */
   policy?: string
+  /** Key policy names besides `default` (KMS allows none; a test fakes one). */
+  extraPolicyNames?: string[]
+  /** The ids of the grants on it. */
+  grantIds?: string[]
+  /** The multi-Region family it belongs to, when it is a multi-Region key. */
+  family?: MockKmsFamily
+  /** Command kinds IAM denies on it. */
+  deniedCommands?: string[]
+}
+
+/** A multi-Region key's primary and replicas. */
+interface MockKmsFamily {
+  primary: MockKmsKey
+  replicas: MockKmsKey[]
+}
+
+/** Every held key that is not bound to an alias (a multi-Region replica), by ARN. */
+const kmsUnaliasedKeys = new Map<string, MockKmsKey>()
+
+/** The region field of a KMS key ARN. */
+function regionOfKeyArn(arn: string): string {
+  return arn.split(":")[3]
+}
+
+/**
+ * The held key `keyId` names when asked in `region`: by alias or ARN, and only in the
+ * key's own region, as KMS answers.
+ */
+function heldKmsKey(keyId: string, region: string): MockKmsKey {
+  const key =
+    kmsStore.get(keyId) ??
+    [...kmsStore.values(), ...kmsUnaliasedKeys.values()].find(held => held.arn === keyId)
+  if (key == null || regionOfKeyArn(key.arn) !== region) throw kmsNotFound(keyId)
+  return key
+}
+
+/** {@link heldKmsKey}, refusing `kind` with AWS's AccessDenied when the key denies it. */
+function heldKmsKeyFor(kind: string, keyId: string, region: string): MockKmsKey {
+  const key = heldKmsKey(keyId, region)
+  if (key.deniedCommands?.includes(kind)) {
+    throw Object.assign(new Error(`not authorized to perform: kms:${kind} on ${key.arn}`), {
+      name: "AccessDeniedException"
+    })
+  }
+  return key
+}
+
+/** The `MultiRegionConfiguration` KMS describes `key` with: a replica lists no replicas, as only its primary's description is read. */
+function multiRegionConfiguration(key: MockKmsKey): Record<string, unknown> {
+  const { primary, replicas } = key.family,
+    reference = (held: MockKmsKey) => ({ Arn: held.arn, Region: regionOfKeyArn(held.arn) })
+  return {
+    MultiRegionKeyType: key === primary ? "PRIMARY" : "REPLICA",
+    PrimaryKey: reference(primary),
+    ReplicaKeys: key === primary ? replicas.map(reference) : []
+  }
 }
 
 /** The policy AWS gives a key created without one: the account root may do anything through IAM. */
@@ -288,9 +353,34 @@ function installKMSStoreMock(): void {
       return { KeyMetadata: { Arn: kmsPendingKey.arn } }
     }
     if (command.kind === "GetKeyPolicy") {
-      const key = [...kmsStore.values()].find(held => held.arn === command.input.KeyId)
-      if (key == null) throw kmsNotFound(command.input.KeyId)
+      const key = heldKmsKeyFor(command.kind, command.input.KeyId, region)
       return { Policy: key.policy ?? awsDefaultKeyPolicy() }
+    }
+    if (command.kind === "DescribeKey") {
+      const key = heldKmsKeyFor(command.kind, command.input.KeyId, region)
+      return {
+        KeyMetadata: {
+          Arn: key.arn,
+          MultiRegion: key.family != null,
+          ...(key.family != null
+            ? { MultiRegionConfiguration: multiRegionConfiguration(key) }
+            : {})
+        }
+      }
+    }
+    if (command.kind === "ListKeyPolicies") {
+      const key = heldKmsKeyFor(command.kind, command.input.KeyId, region)
+      return {
+        PolicyNames: ["default", ...(key.extraPolicyNames ?? [])],
+        Truncated: false
+      }
+    }
+    if (command.kind === "ListGrants") {
+      const key = heldKmsKeyFor(command.kind, command.input.KeyId, region)
+      return {
+        Grants: (key.grantIds ?? []).map(id => ({ GrantId: id })),
+        Truncated: false
+      }
     }
     kmsStore.set(command.input.AliasName, kmsPendingKey)
     return {}
@@ -407,6 +497,7 @@ describe("Steps.keys", () => {
     ssmStore.clear()
     mockKmsSend.mockReset()
     kmsStore.clear()
+    kmsUnaliasedKeys.clear()
     kmsPendingKey = null
   })
 
@@ -1636,10 +1727,10 @@ describe("Steps.keys", () => {
       })
 
       describe("runAdoptOrCreateDelegateKey — an unnamed delegate's K1 in KMS, whatever keyTypes names", () => {
-        /** The roles the KMS fixture names: signers and the admin, each in an account of its own. */
+        /** The roles the KMS fixture names: signers each in an account of its own, the admin in the keys' account. */
         const JudgeSignerArn = "arn:aws:iam::222222222222:role/wire-judge-signer",
           PanicSignerArn = "arn:aws:iam::333333333333:role/wire-panic-signer",
-          AdminArn = "arn:aws:iam::444444444444:role/wire-governance-admin"
+          AdminArn = `arn:aws:iam::${mockKeyAccountId}:role/wire-governance-admin`
 
         /** The KMS settings naming every delegate key principal. */
         const DelegatePrincipals = {
@@ -1676,14 +1767,53 @@ describe("Steps.keys", () => {
           policy?: string
         ): MockKmsKey {
           const key = seedKmsWireKey(delegateAlias(account), wallet)
-          key.policy =
-            policy ??
-            KMSClientProvider.delegateKeyPolicy(
-              KMSClientProvider.keyAccountOf(key.arn),
-              AdminArn,
-              signerOf(account)
-            )
+          key.policy = policy ?? createdPolicy(account)
           return key
+        }
+
+        /** The policy create sets on `account`'s key in the mocked account. */
+        function createdPolicy(account: Constants.DelegateAccount): string {
+          return KMSClientProvider.delegateKeyPolicy(
+            { partition: "aws", accountId: mockKeyAccountId },
+            AdminArn,
+            signerOf(account)
+          )
+        }
+
+        /**
+         * Bind `account`'s alias to one key of a multi-Region family — its primary in
+         * `primaryRegion` and replicas in `replicaRegions`, every one under the policy
+         * create sets — the primary unless `aliasReplica`.
+         */
+        function seedDelegateFamily(
+          account: Constants.DelegateAccount,
+          primaryRegion: string,
+          replicaRegions: string[],
+          aliasReplica = false
+        ): MockKmsFamily {
+          const wallet = ethers.Wallet.createRandom(),
+            keyId = `mrk-${account}`,
+            member = (region: string): MockKmsKey => ({
+              arn: `arn:aws:kms:${region}:${mockKeyAccountId}:key/${keyId}`,
+              keyType: KeyType.K1,
+              wallet,
+              policy: createdPolicy(account)
+            }),
+            family: MockKmsFamily = {
+              primary: member(primaryRegion),
+              replicas: replicaRegions.map(member)
+            },
+            members = [family.primary, ...family.replicas]
+          members.forEach(key => {
+            key.family = family
+          })
+          const aliased = members.find(key => regionOfKeyArn(key.arn) === KmsRegion)
+          kmsStore.set(delegateAlias(account), aliased)
+          members
+            .filter(key => key !== aliased)
+            .forEach(key => kmsUnaliasedKeys.set(key.arn, key))
+          expect(aliased === family.primary).toBe(!aliasReplica)
+          return family
         }
 
         /** Run the delegate key step for `account` in `ctx`, inside a recorder scope. */
@@ -1760,7 +1890,10 @@ describe("Steps.keys", () => {
               awsKmsKeyId: delegateAlias(Constants.JUDGE_ACCOUNT)
             }
           })
+          expect(kmsCommandInputs("DescribeKey")).toEqual([{ KeyId: arn }])
+          expect(kmsCommandInputs("ListKeyPolicies")).toEqual([{ KeyId: arn }])
           expect(kmsCommandInputs("GetKeyPolicy")).toEqual([{ KeyId: arn, PolicyName: "default" }])
+          expect(kmsCommandInputs("ListGrants")).toEqual([{ KeyId: arn }])
           expect(kmsCommandInputs("CreateKey")).toEqual([])
           expect(recorder.calls).toContainEqual(
             expect.objectContaining({
@@ -1787,7 +1920,7 @@ describe("Steps.keys", () => {
             () =>
               KMSClientProvider.delegateKeyPolicy(
                 { partition: "aws", accountId: mockKeyAccountId },
-                "arn:aws:iam::555555555555:role/another-admin",
+                `arn:aws:iam::${mockKeyAccountId}:role/another-admin`,
                 PanicSignerArn
               )
           ]
@@ -1797,12 +1930,101 @@ describe("Steps.keys", () => {
           seedDelegateKey(Constants.PANIC_ACCOUNT, ethers.Wallet.createRandom(), policy())
           const ctx = delegateContext()
           await expect(adoptOrCreateDelegateKey(ctx, Constants.PANIC_ACCOUNT)).rejects.toThrow(
-            /andon\.panic's KMS key behind alias\/wire\/test\/andon-panic\/K1 .* carries a key policy other than the one create sets .* name andon\.panic's public key \(panicPublicKey\) instead/
+            /andon\.panic's KMS key arn:aws:kms:us-east-1:\d+:key\/\S+ in us-east-1 \(alias alias\/wire\/test\/andon-panic\/K1\) carries a key policy other than the one create sets .* name andon\.panic's public key \(panicPublicKey\) instead/
           )
           expect(ctx.keyStore.operator(Constants.PANIC_ACCOUNT)).toBeUndefined()
         })
 
-        it("creates a delegate's K1 past the lockout check under the policy for the caller's account, cross-account admin and signer — recorded as an aws-kms keygen", async () => {
+        it("refuses to adopt a delegate key that carries a key policy besides the default one", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const key = seedDelegateKey(Constants.PANIC_ACCOUNT)
+          key.extraPolicyNames = ["operators"]
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.PANIC_ACCOUNT)
+          ).rejects.toThrow(
+            new RegExp(`andon\\.panic's KMS key ${key.arn} in us-east-1 .* carries key policies default, operators, not the one default policy`)
+          )
+        })
+
+        it("refuses to adopt a delegate key that carries a grant", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const key = seedDelegateKey(Constants.PANIC_ACCOUNT)
+          key.grantIds = ["grant-1"]
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.PANIC_ACCOUNT)
+          ).rejects.toThrow(/carries grants \(grant-1\), which may let another principal sign/)
+        })
+
+        it("refuses adoption with the missing permission named when a verification read is denied", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const key = seedDelegateKey(Constants.PANIC_ACCOUNT)
+          key.deniedCommands = ["ListGrants"]
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.PANIC_ACCOUNT)
+          ).rejects.toThrow(`kms:ListGrants on ${key.arn} in us-east-1 was denied`)
+        })
+
+        it("adopts a multi-Region delegate key whose primary and every replica match, checking each in its own region", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, KmsRegion, ["eu-west-1", "ap-south-1"]),
+            ctx = delegateContext()
+          await adoptOrCreateDelegateKey(ctx, Constants.JUDGE_ACCOUNT)
+          expect(ctx.keyStore.operator(Constants.JUDGE_ACCOUNT)).toBeDefined()
+          const checked = [family.primary, ...family.replicas].map(key => key.arn)
+          ;["ListKeyPolicies", "ListGrants"].forEach(kind =>
+            expect(kmsCommandInputs(kind).map(input => input.KeyId)).toEqual(checked)
+          )
+          expect(kmsCommandInputs("GetKeyPolicy").map(input => input.KeyId)).toEqual(checked)
+        })
+
+        it.each([
+          ["a different policy", (replica: MockKmsKey) => { replica.policy = awsDefaultKeyPolicy() }, /carries a key policy other than the one create sets/],
+          ["a grant", (replica: MockKmsKey) => { replica.grantIds = ["grant-on-replica"] }, /carries grants \(grant-on-replica\)/]
+        ])("refuses to adopt a multi-Region delegate key whose replica carries %s, naming the replica and its region", async (_case, spoil, refusal) => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, KmsRegion, ["eu-west-1"]),
+            [replica] = family.replicas
+          spoil(replica)
+          const adoption = adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
+          await expect(adoption).rejects.toThrow(refusal)
+          await expect(adoption).rejects.toThrow(`${replica.arn} in eu-west-1`)
+        })
+
+        it("adopting through a replica's alias checks its primary, and through it every replica", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, "eu-west-1", [KmsRegion], true)
+          family.primary.policy = awsDefaultKeyPolicy()
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
+          ).rejects.toThrow(`${family.primary.arn} in eu-west-1`)
+          expect(kmsCommandInputs("DescribeKey").map(input => input.KeyId)).toEqual([
+            family.replicas[0].arn,
+            family.primary.arn
+          ])
+        })
+
+        it("refuses an admin outside the key's account, on create and on adopt", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const foreignAdmin = { ...DelegatePrincipals, delegateKeyAdminArn: "arn:aws:iam::444444444444:role/wire-governance-admin" },
+            refusal = /delegateKeyAdminArn arn:aws:iam::444444444444:role\/wire-governance-admin is in aws account 444444444444, but the delegate key belongs to aws account 123456789012: KMS refuses PutKeyPolicy across accounts/
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext({}, foreignAdmin), Constants.PANIC_ACCOUNT)
+          ).rejects.toThrow(refusal)
+          expect(kmsCommandInputs("CreateKey")).toEqual([])
+          seedDelegateKey(Constants.JUDGE_ACCOUNT)
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext({}, foreignAdmin), Constants.JUDGE_ACCOUNT)
+          ).rejects.toThrow(refusal)
+        })
+
+        it("creates a delegate's K1 past the lockout check under the policy for the caller's account, with a cross-account signer — recorded as an aws-kms keygen", async () => {
           installSSMStoreMock()
           installKMSStoreMock()
           const ctx = delegateContext(),

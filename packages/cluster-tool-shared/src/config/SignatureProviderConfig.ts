@@ -310,8 +310,10 @@ export type AWSSSMSignatureProviderOptions = z.infer<
  * `judgeSignerArn` / `panicSignerArn` name the IAM role or user allowed to sign with
  * the `bond.judge` / `andon.panic` key in KMS, and `delegateKeyAdminArn` the one that
  * administers both: the key policy grants `kms:Sign` to the signer alone and
- * administration to the admin alone. The bootstrap needs them to create or adopt a
- * delegate key, and against external outposts whenever a delegate's key is not named.
+ * administration to the admin alone. The admin must be in the keys' own account (KMS
+ * refuses `PutKeyPolicy` across accounts); a signer need not be. The bootstrap needs them
+ * to create or adopt a delegate key, and against external outposts whenever a delegate's
+ * key is not named.
  */
 export const AWSKMSSignatureProviderOptionsSchema = z.object({
   /** Alias-name pattern with `{cluster}` / `{account}` / `{keyType}` / `{version}` placeholders. */
@@ -342,7 +344,7 @@ export const AWSKMSSignatureProviderOptionsSchema = z.object({
     .string()
     .regex(IAMRoleOrUserArnPattern, IAMRoleOrUserArnMessage)
     .optional(),
-  /** The IAM role or user that administers the delegate keys (never signs with them). */
+  /** The IAM role or user, in the delegate keys' own account, that administers them (never signs with them). */
   delegateKeyAdminArn: z
     .string()
     .regex(IAMRoleOrUserArnPattern, IAMRoleOrUserArnMessage)

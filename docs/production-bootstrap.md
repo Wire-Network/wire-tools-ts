@@ -474,14 +474,33 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
     it `signatureProvider.kms.panicSignerArn` and `delegateKeyAdminArn` are; `DEV_K1` is always
     refused **(production: the governance-held panic key)**.
     - **Key policy.** A delegate key's policy lets the key's own account (from
-      `sts:GetCallerIdentity`) only read the key, read its policy and bind its alias through IAM;
-      `delegateKeyAdminArn` (the governance admin role) alone administers it, without `kms:Sign`
-      or `kms:CreateGrant`; `panicSignerArn` alone signs. Either may be in another account.
-      `create` makes the key past `CreateKey`'s lockout check, since it is deliberately not the
-      key's administrator, and adopts an existing key only if its policy is exactly this one.
-    - **Bootstrap role.** It needs `kms:CreateKey`, `kms:CreateAlias`, `kms:GetPublicKey` and
-      `kms:GetKeyPolicy`; `sts:GetCallerIdentity` needs no grant. A key managed outside this
-      policy is named with `--panic-public-key` instead.
+      `sts:GetCallerIdentity`) only read the key, its policies and grants, and bind its alias
+      through IAM; `delegateKeyAdminArn` alone administers it, without `kms:Sign` or
+      `kms:CreateGrant`; `panicSignerArn` alone signs. The signer may be in another account; the
+      admin must be a role in the key's account (KMS refuses `PutKeyPolicy` across accounts), which
+      the governance team assumes. `create` makes the key past `CreateKey`'s lockout check, since
+      it is deliberately not the key's administrator.
+    - **Adoption.** `create` adopts an existing key only if it and, for a multi-Region key, its
+      primary and every replica each carry only the default policy, exactly this one, and no grant.
+    - **Bootstrap role.** `provision-aws-oidc.sh` already grants what creating a delegate key needs:
+      `KmsCreateKey` (no condition on `BypassPolicyLockoutSafetyCheck`), `KmsTagCreatedKey`,
+      `KmsCreateAliasAlias`, `KmsCreateAliasKey`, and `KmsUseKey` for the `GetPublicKey` through the
+      alias. The delegate's alias renders from the same `awsKeyAliasPattern`, so it must lie under
+      `alias/wire/<account>/` like every other key's. `KmsUseKey` cannot sign with a delegate key:
+      its key policy gives the account root no `kms:Sign`. Adopting an existing key also needs this
+      read statement, which `provision-aws-oidc.sh` does not grant yet; a denied read fails adoption
+      naming the action:
+      ```json
+      { "Sid": "KmsVerifyDelegateKey", "Effect": "Allow",
+        "Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListKeyPolicies", "kms:ListGrants"],
+        "Resource": "arn:aws:kms:*:<account-id>:key/*",
+        "Condition": {
+          "StringEquals": { "kms:KeyUsage": "SIGN_VERIFY",
+                            "kms:KeySpec": ["ECC_SECG_P256K1", "ECC_NIST_EDWARDS25519"] },
+          "Bool": { "kms:MultiRegion": "true" } } }
+      ```
+      `sts:GetCallerIdentity` needs no grant. A key managed outside this policy is named with
+      `--panic-public-key` instead.
     - The harness never holds a KMS delegate key; its own pulls and clears sign through the
       `sysio@active` member while `sysio` holds the bootstrap key.
 28. **Permission RAM** — `sysio::setacctram({account:"sysio.andon", ram_bytes:<current limit + 10400>})` —
@@ -711,9 +730,11 @@ capital requirements, deployed-node recovery, and verification.
     active authority over a nonce'd message; **not** `recordlink`). The depot write is signed by kiod — or,
     when the operator's K1 lives in KMS, by the `SignerProvider` registered with `WireClient.addSigner`
     (`ECDSA_SHA_256` as `MessageType=DIGEST` over the 32-byte signing digest, low-S normalised, the recovery
-    id found against the pinned key), through sdk-core with the same irreversibility wait; IAM already grants
-    `kms:Sign` on `key/*`. That grant does not reach a delegate key (steps 27 and 29a), whose key policy
-    leaves `kms:Sign` to its configured signer alone:
+    id found against the pinned key), through sdk-core with the same irreversibility wait. The cluster OIDC
+    role signs through `provision-aws-oidc.sh`'s `KmsUseKey` grant: `kms:GetPublicKey` and `kms:Sign` only
+    through an alias under `alias/wire/<account>/` named in the request, on a multi-Region `SIGN_VERIFY`
+    key of spec `ECC_SECG_P256K1` or `ECC_NIST_EDWARDS25519`. That grant does not reach a delegate key
+    (steps 27 and 29a), whose key policy gives the account root no `kms:Sign`:
     - EVM (`chain_kind = CHAIN_KIND_EVM`, 2): `pub_key` = the operator's `PUB_EM_*` — its random EM key
       (or its KMS-custodied key, whose link signature is produced by a remote `KMS::Sign` through
       `keyPairUtils.ethereumSigner` — `KMSClientProvider.createSigner`, the harness's own ethers

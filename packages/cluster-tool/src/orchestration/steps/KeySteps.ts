@@ -1,6 +1,6 @@
 import Assert from "node:assert"
 import { asOption, Either } from "@3fv/prelude-ts"
-import { range, uniq } from "lodash"
+import { isEqual, range, uniq } from "lodash"
 import { match } from "ts-pattern"
 import { KeyType, PrivateKey } from "@wireio/sdk-core"
 import { OperatorType } from "@wireio/opp-typescript-models"
@@ -489,7 +489,7 @@ export namespace KeySteps {
       )
     if (existing == null) return null
     if (Constants.isDelegateAccount(account)) {
-      await assertDelegateKeyPolicy(settings, source, account, existing.keyArn)
+      await assertDelegateKeyFamily(settings, source, account, existing.keyArn)
     }
     log.info(
       `[keys] adopting the existing ${KeyType[keyType]} key for ${account} from KMS ${awsKmsRegion}:${awsKmsKeyId} (${existing.keyArn}) — NOT regenerating`
@@ -514,27 +514,49 @@ export namespace KeySteps {
   }
 
   /**
-   * Refuse to adopt a delegate account's KMS key unless its key policy is exactly
-   * the one {@link createKMSKey} would set (`KMSClientProvider.delegateKeyPolicy` for
-   * the key's own account and the configured admin and signer): any other policy,
-   * AWS's default included, may let some other principal sign or change who signs.
+   * Refuse to adopt a delegate account's KMS key unless every key sharing its key
+   * material — the key, or a multi-Region key's primary and every replica, each in its
+   * own region — carries only the default key policy, that policy is exactly the one
+   * {@link createKMSKey} would set (`KMSClientProvider.delegateKeyPolicy` for the key's
+   * account and the configured admin and signer), and no grant. Anything else may let
+   * another principal sign or change who signs.
    */
-  async function assertDelegateKeyPolicy(
+  async function assertDelegateKeyFamily(
     settings: KeyCustodySettings,
     source: KeyGenerator.SignatureProviderSource,
     account: Constants.DelegateAccount,
     keyArn: string
   ): Promise<void> {
-    const expected = KMSClientProvider.delegateKeyPolicy(
-        KMSClientProvider.keyAccountOf(keyArn),
-        ClusterConfigProvider.assertDelegateKeyAdminArn(settings),
-        ClusterConfigProvider.assertDelegateSignerArn(settings, account)
-      ),
-      actual = await KMSClientProvider.getKeyPolicy(source.awsKmsRegion, keyArn)
-    Assert.ok(
-      KMSClientProvider.isSameKeyPolicy(actual, expected),
-      `KeySteps: ${account}'s KMS key behind ${source.awsKmsKeyId} (${keyArn}) carries a key policy other than the one create sets for the configured admin and signer, so another principal may sign with it or change who does — set that policy on the key, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`
-    )
+    const adminArn = ClusterConfigProvider.assertDelegateKeyAdminArn(settings),
+      signerArn = ClusterConfigProvider.assertDelegateSignerArn(settings, account),
+      remedy = `fix it, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`,
+      keys = await KMSClientProvider.relatedKeys(source.awsKmsRegion, keyArn)
+    await eachSeries(keys, async ({ arn, region }) => {
+      const key = `${account}'s KMS key ${arn} in ${region} (alias ${source.awsKmsKeyId})`,
+        expected = KMSClientProvider.delegateKeyPolicy(
+          KMSClientProvider.arnAccountOf(arn),
+          adminArn,
+          signerArn
+        ),
+        policyNames = await KMSClientProvider.listKeyPolicyNames(region, arn)
+      Assert.ok(
+        !policyNames.truncated &&
+          isEqual(policyNames.items, [KMSClientProvider.DefaultKeyPolicyName]),
+        `KeySteps: ${key} carries key policies ${policyNames.items.join(", ")}${policyNames.truncated ? " and more" : ""}, not the one default policy — ${remedy}`
+      )
+      Assert.ok(
+        KMSClientProvider.isSameKeyPolicy(
+          await KMSClientProvider.getKeyPolicy(region, arn),
+          expected
+        ),
+        `KeySteps: ${key} carries a key policy other than the one create sets for the configured admin and signer, so another principal may sign with it or change who does — ${remedy}`
+      )
+      const grants = await KMSClientProvider.listGrantIds(region, arn)
+      Assert.ok(
+        grants.items.length === 0 && !grants.truncated,
+        `KeySteps: ${key} carries grants (${grants.items.join(", ")}${grants.truncated ? ", and more" : ""}), which may let another principal sign — revoke them, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`
+      )
+    })
   }
 
   /**

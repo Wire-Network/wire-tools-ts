@@ -389,8 +389,8 @@ and loads `signature_provider_kms_plugin`, which signs a WIRE K1 with
 normalised, the recovery id found against the pinned key; the harness signs
 the operator's own depot writes (`sysio.authex::createlink`) through sdk-core
 with the KMS `SignerProvider` of `keyPairUtils.wireSigner` registered via
-`WireClient.addSigner` (kiod never holds the key; IAM already grants `kms:Sign`
-on `key/*`), and through `keyPairUtils.ethereumSigner`'s /
+`WireClient.addSigner` (kiod never holds the key; the cluster OIDC role signs through
+`provision-aws-oidc.sh`'s alias-confined `KmsUseKey` grant), and through `keyPairUtils.ethereumSigner`'s /
 `keyPairUtils.solanaSigner`'s KMS arm (`KMSClientProvider.createSigner` is the
 harness's own ethers `AbstractSigner` over the cached per-region KMS client —
 every KMS signer is in-house, so every `Sign` gets the same adaptive retry;
