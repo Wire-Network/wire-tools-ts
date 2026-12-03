@@ -24,6 +24,7 @@ import {
   getLogger,
   clearNonceCache,
   matchesProtoEnum,
+  pollFor,
   solanaSignerFromKeypair,
   type ClusterBuildContext,
   type ClusterBuildStepOptions,
@@ -456,6 +457,29 @@ export namespace EmergencyStopSteps {
       )
     )
     Assert.strictEqual(BigInt(row.epoch_index), BigInt(epoch))
+  }
+  /**
+   * Await the `LIQ_YIELD` attestation of `sequence` among those `readReports` returns: the debugging plugin saves
+   * each envelope after the depot accepts it, so the depot's mismatch row can name a report not yet on disk.
+   *
+   * @param readReports - Reads the yield attestations saved so far.
+   * @param sequence - The sequence the mismatch row holds.
+   * @param timeoutMs - Deadline from now (ms).
+   * @param intervalMs - Delay between reads (ms).
+   * @returns The attestation.
+   */
+  export function awaitYieldReport(
+    readReports: () => Promise<LIQYield[]>,
+    sequence: bigint,
+    timeoutMs: number,
+    intervalMs: number
+  ): Promise<LIQYield> {
+    return pollFor(
+      `the LIQ_YIELD attestation of sequence ${sequence}`,
+      async () => (await readReports()).find(report => report.sequence === sequence),
+      timeoutMs,
+      intervalMs
+    )
   }
   /**
    * Identify a Solana yield report that replaced the probe's mismatch row: `sysio.synd` keeps one row per chain and

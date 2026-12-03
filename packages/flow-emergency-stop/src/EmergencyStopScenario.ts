@@ -669,16 +669,19 @@ export class EmergencyStopScenario extends SyndicationScenario {
             Assert.strictEqual(BigInt(mismatch.reported), message.totalSyndicated)
           } else {
             Assert.ok(BigInt(mismatch.sequence) > message.sequence)
-            const report = (
-              await readEnvelopeAttestations(
-                oppDebuggingPath(ctx.config.clusterPath),
-                DebugOutpostEndpointsType.OUTPOST_SOLANA_DEPOT,
-                AttestationType.LIQ_YIELD
-              )
+            const report = await EmergencyStopSteps.awaitYieldReport(
+              async () =>
+                (
+                  await readEnvelopeAttestations(
+                    oppDebuggingPath(ctx.config.clusterPath),
+                    DebugOutpostEndpointsType.OUTPOST_SOLANA_DEPOT,
+                    AttestationType.LIQ_YIELD
+                  )
+                ).map(bytes => LIQYield.fromBinary(bytes)),
+              BigInt(mismatch.sequence),
+              ProtocolTiming.SingleHopBudgetMs,
+              SyndicationScenario.PollMs
             )
-              .map(bytes => LIQYield.fromBinary(bytes))
-              .find(value => value.sequence === BigInt(mismatch.sequence))
-            Assert.ok(report, "missing the yield report that replaced the mismatch")
             EmergencyStopSteps.assertYieldReportMismatch(mismatch, report)
           }
           // The syndication reported the pool custody AT the syndication. The
