@@ -357,8 +357,8 @@ export namespace KMSClientProvider {
    * Every key that shares `keyId`'s key material, each described in its own region:
    * the key alone, or for a multi-Region key its primary and every replica. The
    * family is read from the primary's description, and every replica's own
-   * description must name that primary; a replica `keyId` names must be listed by
-   * its primary. `DescribeKey` is eventually consistent, so any disagreement or
+   * description must name that primary and list the same replica set; a replica
+   * `keyId` names must be listed by its primary. `DescribeKey` is eventually consistent, so any disagreement or
    * missing multi-Region configuration fails rather than verifying a partial family.
    *
    * @param region - The region `keyId` resolves in.
@@ -408,9 +408,25 @@ export namespace KMSClientProvider {
           replicaConfiguration.PrimaryKey?.Arn === primary.Arn,
         `KMSClientProvider: primary ${primary.Arn} in ${primaryRegion} lists replica ${arn} in ${replicaRegion}, which describes itself as a ${replicaConfiguration.MultiRegionKeyType} key of primary ${replicaConfiguration.PrimaryKey?.Arn} — the descriptions disagree`
       )
+      // Each replica lists the whole replica set, itself included, as its primary does.
+      Assert.ok(
+        isEqual(replicaSet(replicaConfiguration), replicaSet(primaryConfiguration)),
+        `KMSClientProvider: replica ${arn} in ${replicaRegion} lists replicas (${describeReplicaSet(replicaConfiguration)}), but its primary ${primary.Arn} in ${primaryRegion} lists (${describeReplicaSet(primaryConfiguration)}) — the descriptions disagree`
+      )
       return related(replica, replicaRegion)
     })
     return [related(primary, primaryRegion), ...replicas]
+  }
+
+  /** A multi-Region configuration's replica set, by ARN and region, in a canonical order. */
+  function replicaSet(configuration: MultiRegionConfiguration): string[] {
+    const { ReplicaKeys: replicaKeys = [] } = configuration
+    return replicaKeys.map(({ Arn: arn, Region: region }) => `${arn} in ${region}`).sort()
+  }
+
+  /** {@link replicaSet} for a message. */
+  function describeReplicaSet(configuration: MultiRegionConfiguration): string {
+    return replicaSet(configuration).join(", ") || "none"
   }
 
   /**

@@ -851,7 +851,7 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     it("from a primary, describes each replica it lists and requires each to name it", async () => {
       mockSend
         .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
-        .mockResolvedValueOnce(described(replica, "REPLICA", primary, []))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [replica]))
       await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toEqual([
         { arn: primary.Arn, region: Region, origin: "AWS_KMS", generatedInKMS: true },
         { arn: replica.Arn, region: "eu-west-1", origin: "AWS_KMS", generatedInKMS: true }
@@ -861,7 +861,7 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
 
     it("from a replica, describes its primary and keeps the replica itself in the family", async () => {
       mockSend
-        .mockResolvedValueOnce(described(replica, "REPLICA", primary, []))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [replica]))
         .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
       await expect(KMSClientProvider.relatedKeys("eu-west-1", AliasName)).resolves.toEqual([
         { arn: primary.Arn, region: Region, origin: "AWS_KMS", generatedInKMS: true },
@@ -873,7 +873,7 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
 
     it("fails when the primary's description does not list the replica the alias names", async () => {
       mockSend
-        .mockResolvedValueOnce(described(replica, "REPLICA", primary, []))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [replica]))
         .mockResolvedValueOnce(described(primary, "PRIMARY", primary, []))
       await expect(KMSClientProvider.relatedKeys("eu-west-1", AliasName)).rejects.toThrow(
         `replica ${replica.Arn} in eu-west-1 names primary ${primary.Arn} in ${Region}, whose description does not list it among its replicas (none) — the descriptions disagree`
@@ -884,10 +884,36 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       const other = { Arn: keyArn("ap-south-1", "mrk-9"), Region: "ap-south-1" }
       mockSend
         .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
-        .mockResolvedValueOnce(described(replica, "REPLICA", other, []))
+        .mockResolvedValueOnce(described(replica, "REPLICA", other, [replica]))
       await expect(KMSClientProvider.relatedKeys(Region, AliasName)).rejects.toThrow(
         `lists replica ${replica.Arn} in eu-west-1, which describes itself as a REPLICA key of primary ${other.Arn} — the descriptions disagree`
       )
+    })
+
+    it.each([
+      ["the alias's own replica", "eu-west-1", true],
+      ["another replica", Region, false]
+    ])("fails when %s lists a sibling its primary does not, in any order", async (_case, aliasRegion, aliasOnReplica) => {
+      const sibling = { Arn: keyArn("ap-south-1", "mrk-1"), Region: "ap-south-1" },
+        replicaDescription = described(replica, "REPLICA", primary, [sibling, replica]),
+        primaryDescription = described(primary, "PRIMARY", primary, [replica])
+      if (aliasOnReplica) {
+        mockSend.mockResolvedValueOnce(replicaDescription).mockResolvedValueOnce(primaryDescription)
+      } else {
+        mockSend.mockResolvedValueOnce(primaryDescription).mockResolvedValueOnce(replicaDescription)
+      }
+      await expect(KMSClientProvider.relatedKeys(aliasRegion, AliasName)).rejects.toThrow(
+        `replica ${replica.Arn} in eu-west-1 lists replicas (${sibling.Arn} in ap-south-1, ${replica.Arn} in eu-west-1), but its primary ${primary.Arn} in ${Region} lists (${replica.Arn} in eu-west-1) — the descriptions disagree`
+      )
+    })
+
+    it("accepts a replica that lists the same replica set in another order", async () => {
+      const sibling = { Arn: keyArn("ap-south-1", "mrk-1"), Region: "ap-south-1" }
+      mockSend
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica, sibling]))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [sibling, replica]))
+        .mockResolvedValueOnce(described(sibling, "REPLICA", primary, [replica, sibling]))
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toHaveLength(3)
     })
 
     it("fails when a multi-Region key is described without its configuration", async () => {

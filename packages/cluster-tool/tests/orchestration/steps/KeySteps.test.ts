@@ -163,6 +163,8 @@ interface MockKmsKey {
   origin?: string
   /** The primary its own description names, when it lags its family's (a replica only). */
   describedPrimary?: MockKmsKey
+  /** The replicas its own description lists, when it lags its family's (a replica only). */
+  describedReplicas?: MockKmsKey[]
 }
 
 /** A multi-Region key's primary and replicas. */
@@ -204,14 +206,16 @@ function heldKmsKeyFor(kind: string, keyId: string, region: string): MockKmsKey 
   return key
 }
 
-/** The `MultiRegionConfiguration` KMS describes `key` with: a replica lists no replicas, as only its primary's description is read. */
+/** The `MultiRegionConfiguration` KMS describes `key` with: as AWS does, a replica lists every replica, itself included. */
 function multiRegionConfiguration(key: MockKmsKey): Record<string, unknown> {
   const { primary, replicas, listedReplicas = replicas } = key.family,
     reference = (held: MockKmsKey) => ({ Arn: held.arn, Region: regionOfKeyArn(held.arn) })
   return {
     MultiRegionKeyType: key === primary ? "PRIMARY" : "REPLICA",
     PrimaryKey: reference(key.describedPrimary ?? primary),
-    ReplicaKeys: key === primary ? listedReplicas.map(reference) : []
+    ReplicaKeys: (key === primary ? listedReplicas : (key.describedReplicas ?? replicas)).map(
+      reference
+    )
   }
 }
 
@@ -2041,6 +2045,31 @@ describe("Steps.keys", () => {
           ).rejects.toThrow(
             `lists replica ${family.replicas[0].arn} in eu-west-1, which describes itself as a REPLICA key of primary ${stranger.arn}`
           )
+        })
+
+        it.each([
+          ["the alias's own replica", "eu-west-1", [KmsRegion], true],
+          ["another replica", KmsRegion, ["eu-west-1"], false]
+        ])("refuses adoption when %s reports a sibling its primary does not list", async (_case, primaryRegion, replicaRegions, aliasReplica) => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, primaryRegion, replicaRegions, aliasReplica),
+            [replica] = family.replicas,
+            // A sibling nothing else reports, under AWS's default policy, which would sign for anyone.
+            sibling: MockKmsKey = {
+              arn: `arn:aws:kms:ap-south-1:${mockKeyAccountId}:key/mrk-${Constants.JUDGE_ACCOUNT}`,
+              keyType: KeyType.K1,
+              wallet: replica.wallet,
+              family
+            }
+          kmsUnaliasedKeys.set(sibling.arn, sibling)
+          replica.describedReplicas = [replica, sibling]
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
+          ).rejects.toThrow(
+            `replica ${replica.arn} in ${regionOfKeyArn(replica.arn)} lists replicas (`
+          )
+          expect(kmsCommandInputs("GetKeyPolicy")).toEqual([])
         })
 
         it("adopting through a replica's alias checks its primary, and through it every replica", async () => {
