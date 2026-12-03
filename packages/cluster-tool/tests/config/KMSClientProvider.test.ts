@@ -806,58 +806,97 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     /** A key ARN in `region` with key id `keyId`. */
     const keyArn = (region: string, keyId: string) =>
       `arn:aws:kms:${region}:123456789012:key/${keyId}`
+    /** A primary in `Region` and its replica in eu-west-1. */
+    const primary = { Arn: keyArn(Region, "mrk-1"), Region },
+      replica = { Arn: keyArn("eu-west-1", "mrk-1"), Region: "eu-west-1" }
 
-    it("is the key alone for a single-Region key", async () => {
+    /** A key as a `MultiRegionConfiguration` names it. */
+    interface KeyReference {
+      Arn: string
+      Region: string
+    }
+
+    /** The `DescribeKey` answer for a multi-Region key. */
+    function described(
+      key: KeyReference,
+      type: string,
+      primaryKey: KeyReference,
+      replicaKeys: KeyReference[],
+      origin = "AWS_KMS"
+    ) {
+      return {
+        KeyMetadata: {
+          Arn: key.Arn,
+          Origin: origin,
+          MultiRegion: true,
+          MultiRegionConfiguration: {
+            MultiRegionKeyType: type,
+            PrimaryKey: primaryKey,
+            ReplicaKeys: replicaKeys
+          }
+        }
+      }
+    }
+
+    it("is the key alone for a single-Region key, with its origin", async () => {
       mockSend.mockResolvedValueOnce({
-        KeyMetadata: { Arn: keyArn(Region, "1234"), MultiRegion: false }
+        KeyMetadata: { Arn: keyArn(Region, "1234"), Origin: "EXTERNAL", MultiRegion: false }
       })
       await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toEqual([
-        { arn: keyArn(Region, "1234"), region: Region }
+        { arn: keyArn(Region, "1234"), region: Region, origin: "EXTERNAL", generatedInKMS: false }
       ])
       expect(sentCommands()).toEqual([{ kind: "DescribeKey", input: { KeyId: AliasName } }])
     })
 
-    it("is a primary and its replicas, read off the primary's description", async () => {
-      mockSend.mockResolvedValueOnce({
-        KeyMetadata: {
-          Arn: keyArn(Region, "mrk-1"),
-          MultiRegion: true,
-          MultiRegionConfiguration: {
-            MultiRegionKeyType: "PRIMARY",
-            PrimaryKey: { Arn: keyArn(Region, "mrk-1"), Region },
-            ReplicaKeys: [{ Arn: keyArn("eu-west-1", "mrk-1"), Region: "eu-west-1" }]
-          }
-        }
-      })
+    it("from a primary, describes each replica it lists and requires each to name it", async () => {
+      mockSend
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, []))
       await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toEqual([
-        { arn: keyArn(Region, "mrk-1"), region: Region },
-        { arn: keyArn("eu-west-1", "mrk-1"), region: "eu-west-1" }
+        { arn: primary.Arn, region: Region, origin: "AWS_KMS", generatedInKMS: true },
+        { arn: replica.Arn, region: "eu-west-1", origin: "AWS_KMS", generatedInKMS: true }
       ])
+      expect(sentCommands()[1]).toEqual({ kind: "DescribeKey", input: { KeyId: replica.Arn } })
     })
 
-    it("from a replica, describes its primary for the replicas", async () => {
-      const primary = { Arn: keyArn("eu-west-1", "mrk-2"), Region: "eu-west-1" },
-        replica = { Arn: keyArn(Region, "mrk-2"), Region }
+    it("from a replica, describes its primary and keeps the replica itself in the family", async () => {
       mockSend
-        .mockResolvedValueOnce({
-          KeyMetadata: {
-            Arn: replica.Arn,
-            MultiRegion: true,
-            MultiRegionConfiguration: { MultiRegionKeyType: "REPLICA", PrimaryKey: primary, ReplicaKeys: [] }
-          }
-        })
-        .mockResolvedValueOnce({
-          KeyMetadata: {
-            Arn: primary.Arn,
-            MultiRegion: true,
-            MultiRegionConfiguration: { MultiRegionKeyType: "PRIMARY", PrimaryKey: primary, ReplicaKeys: [replica] }
-          }
-        })
-      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toEqual([
-        { arn: primary.Arn, region: "eu-west-1" },
-        { arn: replica.Arn, region: Region }
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, []))
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
+      await expect(KMSClientProvider.relatedKeys("eu-west-1", AliasName)).resolves.toEqual([
+        { arn: primary.Arn, region: Region, origin: "AWS_KMS", generatedInKMS: true },
+        { arn: replica.Arn, region: "eu-west-1", origin: "AWS_KMS", generatedInKMS: true }
       ])
-      expect(sentCommands()[1]).toEqual({ kind: "DescribeKey", input: { KeyId: primary.Arn } })
+      // The replica's own description is reused, never fetched twice.
+      expect(sentCommands().map(command => command.input.KeyId)).toEqual([AliasName, primary.Arn])
+    })
+
+    it("fails when the primary's description does not list the replica the alias names", async () => {
+      mockSend
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, []))
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, []))
+      await expect(KMSClientProvider.relatedKeys("eu-west-1", AliasName)).rejects.toThrow(
+        `replica ${replica.Arn} in eu-west-1 names primary ${primary.Arn} in ${Region}, whose description does not list it among its replicas (none) — the descriptions disagree`
+      )
+    })
+
+    it("fails when a listed replica names another primary", async () => {
+      const other = { Arn: keyArn("ap-south-1", "mrk-9"), Region: "ap-south-1" }
+      mockSend
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
+        .mockResolvedValueOnce(described(replica, "REPLICA", other, []))
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).rejects.toThrow(
+        `lists replica ${replica.Arn} in eu-west-1, which describes itself as a REPLICA key of primary ${other.Arn} — the descriptions disagree`
+      )
+    })
+
+    it("fails when a multi-Region key is described without its configuration", async () => {
+      mockSend.mockResolvedValueOnce({
+        KeyMetadata: { Arn: primary.Arn, Origin: "AWS_KMS", MultiRegion: true }
+      })
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).rejects.toThrow(
+        "is not described as a multi-Region key with its configuration"
+      )
     })
   })
 

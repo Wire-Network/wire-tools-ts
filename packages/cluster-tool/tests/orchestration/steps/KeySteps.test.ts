@@ -159,12 +159,18 @@ interface MockKmsKey {
   family?: MockKmsFamily
   /** Command kinds IAM denies on it. */
   deniedCommands?: string[]
+  /** Its `DescribeKey` `Origin`; `AWS_KMS` when absent. */
+  origin?: string
+  /** The primary its own description names, when it lags its family's (a replica only). */
+  describedPrimary?: MockKmsKey
 }
 
 /** A multi-Region key's primary and replicas. */
 interface MockKmsFamily {
   primary: MockKmsKey
   replicas: MockKmsKey[]
+  /** The replicas the primary's description lists, when it lags the family. */
+  listedReplicas?: MockKmsKey[]
 }
 
 /** Every held key that is not bound to an alias (a multi-Region replica), by ARN. */
@@ -200,12 +206,12 @@ function heldKmsKeyFor(kind: string, keyId: string, region: string): MockKmsKey 
 
 /** The `MultiRegionConfiguration` KMS describes `key` with: a replica lists no replicas, as only its primary's description is read. */
 function multiRegionConfiguration(key: MockKmsKey): Record<string, unknown> {
-  const { primary, replicas } = key.family,
+  const { primary, replicas, listedReplicas = replicas } = key.family,
     reference = (held: MockKmsKey) => ({ Arn: held.arn, Region: regionOfKeyArn(held.arn) })
   return {
     MultiRegionKeyType: key === primary ? "PRIMARY" : "REPLICA",
-    PrimaryKey: reference(primary),
-    ReplicaKeys: key === primary ? replicas.map(reference) : []
+    PrimaryKey: reference(key.describedPrimary ?? primary),
+    ReplicaKeys: key === primary ? listedReplicas.map(reference) : []
   }
 }
 
@@ -361,6 +367,7 @@ function installKMSStoreMock(): void {
       return {
         KeyMetadata: {
           Arn: key.arn,
+          Origin: key.origin ?? "AWS_KMS",
           MultiRegion: key.family != null,
           ...(key.family != null
             ? { MultiRegionConfiguration: multiRegionConfiguration(key) }
@@ -1993,6 +2000,47 @@ describe("Steps.keys", () => {
           const adoption = adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
           await expect(adoption).rejects.toThrow(refusal)
           await expect(adoption).rejects.toThrow(`${replica.arn} in eu-west-1`)
+        })
+
+        it.each([
+          ["the alias's own key", (family: MockKmsFamily) => family.primary, KmsRegion],
+          ["a replica", (family: MockKmsFamily) => family.replicas[0], "eu-west-1"]
+        ])("refuses key material imported into %s, naming the key, region and origin", async (_case, pick, region) => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, KmsRegion, ["eu-west-1"]),
+            imported = pick(family)
+          imported.origin = "EXTERNAL"
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
+          ).rejects.toThrow(
+            `bond.judge's KMS key ${imported.arn} in ${region} (alias ${delegateAlias(Constants.JUDGE_ACCOUNT)}) has key material of origin EXTERNAL, not generated in KMS, so it may also be held outside KMS — name bond.judge's public key (judgePublicKey) instead`
+          )
+        })
+
+        it("refuses adoption through a replica its primary's description does not list yet", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, "eu-west-1", [KmsRegion], true)
+          family.listedReplicas = []
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
+          ).rejects.toThrow(
+            `replica ${family.replicas[0].arn} in ${KmsRegion} names primary ${family.primary.arn} in eu-west-1, whose description does not list it among its replicas`
+          )
+        })
+
+        it("refuses adoption when a listed replica names another primary", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const family = seedDelegateFamily(Constants.JUDGE_ACCOUNT, KmsRegion, ["eu-west-1"]),
+            stranger = seedKmsWireKey("alias/wire/test/stranger/K1")
+          family.replicas[0].describedPrimary = stranger
+          await expect(
+            adoptOrCreateDelegateKey(delegateContext(), Constants.JUDGE_ACCOUNT)
+          ).rejects.toThrow(
+            `lists replica ${family.replicas[0].arn} in eu-west-1, which describes itself as a REPLICA key of primary ${stranger.arn}`
+          )
         })
 
         it("adopting through a replica's alias checks its primary, and through it every replica", async () => {

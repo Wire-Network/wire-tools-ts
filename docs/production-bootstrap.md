@@ -481,7 +481,8 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
       the governance team assumes. `create` makes the key past `CreateKey`'s lockout check, since
       it is deliberately not the key's administrator.
     - **Adoption.** `create` adopts an existing key only if it and, for a multi-Region key, its
-      primary and every replica each carry only the default policy, exactly this one, and no grant.
+      primary and every replica (consistently described) were each generated in KMS (`Origin`
+      `AWS_KMS`) and carry only the default policy, exactly this one, and no grant.
     - **Bootstrap role.** `provision-aws-oidc.sh` already grants what creating a delegate key needs:
       `KmsCreateKey` (no condition on `BypassPolicyLockoutSafetyCheck`), `KmsTagCreatedKey`,
       `KmsCreateAliasAlias`, `KmsCreateAliasKey`, and `KmsUseKey` for the `GetPublicKey` through the

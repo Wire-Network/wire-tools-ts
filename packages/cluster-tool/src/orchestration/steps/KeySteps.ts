@@ -516,10 +516,11 @@ export namespace KeySteps {
   /**
    * Refuse to adopt a delegate account's KMS key unless every key sharing its key
    * material — the key, or a multi-Region key's primary and every replica, each in its
-   * own region — carries only the default key policy, that policy is exactly the one
-   * {@link createKMSKey} would set (`KMSClientProvider.delegateKeyPolicy` for the key's
-   * account and the configured admin and signer), and no grant. Anything else may let
-   * another principal sign or change who signs.
+   * own region, consistently described — was generated in KMS, carries only the
+   * default key policy, that policy is exactly the one {@link createKMSKey} would set
+   * (`KMSClientProvider.delegateKeyPolicy` for the key's account and the configured
+   * admin and signer), and carries no grant. Anything else may let another principal
+   * sign or change who signs.
    */
   async function assertDelegateKeyFamily(
     settings: KeyCustodySettings,
@@ -531,9 +532,13 @@ export namespace KeySteps {
       signerArn = ClusterConfigProvider.assertDelegateSignerArn(settings, account),
       remedy = `fix it, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`,
       keys = await KMSClientProvider.relatedKeys(source.awsKmsRegion, keyArn)
-    await eachSeries(keys, async ({ arn, region }) => {
-      const key = `${account}'s KMS key ${arn} in ${region} (alias ${source.awsKmsKeyId})`,
-        expected = KMSClientProvider.delegateKeyPolicy(
+    await eachSeries(keys, async ({ arn, region, origin, generatedInKMS }) => {
+      const key = `${account}'s KMS key ${arn} in ${region} (alias ${source.awsKmsKeyId})`
+      Assert.ok(
+        generatedInKMS,
+        `KeySteps: ${key} has key material of origin ${origin}, not generated in KMS, so it may also be held outside KMS — name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`
+      )
+      const expected = KMSClientProvider.delegateKeyPolicy(
           KMSClientProvider.arnAccountOf(arn),
           adminArn,
           signerArn

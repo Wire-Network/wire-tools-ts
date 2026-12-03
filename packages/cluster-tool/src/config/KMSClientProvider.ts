@@ -22,7 +22,14 @@ import {
   IAMRoleOrUserArnPattern,
   type KMSCustodiedKeyType
 } from "@wireio/cluster-tool-shared"
-import type { KeyMetadata, KeySpec, KMSClient, Tag } from "@aws-sdk/client-kms"
+import type {
+  KeyMetadata,
+  KeySpec,
+  KMSClient,
+  MultiRegionConfiguration,
+  OriginType,
+  Tag
+} from "@aws-sdk/client-kms"
 import type { SolanaSigner } from "../types/SolanaSigner.js"
 import { mapSeries } from "../utils/asyncUtils.js"
 
@@ -340,37 +347,88 @@ export namespace KMSClientProvider {
     readonly arn: string
     /** The region it lives in. */
     readonly region: string
+    /** Where its key material came from (`DescribeKey` `Origin`). */
+    readonly origin: OriginType
+    /** Whether KMS generated its key material (`Origin` `AWS_KMS`), so none exists outside KMS. */
+    readonly generatedInKMS: boolean
   }
 
   /**
-   * Every key that shares `keyId`'s key material: the key alone, or for a
-   * multi-Region key its primary and every replica, read from the primary's
-   * `DescribeKey` (a replica's own description names its primary).
+   * Every key that shares `keyId`'s key material, each described in its own region:
+   * the key alone, or for a multi-Region key its primary and every replica. The
+   * family is read from the primary's description, and every replica's own
+   * description must name that primary; a replica `keyId` names must be listed by
+   * its primary. `DescribeKey` is eventually consistent, so any disagreement or
+   * missing multi-Region configuration fails rather than verifying a partial family.
    *
    * @param region - The region `keyId` resolves in.
    * @param keyId - The key's id, ARN or alias.
-   * @returns The related keys, the one `keyId` names among them.
+   * @returns The related keys, the one `keyId` names always among them.
+   * @throws When the descriptions are incomplete or disagree.
    */
   export async function relatedKeys(region: string, keyId: string): Promise<RelatedKey[]> {
-    const metadata = await describeKey(region, keyId),
-      configuration = metadata.MultiRegionConfiguration
-    if (metadata.MultiRegion !== true || configuration == null) {
-      return [{ arn: metadata.Arn, region }]
-    }
-    const primary = configuration.PrimaryKey,
-      replicas =
-        configuration.MultiRegionKeyType === MultiRegionPrimaryKeyType
-          ? configuration.ReplicaKeys
-          : (await describeKey(primary.Region, primary.Arn)).MultiRegionConfiguration
-              ?.ReplicaKeys
-    return [primary, ...(replicas ?? [])].map(({ Arn: arn, Region: keyRegion }) => ({
-      arn,
-      region: keyRegion
-    }))
+    const kms = await importKMSModule(),
+      target = await describeKey(region, keyId),
+      related = (metadata: KeyMetadata, keyRegion: string): RelatedKey => ({
+        arn: metadata.Arn,
+        region: keyRegion,
+        origin: metadata.Origin,
+        generatedInKMS: metadata.Origin === kms.OriginType.AWS_KMS
+      })
+    if (target.MultiRegion !== true) return [related(target, region)]
+    const targetConfiguration = assertMultiRegionConfiguration(target, region),
+      targetIsPrimary =
+        targetConfiguration.MultiRegionKeyType === kms.MultiRegionKeyType.PRIMARY,
+      primaryRegion = targetIsPrimary ? region : targetConfiguration.PrimaryKey?.Region,
+      primary = targetIsPrimary
+        ? target
+        : await describeKey(primaryRegion, targetConfiguration.PrimaryKey?.Arn),
+      primaryConfiguration = assertMultiRegionConfiguration(primary, primaryRegion),
+      { ReplicaKeys: replicaKeys = [] } = primaryConfiguration
+    Assert.ok(
+      primaryConfiguration.MultiRegionKeyType === kms.MultiRegionKeyType.PRIMARY &&
+        primary.Arn === (targetIsPrimary ? target.Arn : targetConfiguration.PrimaryKey?.Arn),
+      `KMSClientProvider: ${target.Arn} in ${region} names primary ${targetConfiguration.PrimaryKey?.Arn}, but that key describes itself as a ${primaryConfiguration.MultiRegionKeyType} key ${primary.Arn} — the descriptions disagree`
+    )
+    Assert.ok(
+      targetIsPrimary ||
+        replicaKeys.some(
+          replica => replica.Arn === target.Arn && replica.Region === region
+        ),
+      `KMSClientProvider: replica ${target.Arn} in ${region} names primary ${primary.Arn} in ${primaryRegion}, whose description does not list it among its replicas (${replicaKeys.map(replica => replica.Arn).join(", ") || "none"}) — the descriptions disagree`
+    )
+    const replicas = await mapSeries(replicaKeys, async ({ Arn: arn, Region: replicaRegion }) => {
+      const replica =
+          arn === target.Arn && replicaRegion === region
+            ? target
+            : await describeKey(replicaRegion, arn),
+        replicaConfiguration = assertMultiRegionConfiguration(replica, replicaRegion)
+      Assert.ok(
+        replicaConfiguration.MultiRegionKeyType === kms.MultiRegionKeyType.REPLICA &&
+          replicaConfiguration.PrimaryKey?.Arn === primary.Arn,
+        `KMSClientProvider: primary ${primary.Arn} in ${primaryRegion} lists replica ${arn} in ${replicaRegion}, which describes itself as a ${replicaConfiguration.MultiRegionKeyType} key of primary ${replicaConfiguration.PrimaryKey?.Arn} — the descriptions disagree`
+      )
+      return related(replica, replicaRegion)
+    })
+    return [related(primary, primaryRegion), ...replicas]
   }
 
-  /** The `MultiRegionKeyType` of a multi-Region primary key. */
-  const MultiRegionPrimaryKeyType = "PRIMARY"
+  /**
+   * The `MultiRegionConfiguration` of a multi-Region key's description.
+   *
+   * @throws When the description has none.
+   */
+  function assertMultiRegionConfiguration(
+    description: KeyMetadata,
+    region: string
+  ): MultiRegionConfiguration {
+    const configuration = description.MultiRegionConfiguration
+    Assert.ok(
+      description.MultiRegion === true && configuration != null,
+      `KMSClientProvider: ${description.Arn} in ${region} is not described as a multi-Region key with its configuration — the family cannot be verified`
+    )
+    return configuration
+  }
 
   /** One `DescribeKey` in `region`. */
   async function describeKey(region: string, keyId: string): Promise<KeyMetadata> {
