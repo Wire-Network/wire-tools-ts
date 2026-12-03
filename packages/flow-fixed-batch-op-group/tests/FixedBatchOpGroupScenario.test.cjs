@@ -115,10 +115,11 @@ test("each chain announces the replacement, then puts it on duty, then decides w
   const { build, config } = planned(),
     group = child(build, "ReplacementTakesDuty"),
     steps = stepsOf(group)
+  Assert.deepEqual(group.children.map(phase => phase.name), ["AnnouncedThenOnDuty", "StandbyDecides"])
   Assert.deepEqual(namesOf(group), [
     "ethereum-announces-replacement",
-    "solana-announces-replacement",
     "ethereum-replacement-on-duty",
+    "solana-announces-replacement",
     "solana-replacement-on-duty",
     "stop-held-member",
     "record-replaced-group",
@@ -126,7 +127,7 @@ test("each chain announces the replacement, then puts it on duty, then decides w
     "restart-held-member",
     "replaced-group-holds"
   ])
-  const [announceEthereum, , dutyEthereum, , stop, record, decides, restart, holds] = steps
+  const [announceEthereum, dutyEthereum, announceSolana, dutySolana, stop, record, decides, restart, holds] = steps
   Assert.equal(announceEthereum.runner, FixedBatchOpGroupSteps.runAwaitGroupAnnounced)
   Assert.deepEqual(announceEthereum.input.currentLabels, Constants.InitialGroupLabels)
   Assert.deepEqual(announceEthereum.input.nextLabels, Constants.ReplacedGroupLabels)
@@ -135,7 +136,15 @@ test("each chain announces the replacement, then puts it on duty, then decides w
     Steps.epochAdvance.epochAdvanceBudgetMs(config, Ethereum) + ProtocolTiming.PollDeadlineBufferMs
   )
   Assert.equal(dutyEthereum.runner, FixedBatchOpGroupSteps.runAwaitGroupOnDuty)
-  Assert.deepEqual(dutyEthereum.input.groupLabels, Constants.ReplacedGroupLabels)
+  Assert.deepEqual(dutyEthereum.input, {
+    kind: "FixedBatchOpGroupSteps.GroupOnDutyInput",
+    chain: Ethereum,
+    groupLabels: Constants.ReplacedGroupLabels
+  })
+  Assert.equal(announceSolana.runner, FixedBatchOpGroupSteps.runAwaitGroupAnnounced)
+  Assert.equal(announceSolana.input.chain, Solana)
+  Assert.equal(dutySolana.runner, FixedBatchOpGroupSteps.runAwaitGroupOnDuty)
+  Assert.equal(dutySolana.input.chain, Solana)
   const held = PlannedNodes.find(node => node.batchOperatorLabel === Constants.HeldMemberLabel)
   Assert.equal(stop.input.nodeName, held.name)
   Assert.equal(restart.input.nodeName, held.name)

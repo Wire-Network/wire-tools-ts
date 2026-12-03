@@ -3,17 +3,15 @@ import Assert from "node:assert"
 import { SysioContracts } from "@wireio/sdk-core"
 import { getLogger } from "@wireio/shared"
 
-import {
-  OutpostChainCodename,
-  OutpostChainCodenames,
-  type PerOutpostChain
-} from "@wireio/cluster-tool-shared"
+import { OutpostChainCodename, OutpostChainCodenames } from "@wireio/cluster-tool-shared"
 import {
   ClusterBuildStep,
   MinBatchOperatorGroups,
   Steps,
+  outputKey,
   type ClusterBuildContext,
   type ClusterBuildStepOptions,
+  type OutputKey,
   type Report,
   type StepInput
 } from "@wireio/cluster-tool"
@@ -26,7 +24,8 @@ const log = getLogger(__filename)
  * The fixed-batch-op-group scenario's Steps: the checks and waits over each outpost chain's fixed
  * schedule (`sysio.epoch::epochstate`). A fixed schedule keeps its one group across advances; once
  * a member leaves the serving pool, the next advance announces the replacement group
- * (`next_group`) while the old group stays on duty, and the advance after puts it on duty. Waits
+ * (`next_group`) while the old group stays on duty, and the advance after puts it on duty: the
+ * replacement serves the epoch right after the one it was announced in. Waits
  * that need an advance keep their chain due (`EpochAdvanceSteps.pollUntilKeepingDue`). Steps carry
  * durable operator labels; runners resolve their accounts from `ctx.keyStore`. Every pure check is
  * exported on its own so the unit tests drive it without a chain.
@@ -133,6 +132,59 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
+   * Whether the group announced in `announcedEpoch` took duty on one chain's fixed schedule in the
+   * epoch right after it — pure. The first read past `announcedEpoch` decides: it must be epoch
+   * `announcedEpoch + 1` with `group` on duty and nothing announced ({@link isOnDuty}).
+   *
+   * @param state - The chain's `epochstate` row (absent while unread).
+   * @param chain - The outpost chain, for the messages.
+   * @param group - The accounts of the announced group.
+   * @param announcedEpoch - The epoch the group was announced in ({@link announcedEpochKey}).
+   * @returns False while the chain is still in `announcedEpoch`; true once the group took duty in
+   *   the epoch after it.
+   * @throws When the first read past `announcedEpoch` is a later epoch, or shows another group on
+   *   duty or an announcement.
+   */
+  export function isOnDutyAfterAnnouncement(
+    state: SysioContracts.SysioEpochEpochStateType,
+    chain: OutpostChainCodename,
+    group: readonly string[],
+    announcedEpoch: number
+  ): boolean {
+    if (state == null || state.current_epoch_index <= announcedEpoch) return false
+    const dutyEpoch = announcedEpoch + 1
+    Assert.strictEqual(
+      state.current_epoch_index,
+      dutyEpoch,
+      `the ${chain} schedule announced [${group.join(", ")}] in epoch ${announcedEpoch}, but the first read ` +
+        `past it is epoch ${state.current_epoch_index}: epoch ${dutyEpoch} went unobserved`
+    )
+    Assert.ok(
+      isOnDuty(state, group),
+      `in ${chain} epoch ${dutyEpoch}, the one after the announcement, [${(state.batch_op_groups[0] ?? []).join(", ")}] ` +
+        `is on duty with [${state.next_group.join(", ")}] announced, not [${group.join(", ")}] with nothing announced`
+    )
+    return true
+  }
+
+  /** Name prefix of every {@link announcedEpochKey}; the chain follows it. */
+  export const AnnouncedEpochKeyPrefix = "FixedBatchOpGroupSteps.announcedEpoch."
+
+  /**
+   * The `ctx.outputs` key the epoch one chain's fixed schedule announced its replacement group in
+   * (`current_epoch_index` while `next_group` holds it) is stored under, one per chain.
+   *
+   * @param chain - The outpost chain.
+   * @returns The typed key.
+   */
+  export function announcedEpochKey(chain: OutpostChainCodename): OutputKey<number> {
+    return outputKey<number>(
+      `${AnnouncedEpochKeyPrefix}${chain}`,
+      `the epoch the ${chain} fixed schedule announced its replacement group in`
+    )
+  }
+
+  /**
    * The on-chain accounts of durable operator labels, from `ctx.keyStore`.
    *
    * @param ctx - The build context.
@@ -141,25 +193,6 @@ export namespace FixedBatchOpGroupSteps {
    */
   export function accountsOf(ctx: ClusterBuildContext, labels: readonly string[]): string[] {
     return labels.map(label => ctx.keyStore.assertOperator(label).account)
-  }
-
-  /**
-   * Every outpost chain's `epochstate` row, or `null` when the read fails (logged): a poll retries.
-   *
-   * @param ctx - The build context.
-   * @returns The rows, or `null`.
-   */
-  async function tryReadEpochStates(
-    ctx: ClusterBuildContext
-  ): Promise<PerOutpostChain<SysioContracts.SysioEpochEpochStateType>> {
-    try {
-      return await Steps.contracts.sysio.epoch.readEpochStates(ctx)
-    } catch (error) {
-      log.debug(
-        `[fixed-batch-op-group] epochstate read transient: ${error instanceof Error ? error.message : String(error)}`
-      )
-      return null
-    }
   }
 
   /**
@@ -251,7 +284,8 @@ export namespace FixedBatchOpGroupSteps {
   /**
    * Wait, keeping `chain` due, until its fixed schedule announces the group of `nextLabels`
    * (`epochstate.next_group`) while the group of `currentLabels` stays on duty
-   * ({@link isAnnouncedAhead}). Pair it with
+   * ({@link isAnnouncedAhead}), and record the epoch it announced it in under
+   * {@link announcedEpochKey}. Pair it with
    * `ProtocolTiming.pollStepOptions(EpochAdvanceSteps.epochAdvanceBudgetMs(config, chain))`.
    *
    * @param actor - The narrative subject.
@@ -283,7 +317,8 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
-   * Named runner — poll the chain's `epochstate`, keeping it due, until the announcement holds.
+   * Named runner — keeping the chain due, judge each `epochstate` snapshot the pump decides on until
+   * one shows the announcement, then store that snapshot's epoch.
    *
    * @param ctx - The build context.
    * @param input - The chain and both groups' labels.
@@ -299,16 +334,23 @@ export namespace FixedBatchOpGroupSteps {
     signal.throwIfAborted()
     const { chain } = input,
       current = accountsOf(ctx, input.currentLabels),
-      next = accountsOf(ctx, input.nextLabels)
-    await Steps.epochAdvance.pollUntilKeepingDue(
-      ctx,
-      [chain],
-      `the ${chain} schedule announces [${next.join(", ")}] while [${current.join(", ")}] is on duty`,
-      async () => isAnnouncedAhead((await tryReadEpochStates(ctx))?.[chain], chain, current, next),
-      advanceBudgetMs(ctx, chain),
-      Constants.PollIntervalMs,
-      signal
+      next = accountsOf(ctx, input.nextLabels),
+      announced = await Steps.epochAdvance.pollForKeepingDue(
+        ctx,
+        [chain],
+        `the ${chain} schedule announces [${next.join(", ")}] while [${current.join(", ")}] is on duty`,
+        async snapshot => {
+          const state = snapshot?.[chain]
+          return isAnnouncedAhead(state, chain, current, next) ? state : null
+        },
+        advanceBudgetMs(ctx, chain),
+        Constants.PollIntervalMs,
+        signal
+      )
+    log.info(
+      `[fixed-batch-op-group] the ${chain} schedule announced [${next.join(", ")}] in epoch ${announced.current_epoch_index}`
     )
+    ctx.outputs.set(announcedEpochKey(chain), announced.current_epoch_index)
   }
 
   // ── Step: the announced group takes duty on one chain ─────────────────────
@@ -323,8 +365,10 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
-   * Wait, keeping `chain` due, until the group of `groupLabels` is on duty on its fixed schedule
-   * with nothing announced ({@link isOnDuty}). Pair it with
+   * Wait, keeping `chain` due, until its fixed schedule advances past the epoch
+   * {@link planAwaitGroupAnnounced} recorded the announcement of the group of `groupLabels` in
+   * ({@link announcedEpochKey}), and require that group on duty, with nothing announced, in the
+   * epoch right after it ({@link isOnDutyAfterAnnouncement}). Pair it with
    * `ProtocolTiming.pollStepOptions(EpochAdvanceSteps.epochAdvanceBudgetMs(config, chain))`.
    *
    * @param actor - The narrative subject.
@@ -354,12 +398,16 @@ export namespace FixedBatchOpGroupSteps {
   }
 
   /**
-   * Named runner — poll the chain's `epochstate`, keeping it due, until the group is on duty.
+   * Named runner — keeping the chain due, judge each `epochstate` snapshot the pump decides on until
+   * one is past the recorded announcement epoch, then require the group on duty in the epoch after
+   * it.
    *
    * @param ctx - The build context.
    * @param input - The chain and the group's labels.
    * @param signal - Abort signal.
-   * @throws When the group is not on duty within the chain's epoch-advance budget.
+   * @throws When no announcement epoch was recorded for the chain, when the chain does not advance
+   *   past it within the chain's epoch-advance budget, or when the epoch after it is unobserved or
+   *   has another group on duty.
    */
   export async function runAwaitGroupOnDuty<C extends ClusterBuildContext>(
     ctx: C,
@@ -368,12 +416,14 @@ export namespace FixedBatchOpGroupSteps {
   ): Promise<void> {
     signal.throwIfAborted()
     const { chain } = input,
-      group = accountsOf(ctx, input.groupLabels)
+      group = accountsOf(ctx, input.groupLabels),
+      announcedEpoch = ctx.outputs.assert(announcedEpochKey(chain))
     await Steps.epochAdvance.pollUntilKeepingDue(
       ctx,
       [chain],
-      `[${group.join(", ")}] is on duty on the ${chain} fixed schedule`,
-      async () => isOnDuty((await tryReadEpochStates(ctx))?.[chain], group),
+      `[${group.join(", ")}] takes duty on the ${chain} fixed schedule in epoch ${announcedEpoch + 1}, ` +
+        `the one after its announcement`,
+      async snapshot => isOnDutyAfterAnnouncement(snapshot?.[chain], chain, group, announcedEpoch),
       advanceBudgetMs(ctx, chain),
       Constants.PollIntervalMs,
       signal

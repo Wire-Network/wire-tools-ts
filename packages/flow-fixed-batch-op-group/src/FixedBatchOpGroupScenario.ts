@@ -32,9 +32,10 @@ const { Actor } = Report
  *    it is no longer in either chain's serving pool.
  * 3. **ReplacementTakesDuty** — on each chain, the next advance announces the group of the staying
  *    members and the standby (`epochstate.next_group`) while the old group stays on duty, and the
- *    advance after puts it on duty. With a staying member's relay held stopped, every chain then
- *    decides an epoch past a snapshot, which a strict majority of the new group reaches only with
- *    the standby's deliveries: the depot and both outposts accept them.
+ *    advance after puts it on duty: it serves the epoch right after the one it was announced in.
+ *    With a staying member's relay held stopped, every chain then decides an epoch past a snapshot,
+ *    which a strict majority of the new group reaches only with the standby's deliveries: the depot
+ *    and both outposts accept them.
  */
 export class FixedBatchOpGroupScenario extends FlowScenario {
   readonly name = "flow-fixed-batch-op-group"
@@ -148,10 +149,11 @@ export class FixedBatchOpGroupScenario extends FlowScenario {
 
     ClusterBuildPhase.create(
       group,
-      "Announced",
-      "Kept due, each chain's next advance announces the replacement group while the old group stays on duty"
+      "AnnouncedThenOnDuty",
+      "Kept due, each chain's next advance announces the replacement group while the old group stays on duty, " +
+        "and the chain puts it on duty in the very next epoch"
     ).push(
-      ...OutpostChainCodenames.map(chain =>
+      ...OutpostChainCodenames.flatMap(chain => [
         FixedBatchOpGroupSteps.planAwaitGroupAnnounced(
           Actor.Sysio,
           `${chain.toLowerCase()}-announces-replacement`,
@@ -161,25 +163,17 @@ export class FixedBatchOpGroupScenario extends FlowScenario {
           chain,
           Constants.InitialGroupLabels,
           Constants.ReplacedGroupLabels
-        )
-      )
-    )
-
-    ClusterBuildPhase.create(
-      group,
-      "OnDuty",
-      "Kept due, the advance after the announcement puts the replacement group on duty on each chain"
-    ).push(
-      ...OutpostChainCodenames.map(chain =>
+        ),
         FixedBatchOpGroupSteps.planAwaitGroupOnDuty(
           Actor.Sysio,
           `${chain.toLowerCase()}-replacement-on-duty`,
-          `[${Constants.ReplacedGroupLabels.join(", ")}] is on duty on ${chain}, nothing announced`,
+          `[${Constants.ReplacedGroupLabels.join(", ")}] is on duty on ${chain}, nothing announced, in the epoch ` +
+            `right after the one it was announced in`,
           ProtocolTiming.pollStepOptions(Steps.epochAdvance.epochAdvanceBudgetMs(config, chain)),
           chain,
           Constants.ReplacedGroupLabels
         )
-      )
+      ])
     )
 
     ClusterBuildPhase.create(
