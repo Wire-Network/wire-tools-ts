@@ -2,7 +2,7 @@ const Assert = require("node:assert/strict")
 const { test, describe, afterEach, mock } = require("node:test")
 
 const { OutpostChainCodename } = require("@wireio/cluster-tool-shared")
-const { Report, Steps } = require("@wireio/cluster-tool")
+const { OutputStore, Report, Steps } = require("@wireio/cluster-tool")
 
 const { FixedBatchOpGroupSteps } = require("../lib/steps/FixedBatchOpGroupSteps.js")
 const {
@@ -18,11 +18,11 @@ const signal = new AbortController().signal,
 
 afterEach(() => mock.restoreAll())
 
-/** One chain's `epochstate` row on a fixed schedule seating `group`, announcing `next`. */
-function fixedState(group, next = []) {
+/** One chain's `epochstate` row in epoch `epoch` on a fixed schedule seating `group`, announcing `next`. */
+function fixedState(group, next = [], epoch = 7) {
   return {
     chain_code: 0,
-    current_epoch_index: 7,
+    current_epoch_index: epoch,
     current_epoch_start: "2026-12-02T00:00:00.000",
     traffic_since: "1970-01-01T00:00:00.000",
     due_at: "1970-01-01T00:00:00.000",
@@ -38,8 +38,47 @@ function fixedState(group, next = []) {
 function context() {
   return {
     config: { outpostEpochDurationSec: { [Ethereum]: 60, [Solana]: 60 } },
-    keyStore: { assertOperator: label => ({ account: label }) }
+    keyStore: { assertOperator: label => ({ account: label }) },
+    outputs: new OutputStore()
   }
+}
+
+/**
+ * Mock `readEpochStates` to return `chain`'s rows in order, one per read, repeating the last; the
+ * other chain reads as the initial group.
+ */
+function readRowsInOrder(chain, rows) {
+  let read = 0
+  mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({
+    [Ethereum]: fixedState(Group),
+    [Solana]: fixedState(Group),
+    [chain]: rows[Math.min(read++, rows.length - 1)]
+  }))
+}
+
+/** Mock both keep-due polls as loops of at most `checks` checks, then a timeout. */
+function pollEachRow(checks) {
+  mock.method(Steps.epochAdvance, "pollForKeepingDue", async (_ctx, _chains, label, readValue) => {
+    for (let check = 0; check < checks; check++) {
+      const value = await readValue()
+      if (value != null) return value
+    }
+    throw new Error(`Timed out waiting for: ${label}`)
+  })
+  mock.method(Steps.epochAdvance, "pollUntilKeepingDue", async (_ctx, _chains, label, predicate) => {
+    for (let check = 0; check < checks; check++) if (await predicate()) return
+    throw new Error(`Timed out waiting for: ${label}`)
+  })
+}
+
+/** The input of {@link FixedBatchOpGroupSteps.runAwaitGroupAnnounced} for `chain`. */
+function announcedInput(chain) {
+  return { kind: "FixedBatchOpGroupSteps.GroupAnnouncedInput", chain, currentLabels: Group, nextLabels: Replaced }
+}
+
+/** The input of {@link FixedBatchOpGroupSteps.runAwaitGroupOnDuty} for `chain`. */
+function onDutyInput(chain) {
+  return { kind: "FixedBatchOpGroupSteps.GroupOnDutyInput", chain, groupLabels: Replaced }
 }
 
 describe("sameMembers", () => {
@@ -120,6 +159,54 @@ describe("isOnDuty", () => {
   })
 })
 
+describe("isOnDutyAfterAnnouncement", () => {
+  test("waits while the chain is still in the announcement's epoch, or unread", () => {
+    Assert.equal(
+      FixedBatchOpGroupSteps.isOnDutyAfterAnnouncement(fixedState(Group, Replaced, 12), Ethereum, Replaced, 12),
+      false
+    )
+    Assert.equal(FixedBatchOpGroupSteps.isOnDutyAfterAnnouncement(undefined, Ethereum, Replaced, 12), false)
+  })
+  test("holds once the group is on duty, nothing announced, in the epoch after the announcement", () => {
+    Assert.equal(
+      FixedBatchOpGroupSteps.isOnDutyAfterAnnouncement(fixedState(Replaced, [], 13), Ethereum, Replaced, 12),
+      true
+    )
+  })
+  test("refuses the old group holding the epoch after the announcement", () => {
+    Assert.throws(
+      () => FixedBatchOpGroupSteps.isOnDutyAfterAnnouncement(fixedState(Group, [], 13), Ethereum, Replaced, 12),
+      /in ETHEREUM epoch 13, the one after the announcement, \[batchop.a, batchop.b, batchop.c\] is on duty/
+    )
+  })
+  test("refuses the group on duty with another announcement pending", () => {
+    Assert.throws(
+      () =>
+        FixedBatchOpGroupSteps.isOnDutyAfterAnnouncement(fixedState(Replaced, Group, 13), Solana, Replaced, 12),
+        /with \[batchop.a, batchop.b, batchop.c\] announced/
+    )
+  })
+  test("refuses a first read past the announcement that is a later epoch", () => {
+    Assert.throws(
+      () => FixedBatchOpGroupSteps.isOnDutyAfterAnnouncement(fixedState(Replaced, [], 14), Ethereum, Replaced, 12),
+      /first read past it is epoch 14: epoch 13 went unobserved/
+    )
+  })
+})
+
+describe("announcedEpochKey", () => {
+  test("keeps one key per chain under the prefix", () => {
+    Assert.equal(
+      FixedBatchOpGroupSteps.announcedEpochKey(Ethereum).name,
+      `${FixedBatchOpGroupSteps.AnnouncedEpochKeyPrefix}${Ethereum}`
+    )
+    Assert.notEqual(
+      FixedBatchOpGroupSteps.announcedEpochKey(Ethereum).name,
+      FixedBatchOpGroupSteps.announcedEpochKey(Solana).name
+    )
+  })
+})
+
 describe("planVerifyGroupHolds / runVerifyGroupHolds", () => {
   test("carries the labels and runs over every chain", async () => {
     const step = FixedBatchOpGroupSteps.planVerifyGroupHolds(Report.Actor.Sysio, "verify", "verify", {}, Group, Standby)
@@ -148,55 +235,79 @@ describe("planVerifyGroupHolds / runVerifyGroupHolds", () => {
 })
 
 describe("planAwaitGroupAnnounced / runAwaitGroupAnnounced", () => {
-  test("keeps only its chain due and resolves on the announcement", async () => {
+  test("keeps only its chain due and records the epoch of the announcement", async () => {
     const step = FixedBatchOpGroupSteps.planAwaitGroupAnnounced(
       Report.Actor.Sysio, "announced", "announced", {}, Solana, Group, Replaced
     )
-    Assert.deepEqual(step.input, {
-      kind: "FixedBatchOpGroupSteps.GroupAnnouncedInput",
-      chain: Solana,
-      currentLabels: Group,
-      nextLabels: Replaced
-    })
-    mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({
-      [Ethereum]: fixedState(Group),
-      [Solana]: fixedState(Group, Replaced)
-    }))
-    const poll = mock.method(Steps.epochAdvance, "pollUntilKeepingDue", async (_ctx, chains, _label, predicate) => {
-      Assert.deepEqual(chains, [Solana])
-      Assert.equal(await predicate(), true)
-    })
-    await FixedBatchOpGroupSteps.runAwaitGroupAnnounced(context(), step.input, signal)
-    Assert.equal(poll.mock.callCount(), 1)
+    Assert.deepEqual(step.input, announcedInput(Solana))
+    Assert.equal(step.runner, FixedBatchOpGroupSteps.runAwaitGroupAnnounced)
+    readRowsInOrder(Solana, [fixedState(Group, [], 11), fixedState(Group, Replaced, 12)])
+    pollEachRow(2)
+    const poll = Steps.epochAdvance.pollForKeepingDue,
+      ctx = context()
+    await FixedBatchOpGroupSteps.runAwaitGroupAnnounced(ctx, step.input, signal)
+    Assert.deepEqual(poll.mock.calls[0].arguments[1], [Solana])
+    Assert.equal(ctx.outputs.assert(FixedBatchOpGroupSteps.announcedEpochKey(Solana)), 12)
+    Assert.equal(ctx.outputs.get(FixedBatchOpGroupSteps.announcedEpochKey(Ethereum)), null)
   })
   test("retries a failed read instead of failing the wait", async () => {
     mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => {
       throw new Error("rpc down")
     })
-    mock.method(Steps.epochAdvance, "pollUntilKeepingDue", async (_ctx, _chains, _label, predicate) =>
-      Assert.equal(await predicate(), false)
-    )
-    await FixedBatchOpGroupSteps.runAwaitGroupAnnounced(
-      context(),
-      { kind: "FixedBatchOpGroupSteps.GroupAnnouncedInput", chain: Ethereum, currentLabels: Group, nextLabels: Replaced },
-      signal
+    pollEachRow(3)
+    await Assert.rejects(
+      FixedBatchOpGroupSteps.runAwaitGroupAnnounced(context(), announcedInput(Ethereum), signal),
+      /Timed out waiting for: the ETHEREUM schedule announces/
     )
   })
 })
 
 describe("planAwaitGroupOnDuty / runAwaitGroupOnDuty", () => {
-  test("keeps only its chain due and resolves once the group is on duty", async () => {
+  test("keeps only its chain due and resolves once the group is on duty in the epoch after its announcement", async () => {
     const step = FixedBatchOpGroupSteps.planAwaitGroupOnDuty(Report.Actor.Sysio, "duty", "duty", {}, Ethereum, Replaced)
-    Assert.deepEqual(step.input, { kind: "FixedBatchOpGroupSteps.GroupOnDutyInput", chain: Ethereum, groupLabels: Replaced })
-    mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({
-      [Ethereum]: fixedState(Replaced),
-      [Solana]: fixedState(Group, Replaced)
-    }))
-    mock.method(Steps.epochAdvance, "pollUntilKeepingDue", async (_ctx, chains, _label, predicate) => {
-      Assert.deepEqual(chains, [Ethereum])
-      Assert.equal(await predicate(), true)
-    })
-    await FixedBatchOpGroupSteps.runAwaitGroupOnDuty(context(), step.input, signal)
+    Assert.deepEqual(step.input, onDutyInput(Ethereum))
+    Assert.equal(step.runner, FixedBatchOpGroupSteps.runAwaitGroupOnDuty)
+    const ctx = context()
+    ctx.outputs.set(FixedBatchOpGroupSteps.announcedEpochKey(Ethereum), 12)
+    readRowsInOrder(Ethereum, [fixedState(Group, Replaced, 12), fixedState(Replaced, [], 13)])
+    pollEachRow(2)
+    await FixedBatchOpGroupSteps.runAwaitGroupOnDuty(ctx, step.input, signal)
+    Assert.deepEqual(Steps.epochAdvance.pollUntilKeepingDue.mock.calls[0].arguments[1], [Ethereum])
+  })
+  test("refuses to run without the chain's recorded announcement epoch", async () => {
+    await Assert.rejects(
+      FixedBatchOpGroupSteps.runAwaitGroupOnDuty(context(), onDutyInput(Ethereum), signal),
+      /Missing asserted output: FixedBatchOpGroupSteps.announcedEpoch.ETHEREUM/
+    )
+  })
+})
+
+describe("the replacement takes duty in the epoch after its announcement", () => {
+  test("announced in epoch 12, on duty in epoch 13: passes", async () => {
+    const ctx = context()
+    readRowsInOrder(Ethereum, [
+      fixedState(Group, [], 11),
+      fixedState(Group, Replaced, 12),
+      fixedState(Group, Replaced, 12),
+      fixedState(Replaced, [], 13)
+    ])
+    pollEachRow(4)
+    await FixedBatchOpGroupSteps.runAwaitGroupAnnounced(ctx, announcedInput(Ethereum), signal)
+    await FixedBatchOpGroupSteps.runAwaitGroupOnDuty(ctx, onDutyInput(Ethereum), signal)
+  })
+  test("announced in epoch 12, the old group holds epoch 13, on duty in epoch 14: fails", async () => {
+    const ctx = context()
+    readRowsInOrder(Ethereum, [
+      fixedState(Group, Replaced, 12),
+      fixedState(Group, [], 13),
+      fixedState(Replaced, [], 14)
+    ])
+    pollEachRow(3)
+    await FixedBatchOpGroupSteps.runAwaitGroupAnnounced(ctx, announcedInput(Ethereum), signal)
+    await Assert.rejects(
+      FixedBatchOpGroupSteps.runAwaitGroupOnDuty(ctx, onDutyInput(Ethereum), signal),
+      /in ETHEREUM epoch 13, the one after the announcement, \[batchop.a, batchop.b, batchop.c\] is on duty/
+    )
   })
 })
 

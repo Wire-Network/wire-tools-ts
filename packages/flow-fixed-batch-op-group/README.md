@@ -16,10 +16,11 @@ Each phase group shows its rules once, so a failure names the phase:
    still owes the seat it holds.
 3. **ReplacementTakesDuty** — kept due, each chain's next advance announces `batchop.b`, `batchop.c` and
    `batchop.d` while the old group stays on duty, and the advance after puts them on duty with nothing
-   announced. The relay of `batchop.c` is then stopped, so a strict majority of the new group needs the
-   standby: kept due, every chain decides an epoch past a snapshot, which the depot and both outposts
-   reach only by accepting `batchop.d`'s deliveries. The relay is relaunched, and every chain still holds
-   the new group with `batchop.a` seated nowhere.
+   announced: the flow records the epoch of each announcement and requires the new group on duty in the
+   epoch right after it. The relay of `batchop.c` is then stopped, so a strict majority of the new group
+   needs the standby: kept due, every chain decides an epoch past a snapshot, which the depot and both
+   outposts reach only by accepting `batchop.d`'s deliveries. The relay is relaunched, and every chain
+   still holds the new group with `batchop.a` seated nowhere.
 
 Waits that need an advance keep their chain due (`EpochAdvanceSteps.pollUntilKeepingDue`): the flow
 queues nothing on either side.
