@@ -18,7 +18,10 @@ import {
   type SignerProvider
 } from "@wireio/sdk-core"
 import { Deferred, getLogger, NestedError } from "@wireio/shared"
-import type { KMSCustodiedKeyType } from "@wireio/cluster-tool-shared"
+import {
+  AWSPrincipalArnPattern,
+  type KMSCustodiedKeyType
+} from "@wireio/cluster-tool-shared"
 import type { KeySpec, KMSClient, Tag } from "@aws-sdk/client-kms"
 import type { SolanaSigner } from "../types/SolanaSigner.js"
 import { mapSeries } from "../utils/asyncUtils.js"
@@ -131,6 +134,90 @@ export namespace KMSClientProvider {
    * `kms:DescribeKey`.
    */
   export const MultiRegionKeyIdPrefix = "mrk-"
+
+  /** The resource of an account-root principal ARN (`…:root`). */
+  const RootPrincipalSuffix = ":root"
+
+  /** The IAM policy language version every key policy carries. */
+  export const PolicyVersion = "2012-10-17"
+
+  /**
+   * What the account root may do with a key {@link delegateKeyPolicy} scopes:
+   * administer it, bind its alias and read its public key, through IAM. Never
+   * `kms:Sign`, and never `kms:CreateGrant`, which could hand `kms:Sign` on.
+   */
+  export const KeyAdministrationActions = [
+    "kms:CreateAlias",
+    "kms:DeleteAlias",
+    "kms:UpdateAlias",
+    "kms:DescribeKey",
+    "kms:GetPublicKey",
+    "kms:GetKeyPolicy",
+    "kms:PutKeyPolicy",
+    "kms:ListKeyPolicies",
+    "kms:ListGrants",
+    "kms:RevokeGrant",
+    "kms:ListResourceTags",
+    "kms:TagResource",
+    "kms:UntagResource",
+    "kms:UpdateKeyDescription",
+    "kms:EnableKey",
+    "kms:DisableKey",
+    "kms:ReplicateKey",
+    "kms:UpdatePrimaryRegion",
+    "kms:ScheduleKeyDeletion",
+    "kms:CancelKeyDeletion"
+  ] as const
+
+  /** What a key's signer may do: sign, and read the key it signs with. */
+  export const KeySignerActions = [
+    "kms:Sign",
+    "kms:GetPublicKey",
+    "kms:DescribeKey"
+  ] as const
+
+  /**
+   * The key policy of a key only `signerArn` may sign with: the account root (of
+   * the signer's account, the key's) administers the key through IAM, so an IAM
+   * grant of `kms:Sign` on `key/*` does not reach it, and `signerArn` alone may
+   * sign. Keeping `kms:PutKeyPolicy` with the root satisfies `CreateKey`'s
+   * lockout check for a caller IAM lets put a key policy.
+   *
+   * @param signerArn - The IAM role or user that may sign ({@link AWSPrincipalArnPattern}).
+   * @returns The policy document, as `CreateKey` takes it.
+   * @throws When `signerArn` is not an IAM principal ARN, or is an account root, which
+   *   would let every IAM grant of `kms:Sign` sign.
+   */
+  export function delegateKeyPolicy(signerArn: string): string {
+    const [, partition, accountId] = AWSPrincipalArnPattern.exec(signerArn) ?? []
+    Assert.ok(
+      partition != null && accountId != null,
+      `KMSClientProvider: ${signerArn} is not an IAM principal ARN`
+    )
+    Assert.ok(
+      !signerArn.endsWith(RootPrincipalSuffix),
+      `KMSClientProvider: ${signerArn} is an account root; as a key's signer it would let every IAM grant of kms:Sign sign — name a role or user`
+    )
+    return JSON.stringify({
+      Version: PolicyVersion,
+      Statement: [
+        {
+          Sid: "AccountAdministersTheKeyWithoutSigning",
+          Effect: "Allow",
+          Principal: { AWS: `arn:${partition}:iam::${accountId}${RootPrincipalSuffix}` },
+          Action: [...KeyAdministrationActions],
+          Resource: "*"
+        },
+        {
+          Sid: "SignerSigns",
+          Effect: "Allow",
+          Principal: { AWS: signerArn },
+          Action: [...KeySignerActions],
+          Resource: "*"
+        }
+      ]
+    })
+  }
   /** The scheme every AWS ARN starts with. */
   const ArnPrefix = "arn:"
   /** The field separator of an ARN (`arn:partition:service:region:account:resource`). */
@@ -672,6 +759,7 @@ export namespace KMSClientProvider {
    * @param keyType - The curve the key signs for.
    * @param description - The key's KMS description (what it is for).
    * @param tags - Tags applied at creation (omit for none).
+   * @param policy - The key policy ({@link delegateKeyPolicy}); omit for AWS's default.
    * @returns The new key's public identity.
    */
   export async function createKey(
@@ -679,7 +767,8 @@ export namespace KMSClientProvider {
     aliasName: string,
     keyType: KMSCustodiedKeyType,
     description: string,
-    tags: readonly Tag[] = []
+    tags: readonly Tag[] = [],
+    policy: string = null
   ): Promise<PublicKey> {
     assertAliasName(aliasName)
     const kms = await importKMSModule(),
@@ -691,7 +780,8 @@ export namespace KMSClientProvider {
           Description: description,
           // A multi-Region PRIMARY, unconditionally — replicable later, never convertible.
           MultiRegion: true,
-          ...(tags.length > 0 ? { Tags: [...tags] } : {})
+          ...(tags.length > 0 ? { Tags: [...tags] } : {}),
+          ...(policy != null ? { Policy: policy } : {})
         })
       ),
       keyArn = created.KeyMetadata?.Arn

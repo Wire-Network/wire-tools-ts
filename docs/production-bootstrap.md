@@ -469,11 +469,15 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
     clear the cord, and keeps that reach after the governance handoff. The cluster tooling takes it
     from `--panic-public-key` (`panicPublicKey` in a build-options document). When none is named,
     a cluster with `signatureProvider.kms` adopts or creates a K1 key in KMS by its alias, as for
-    a batch operator, and any other cluster falls back to its initial key (`DEV_K1`). Against
-    external outposts without KMS the key is required, and `DEV_K1` is always refused
-    **(production: the governance-held panic key)**. The harness never holds a KMS delegate key;
-    its own pulls and clears sign through the `sysio@active` member while `sysio` holds the
-    bootstrap key.
+    a batch operator, in its own step before this one, and any other cluster falls back to its
+    initial key (`DEV_K1`). Against external outposts the key is required without KMS, and
+    `signatureProvider.kms.panicSignerArn` is required with it; `DEV_K1` is always refused
+    **(production: the governance-held panic key)**. A key `create` makes carries a key policy
+    that lets the account root administer it through IAM without `kms:Sign` or `kms:CreateGrant`,
+    and lets `panicSignerArn` alone sign; creating it needs `kms:PutKeyPolicy` in IAM for
+    `CreateKey`'s lockout check. An adopted key's policy is its provisioner's responsibility. The
+    harness never holds a KMS delegate key; its own pulls and clears sign through the
+    `sysio@active` member while `sysio` holds the bootstrap key.
 28. **Permission RAM** — `sysio::setacctram({account:"sysio.andon", ram_bytes:<current limit + 10400>})` —
     `[sysio@active]`. `setacctram` sets an absolute limit, so the tooling reads the account's current
     `ram_quota` and adds the grant. Fund the native permission and link rows before creating them: the
@@ -512,9 +516,11 @@ refused. `ClusterBuildDefaults` implements the sequence below; its bond steps de
     or INVALID, and keeps that reach after the governance handoff. The cluster tooling takes it from
     `--judge-public-key` (`judgePublicKey` in a build-options document). When none is named, a
     cluster with `signatureProvider.kms` adopts or creates a K1 key in KMS by its alias, and any
-    other cluster falls back to its initial key (`DEV_K1`). Against external outposts without KMS
-    the key is required, and `DEV_K1` is always refused **(production: the judge's hardware or
-    multisig key)**. As with the panic key, the harness's own rulings sign through `sysio@active`.
+    other cluster falls back to its initial key (`DEV_K1`). Against external outposts the key is
+    required without KMS, and `signatureProvider.kms.judgeSignerArn` is required with it; `DEV_K1`
+    is always refused **(production: the judge's hardware or multisig key)**. Its KMS key policy is
+    the panic key's, with `judgeSignerArn` as the signer, and the harness's own rulings sign through
+    `sysio@active`.
 29b. **Permission RAM** — `sysio::setacctram({account:"sysio.bond", ram_bytes:<current limit + 10400>})` —
     `[sysio@active]`, read and added as in step 28.
 29c. **Delegate and link each ruling**, first `rslvvalid`, then `rslvinvalid`. For each `permission`:
@@ -699,7 +705,8 @@ capital requirements, deployed-node recovery, and verification.
     when the operator's K1 lives in KMS, by the `SignerProvider` registered with `WireClient.addSigner`
     (`ECDSA_SHA_256` as `MessageType=DIGEST` over the 32-byte signing digest, low-S normalised, the recovery
     id found against the pinned key), through sdk-core with the same irreversibility wait; IAM already grants
-    `kms:Sign` on `key/*`:
+    `kms:Sign` on `key/*`. That grant does not reach a delegate key `create` makes (steps 27 and 29a), whose
+    key policy leaves `kms:Sign` to its configured signer alone:
     - EVM (`chain_kind = CHAIN_KIND_EVM`, 2): `pub_key` = the operator's `PUB_EM_*` — its random EM key
       (or its KMS-custodied key, whose link signature is produced by a remote `KMS::Sign` through
       `keyPairUtils.ethereumSigner` — `KMSClientProvider.createSigner`, the harness's own ethers

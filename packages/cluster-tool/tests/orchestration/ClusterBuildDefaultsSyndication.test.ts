@@ -1,7 +1,6 @@
 import Path from "node:path"
 import { createUniformOutpostEpochDurations } from "@wireio/cluster-tool-shared"
-import { OperatorType } from "@wireio/opp-typescript-models"
-import { KeyType, Name, PrivateKey } from "@wireio/sdk-core"
+import { Name } from "@wireio/sdk-core"
 import { Constants } from "@wireio/cluster-tool/Constants"
 import {
   ClusterBuildDefaults,
@@ -16,7 +15,6 @@ import {
   type ResolveEnvironment
 } from "../config/resolveEnvironmentFixture.js"
 
-import { fixtureContext } from "../config/clusterBuildContextFixture.js"
 import { collectPhaseNames, collectStepNames } from "./clusterBuildFixture.js"
 
 describe("ClusterBuildDefaults — underwriting, syndication and the emergency stop", () => {
@@ -137,14 +135,18 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     expect(steps.indexOf("link-andon-clear")).toBeLessThan(
       steps.indexOf("seed-registry")
     )
-    // No key named: the panic account takes the cluster's initial key, the development key here.
+    // No key named: the step resolves the key when it runs (the initial key here).
     expect(findPhase(cluster, "PanicAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "andon.panic",
       fundWireAmount: 0n,
-      publicKey: cluster.context.config.initialKey
+      namedPublicKey: null
     })
-    expect(cluster.context.config.initialKey).toBe(Constants.DEV_K1_PUBLIC_KEY)
+    expect(findPhase(cluster, "PanicAccount").steps[0].runner).toBe(
+      Steps.user.runProvisionDelegate
+    )
+    // No KMS settings: no delegate key is adopted or created.
+    expect(collectPhaseNames(cluster.children)).not.toContain("DelegateKeys")
   })
 
   it("creates the panic account under the key the caller names", async () => {
@@ -153,15 +155,15 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       panicPublicKey: FixturePanicPublicKey
     })
     expect(findPhase(cluster, "PanicAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "andon.panic",
       fundWireAmount: 0n,
-      publicKey: FixturePanicPublicKey
+      namedPublicKey: FixturePanicPublicKey
     })
-    // The judge's key is its own option: unnamed, it stays on the initial key.
+    // The judge's key is its own option: unnamed, it stays unnamed.
     expect(findPhase(cluster, "JudgeAccount").steps[0].input).toMatchObject({
       account: "bond.judge",
-      publicKey: Constants.DEV_K1_PUBLIC_KEY
+      namedPublicKey: null
     })
   })
 
@@ -275,51 +277,13 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       "delegate-bond-rslvinvalid",
       "link-bond-rslvinvalid"
     ])
-    // No key named: the judge takes the cluster's initial key, the development key here.
+    // No key named: the step resolves the key when it runs (the initial key here).
     expect(findPhase(cluster, "JudgeAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "bond.judge",
       fundWireAmount: 0n,
-      publicKey: cluster.context.config.initialKey
+      namedPublicKey: null
     })
-    expect(cluster.context.config.initialKey).toBe(Constants.DEV_K1_PUBLIC_KEY)
-  })
-
-  it("adopts or creates the delegate keys before composing, and creates each account under its custodied key", async () => {
-    const custodied = PrivateKey.generate(KeyType.K1).toPublic().toString(),
-      adoptOrCreate = jest
-        .spyOn(Steps.keys, "adoptOrCreateDelegateKeys")
-        .mockImplementation(async ctx => {
-          Constants.DELEGATE_ACCOUNTS.forEach(account =>
-            ctx.keyStore.setOperator({
-              label: account,
-              publicationLabel: account,
-              account,
-              type: OperatorType.UNKNOWN,
-              wire: {
-                type: KeyType.K1,
-                publicKey: custodied,
-                awsKmsRegion: "us-east-1",
-                awsKmsKeyId: `alias/wire/dev/${account}/K1`
-              }
-            })
-          )
-        })
-    try {
-      const cluster = await ClusterBuildDefaults.create(baseOptions())
-      expect(adoptOrCreate).toHaveBeenCalledWith(cluster.context)
-      ;[
-        ["PanicAccount", Constants.PANIC_ACCOUNT],
-        ["JudgeAccount", Constants.JUDGE_ACCOUNT]
-      ].forEach(([phase, account]) =>
-        expect(findPhase(cluster, phase).steps[0].input).toMatchObject({
-          account,
-          publicKey: custodied
-        })
-      )
-    } finally {
-      adoptOrCreate.mockRestore()
-    }
   })
 
   it("creates the judge account under the key the caller names", async () => {
@@ -328,15 +292,15 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
       judgePublicKey: FixtureJudgePublicKey
     })
     expect(findPhase(cluster, "JudgeAccount").steps[0].input).toEqual({
-      kind: "UserSteps.ProvisionWireInput",
+      kind: "UserSteps.ProvisionDelegateInput",
       account: "bond.judge",
       fundWireAmount: 0n,
-      publicKey: FixtureJudgePublicKey
+      namedPublicKey: FixtureJudgePublicKey
     })
-    // The panic account's key is its own option: unnamed, it stays on the initial key.
+    // The panic account's key is its own option: unnamed, it stays unnamed.
     expect(findPhase(cluster, "PanicAccount").steps[0].input).toMatchObject({
       account: "andon.panic",
-      publicKey: Constants.DEV_K1_PUBLIC_KEY
+      namedPublicKey: null
     })
   })
 
@@ -406,49 +370,5 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     expect(names.indexOf("MockLiqPools")).toBe(
       names.indexOf("SyndicationConfig") + 1
     )
-  })
-})
-
-describe("ClusterBuildDefaults.delegatePublicKey", () => {
-  /** A K1 pair seeded for a custodied delegate. */
-  function custodiedKey() {
-    const privateKey = PrivateKey.generate(KeyType.K1)
-    return {
-      type: KeyType.K1 as const,
-      publicKey: privateKey.toPublic().toString(),
-      privateKey: privateKey.toString()
-    }
-  }
-
-  it("takes the custodied key from the key store over a named key", () => {
-    const ctx = fixtureContext(),
-      wire = custodiedKey()
-    ctx.keyStore.setOperator({
-      label: Constants.JUDGE_ACCOUNT,
-      publicationLabel: Constants.JUDGE_ACCOUNT,
-      account: Constants.JUDGE_ACCOUNT,
-      type: OperatorType.UNKNOWN,
-      wire
-    })
-    expect(
-      ClusterBuildDefaults.delegatePublicKey(ctx, Constants.JUDGE_ACCOUNT, FixtureJudgePublicKey)
-    ).toBe(wire.publicKey)
-  })
-
-  it("takes the named key when none is custodied", () => {
-    expect(
-      ClusterBuildDefaults.delegatePublicKey(
-        fixtureContext(),
-        Constants.PANIC_ACCOUNT,
-        FixturePanicPublicKey
-      )
-    ).toBe(FixturePanicPublicKey)
-  })
-
-  it("falls back to the cluster's initial key when none is custodied or named", () => {
-    const ctx = fixtureContext()
-    expect(
-      ClusterBuildDefaults.delegatePublicKey(ctx, Constants.PANIC_ACCOUNT, null)
-    ).toBe(ctx.config.initialKey)
   })
 })

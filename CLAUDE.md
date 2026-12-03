@@ -404,11 +404,12 @@ pre-funded launch), plus `--external-outpost-config <file>` (bootstrap the depot
 against already-deployed REMOTE ETH+SOL outposts — see "`create` against external
 outposts" below), `--judge-public-key <key>` (the key on `bond.judge`'s `owner` and
 `active`, whose holder rules `sysio.bond` requests also after the governance handoff;
-default a K1 key a KMS cluster adopts or creates in KMS, else the cluster's initial
-key; required with `--external-outpost-config` without KMS, which
+default a K1 key a KMS cluster adopts or creates in KMS, signed only by
+`signatureProvider.kms.judgeSignerArn`, else the cluster's initial key; required with
+`--external-outpost-config` without KMS (with KMS, the signer ARN is), which
 refuses the development key), `--panic-public-key <key>` (the key on `andon.panic`'s
 `owner` and `active`, whose holder pulls and clears the depot emergency stop also after
-the governance handoff; same default, requirement and refusal),
+the governance handoff; same default with `panicSignerArn`, requirement and refusal),
 `--bind-config <file>` (a complete `BindConfig` used verbatim, or a partial
 override merged over the resolved defaults; a remote anvil/solana address
 requires `--external-outpost-config` and must be an IP literal, since the bind

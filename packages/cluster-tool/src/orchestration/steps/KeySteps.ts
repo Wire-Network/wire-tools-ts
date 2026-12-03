@@ -303,45 +303,75 @@ export namespace KeySteps {
       : KeyGenerator.create(keyType, keyContext, options)
   }
 
+  /** Input for {@link planAdoptOrCreateDelegateKey}. */
+  export interface AdoptOrCreateDelegateKeyInput extends StepInput {
+    readonly kind: "KeySteps.AdoptOrCreateDelegateKeyInput"
+    /** The custodied delegate account (`ClusterConfigProvider.custodiedDelegateAccounts`). */
+    readonly account: Constants.DelegateAccount
+  }
+
   /**
-   * Adopt or create the KMS K1 key of each custodied delegate account
-   * (`ClusterConfigProvider.custodiedDelegateAccounts`) by its alias, through
-   * {@link adoptOrCreateSignatureProviderKey} as a batch operator's KMS key is;
-   * refuse a development key against external outposts
-   * (`ClusterConfigProvider.assertCustodiedDelegateKey`); and seed it into the key
-   * store under the account name, where the bootstrap reads the key it creates the
-   * account under. Runs before the bootstrap is composed, so it records into no
-   * step. A KMS key is never imported into kiod: the bootstrap key still signs a
-   * delegated `andon` or `bond` permission through its `sysio@active` member.
+   * Adopt or create a custodied delegate account's K1 key in KMS by its alias
+   * ({@link runAdoptOrCreateDelegateKey}). Composed before the step that creates
+   * the account, which reads the key from the key store when it runs.
    *
-   * @param context - The build context (its config and key store).
-   * @throws When an external cluster's delegate key in KMS is the development key.
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param account - The custodied delegate account.
+   * @returns The step.
    */
-  export async function adoptOrCreateDelegateKeys(
-    context: ClusterBuildContext
-  ): Promise<void> {
-    const { config } = context,
-      keyContext = keyGeneratorContext(context)
-    await eachSeries(
-      ClusterConfigProvider.custodiedDelegateAccounts(config),
-      async account => {
-        const wire = await adoptOrCreateSignatureProviderKey(
-          config,
-          KeyType.K1,
-          account,
-          keyContext,
-          { purpose: `${account} owner and active` }
-        )
-        ClusterConfigProvider.assertCustodiedDelegateKey(config, account, wire.publicKey)
-        context.keyStore.setOperator({
-          label: account,
-          publicationLabel: account,
-          account,
-          type: OperatorType.UNKNOWN,
-          wire
-        })
-      }
+  export function planAdoptOrCreateDelegateKey<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    account: Constants.DelegateAccount
+  ): ClusterBuildStep<C, AdoptOrCreateDelegateKeyInput> {
+    return ClusterBuildStep.create<C, AdoptOrCreateDelegateKeyInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "KeySteps.AdoptOrCreateDelegateKeyInput", account },
+      runAdoptOrCreateDelegateKey
     )
+  }
+
+  /**
+   * Named runner — adopt or create the delegate's KMS K1 through
+   * {@link adoptOrCreateSignatureProviderKey}, as a batch operator's KMS key is (a
+   * new key carries `KMSClientProvider.delegateKeyPolicy`); refuse a development key
+   * against external outposts (`ClusterConfigProvider.assertCustodiedDelegateKey`);
+   * and store it in the key store under the account name. A KMS key never enters
+   * kiod: the bootstrap key still signs a delegated `andon` or `bond` permission
+   * through its `sysio@active` member.
+   */
+  export async function runAdoptOrCreateDelegateKey<C extends ClusterBuildContext>(
+    ctx: C,
+    input: AdoptOrCreateDelegateKeyInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const { account } = input,
+      wire = await adoptOrCreateSignatureProviderKey(
+        ctx.config,
+        KeyType.K1,
+        account,
+        keyGeneratorContext(ctx),
+        { purpose: `${account} owner and active` }
+      )
+    ClusterConfigProvider.assertCustodiedDelegateKey(ctx.config, account, wire.publicKey)
+    ctx.keyStore.setOperator({
+      label: account,
+      publicationLabel: account,
+      account,
+      type: OperatorType.UNKNOWN,
+      wire
+    })
   }
 
   /**
@@ -503,7 +533,8 @@ export namespace KeySteps {
    * key's public identity + reference, recorded in the step's `extra` the way
    * `KeyGenerator.create` records a local generation (public half, purpose,
    * mechanism, the multi-Region mark — never material, of which KMS has none
-   * to give).
+   * to give). A delegate account's key is created under
+   * `KMSClientProvider.delegateKeyPolicy`, so only its configured signer may sign.
    */
   async function createKMSKey(
     settings: KeyCustodySettings,
@@ -518,12 +549,20 @@ export namespace KeySteps {
         kms.version != null
           ? [{ TagKey: PlatformVersionTagKey, TagValue: kms.version }]
           : [],
+      // A delegate's key is signed by its configured signer alone; every other key keeps
+      // AWS's default policy.
+      policy = Constants.isDelegateAccount(account)
+        ? KMSClientProvider.delegateKeyPolicy(
+            ClusterConfigProvider.assertDelegateSignerArn(settings, account)
+          )
+        : null,
       created = await KMSClientProvider.createKey(
         awsKmsRegion,
         awsKmsKeyId,
         assertKMSCustodiableKeyType(keyType, account),
         options.purpose ?? `${account} ${KeyType[keyType]} signing key`,
-        tags
+        tags,
+        policy
       ),
       keyPair = kmsKeyPair(created, source)
     StepExtraRecorder.record({

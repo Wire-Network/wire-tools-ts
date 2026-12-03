@@ -12,6 +12,7 @@ import {
   createUnsetEthereumReadConfirmationConfig,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
+  type AWSKMSSignatureProviderOptionsInput,
   type ClusterSignatureProviderOptions
 } from "@wireio/cluster-tool-shared"
 import { LiqPoolSpec, TokenAmount } from "@wireio/opp-typescript-models"
@@ -77,11 +78,19 @@ function fixtureSSMOptions(): ClusterBuildOptions {
   }
 }
 
+/** The role the KMS fixture names as `bond.judge`'s signer. */
+const FixtureJudgeSignerArn = "arn:aws:iam::123456789012:role/wire-judge-signer"
+/** The role the KMS fixture names as `andon.panic`'s signer. */
+const FixturePanicSignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+
 /**
- * {@link fixtureSSMOptions} with KMS settings custodying only the outpost curves: a
- * delegate account's K1 lives in KMS whatever `keyTypes` names.
+ * {@link fixtureSSMOptions} with KMS settings custodying only the outpost curves (a
+ * delegate account's K1 lives in KMS whatever `keyTypes` names) and naming both
+ * delegates' signers, plus `kms` overrides.
  */
-function fixtureKMSOptions(): ClusterBuildOptions {
+function fixtureKMSOptions(
+  kms: Partial<AWSKMSSignatureProviderOptionsInput> = {}
+): ClusterBuildOptions {
   const ssm = fixtureSSMOptions()
   return {
     ...ssm,
@@ -90,7 +99,10 @@ function fixtureKMSOptions(): ClusterBuildOptions {
       kms: {
         awsKeyAliasPattern: "alias/wire/{cluster}/{account}/{keyType}",
         awsRegion: "us-east-1",
-        keyTypes: [KeyType.EM, KeyType.ED]
+        keyTypes: [KeyType.EM, KeyType.ED],
+        judgeSignerArn: FixtureJudgeSignerArn,
+        panicSignerArn: FixturePanicSignerArn,
+        ...kms
       }
     }
   }
@@ -1878,6 +1890,7 @@ describe("ClusterConfigProvider", () => {
       delegate: "judge",
       delegateAccount: Constants.JUDGE_ACCOUNT,
       optionKey: "judgePublicKey",
+      signerArnOption: "judgeSignerArn",
       publicKey: FixtureJudgePublicKey,
       otherKeys: { panicPublicKey: FixturePanicPublicKey },
       holds: /bond\.judge rules every sysio\.bond request/,
@@ -1888,6 +1901,7 @@ describe("ClusterConfigProvider", () => {
       delegate: "panic",
       delegateAccount: Constants.PANIC_ACCOUNT,
       optionKey: "panicPublicKey",
+      signerArnOption: "panicSignerArn",
       publicKey: FixturePanicPublicKey,
       otherKeys: { judgePublicKey: FixtureJudgePublicKey },
       holds: /andon\.panic pulls and clears the depot emergency stop/,
@@ -1896,7 +1910,7 @@ describe("ClusterConfigProvider", () => {
     }
   ] as const)(
     "the $delegate key",
-    ({ delegateAccount, optionKey, publicKey, otherKeys, holds, acts, exposes }) => {
+    ({ delegateAccount, optionKey, signerArnOption, publicKey, otherKeys, holds, acts, exposes }) => {
       const ethereumKey = PrivateKey.generate(KeyType.EM).toPublic()
       let environment: ResolveEnvironment
 
@@ -2038,6 +2052,38 @@ describe("ClusterConfigProvider", () => {
         expect(ClusterConfigProvider.custodiedDelegateAccounts(config)).toEqual([
           delegateAccount
         ])
+      })
+
+      it("refuses an external KMS build that names neither the key nor its signer", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            externalOptions(fixtureKMSOptions({ [signerArnOption]: undefined }))
+          )
+        ).rejects.toThrow(
+          new RegExp(
+            `signatureProvider\\.kms\\.${signerArnOption} is required with externalOutpostConfig when ${optionKey} names no key`
+          )
+        )
+      })
+
+      it("accepts an external KMS build that names the key but no signer", async () => {
+        const config = await ClusterConfigProvider.resolve(
+          externalOptions({
+            ...fixtureKMSOptions({ [signerArnOption]: undefined }),
+            [optionKey]: publicKey
+          })
+        )
+        expect(config[optionKey]).toBe(publicKey)
+      })
+
+      it("refuses a signer that is not an IAM principal ARN", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            localOptions(fixtureKMSOptions({ [signerArnOption]: "wire-signer" }))
+          )
+        ).rejects.toThrow(
+          new RegExp(`signatureProvider\\.kms\\.${signerArnOption} must be an IAM principal ARN`)
+        )
       })
 
       it("refuses an external SSM build without KMS that names no key for it", async () => {

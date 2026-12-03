@@ -2,7 +2,6 @@ import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
 import { ethers } from "ethers"
-import { uniq } from "lodash"
 import { Keypair } from "@solana/web3.js"
 import { KeySpec, KeyUsageType } from "@aws-sdk/client-kms"
 import { OperatorType } from "@wireio/opp-typescript-models"
@@ -37,10 +36,7 @@ import {
   fixtureProducerTopologyOverrides
 } from "../../config/clusterConfigFixture.js"
 import { fixtureContext } from "../../config/clusterBuildContextFixture.js"
-import {
-  FixtureJudgePublicKey,
-  fixtureExternalOutposts
-} from "../../config/resolveEnvironmentFixture.js"
+import { fixtureExternalOutposts } from "../../config/resolveEnvironmentFixture.js"
 import { fixtureOperatorAccount } from "../outputs/operatorAccountFixture.js"
 
 /** The `SSMClient` constructor config — region-less means the ambient region. */
@@ -1595,17 +1591,52 @@ describe("Steps.keys", () => {
         ).toBe("SSM:/wire/test/node_00/K1")
       })
 
-      describe("adoptOrCreateDelegateKeys — each unnamed delegate's K1 in KMS, whatever keyTypes names", () => {
+      describe("runAdoptOrCreateDelegateKey — an unnamed delegate's K1 in KMS, whatever keyTypes names", () => {
+        /** The roles the KMS fixture names as the delegates' signers. */
+        const JudgeSignerArn = "arn:aws:iam::123456789012:role/wire-judge-signer",
+          PanicSignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+
         /** The alias the KMS pattern renders for a delegate account's K1. */
         function delegateAlias(account: string): string {
           return `alias/wire/test/${KMSClientProvider.aliasAccountSegment(account)}/K1`
         }
 
-        /** A build context over the KMS fixture (`[EM, ED]`, no K1) plus `overrides`. */
-        function delegateContext(overrides: Partial<ClusterConfig> = {}): ClusterBuildContext {
+        /**
+         * A build context over the KMS fixture (`[EM, ED]`, no K1) naming both signers, plus
+         * `overrides`; `signers: false` names neither.
+         */
+        function delegateContext(
+          overrides: Partial<ClusterConfig> = {},
+          signers = true
+        ): ClusterBuildContext {
           return new ClusterBuildContext(
-            ssmKmsConfig({ ...fakeExecutables(), ...overrides }),
+            ssmKmsConfig(
+              { ...fakeExecutables(), ...overrides },
+              {
+                kms: signers
+                  ? { judgeSignerArn: JudgeSignerArn, panicSignerArn: PanicSignerArn }
+                  : {}
+              }
+            ),
             getLogger("KeySteps.test")
+          )
+        }
+
+        /** Run the delegate key step for `account` in `ctx`, inside a recorder scope. */
+        async function adoptOrCreateDelegateKey(
+          ctx: ClusterBuildContext,
+          account: Constants.DelegateAccount,
+          recorder = new StepExtraRecorder()
+        ): Promise<void> {
+          const step = Steps.keys.planAdoptOrCreateDelegateKey(
+            Report.Actor.Sysio,
+            `adopt-or-create-${account}-key`,
+            `adopt or create ${account}'s K1 key in KMS`,
+            {},
+            account
+          )
+          await StepExtraRecorder.runWith(recorder, () =>
+            step.runner(ctx, step.input, new AbortController().signal)
           )
         }
 
@@ -1615,6 +1646,21 @@ describe("Steps.keys", () => {
             `0x${Buffer.from(PrivateKey.from(Constants.DEV_K1_PRIVATE_KEY).data.array).toString("hex")}`
           )
         }
+
+        it("plans one reported step per delegate, run by the named runner", () => {
+          const step = Steps.keys.planAdoptOrCreateDelegateKey(
+            Report.Actor.Sysio,
+            "adopt-or-create-andon.panic-key",
+            "adopt or create andon.panic's K1 key in KMS",
+            {},
+            Constants.PANIC_ACCOUNT
+          )
+          expect(step.input).toEqual({
+            kind: "KeySteps.AdoptOrCreateDelegateKeyInput",
+            account: Constants.PANIC_ACCOUNT
+          })
+          expect(step.runner).toBe(Steps.keys.runAdoptOrCreateDelegateKey)
+        })
 
         it("custodySource renders a delegate's K1 in KMS though kms.keyTypes omits K1, and in SSM without kms", () => {
           Constants.DELEGATE_ACCOUNTS.forEach(account => {
@@ -1631,12 +1677,13 @@ describe("Steps.keys", () => {
           })
         })
 
-        it("adopts a delegate's K1 behind its alias, creates the other's, and seeds both into the key store — SSM never consulted", async () => {
+        it("adopts a delegate's K1 behind its alias into the key store, with a note, SSM never consulted", async () => {
           installSSMStoreMock()
           installKMSStoreMock()
           const { wallet } = seedKmsWireKey(delegateAlias(Constants.JUDGE_ACCOUNT)),
-            ctx = delegateContext()
-          await Steps.keys.adoptOrCreateDelegateKeys(ctx)
+            ctx = delegateContext(),
+            recorder = new StepExtraRecorder()
+          await adoptOrCreateDelegateKey(ctx, Constants.JUDGE_ACCOUNT, recorder)
           expect(ctx.keyStore.assertOperator(Constants.JUDGE_ACCOUNT)).toEqual({
             label: Constants.JUDGE_ACCOUNT,
             publicationLabel: Constants.JUDGE_ACCOUNT,
@@ -1649,9 +1696,24 @@ describe("Steps.keys", () => {
               awsKmsKeyId: delegateAlias(Constants.JUDGE_ACCOUNT)
             }
           })
-          const panic = ctx.keyStore.assertOperator(Constants.PANIC_ACCOUNT),
-            created = kmsStore.get(delegateAlias(Constants.PANIC_ACCOUNT))
-          expect(panic.wire).toEqual({
+          expect(kmsCommandInputs("CreateKey")).toEqual([])
+          expect(recorder.calls).toContainEqual(
+            expect.objectContaining({
+              kind: "note",
+              text: "adopted bond.judge's existing K1 key from KMS"
+            })
+          )
+          expect(mockSend).not.toHaveBeenCalled()
+        })
+
+        it("creates a delegate's K1 under the policy that lets its signer alone sign, recorded as an aws-kms keygen", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const ctx = delegateContext(),
+            recorder = new StepExtraRecorder()
+          await adoptOrCreateDelegateKey(ctx, Constants.PANIC_ACCOUNT, recorder)
+          const created = kmsStore.get(delegateAlias(Constants.PANIC_ACCOUNT))
+          expect(ctx.keyStore.assertOperator(Constants.PANIC_ACCOUNT).wire).toEqual({
             type: KeyType.K1,
             publicKey: wirePublicKeyOf(created.wallet),
             awsKmsRegion: KmsRegion,
@@ -1661,13 +1723,49 @@ describe("Steps.keys", () => {
             expect.objectContaining({
               KeySpec: KeySpec.ECC_SECG_P256K1,
               KeyUsage: KeyUsageType.SIGN_VERIFY,
-              MultiRegion: true
+              MultiRegion: true,
+              Policy: KMSClientProvider.delegateKeyPolicy(PanicSignerArn)
             })
           ])
           expect(kmsCommandInputs("CreateAlias")).toEqual([
             { AliasName: delegateAlias(Constants.PANIC_ACCOUNT), TargetKeyId: created.arn }
           ])
-          expect(mockSend).not.toHaveBeenCalled()
+          expect(recorder.calls).toContainEqual(
+            expect.objectContaining({ client: "aws-kms", kind: "keygen", keyType: "K1" })
+          )
+        })
+
+        it("gives a batch operator's new K1 no key policy", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          await adoptOrCreate(
+            ssmKmsConfig(fakeExecutables(), { kms: { keyTypes: [KeyType.K1, KeyType.EM, KeyType.ED] } }),
+            KeyType.K1,
+            "batchop.a"
+          )
+          expect(kmsCommandInputs("CreateKey")[0]).not.toHaveProperty("Policy")
+        })
+
+        it("refuses to create a delegate's K1 without its signer ARN, creating nothing", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          const ctx = delegateContext({}, false)
+          await expect(
+            adoptOrCreateDelegateKey(ctx, Constants.PANIC_ACCOUNT)
+          ).rejects.toThrow(
+            /creating andon\.panic's KMS key needs signatureProvider\.kms\.panicSignerArn/
+          )
+          expect(kmsCommandInputs("CreateKey")).toEqual([])
+          expect(ctx.keyStore.operator(Constants.PANIC_ACCOUNT)).toBeUndefined()
+        })
+
+        it("adopts an existing delegate key without a signer ARN", async () => {
+          installSSMStoreMock()
+          installKMSStoreMock()
+          seedKmsWireKey(delegateAlias(Constants.JUDGE_ACCOUNT))
+          const ctx = delegateContext({}, false)
+          await adoptOrCreateDelegateKey(ctx, Constants.JUDGE_ACCOUNT)
+          expect(ctx.keyStore.operator(Constants.JUDGE_ACCOUNT)).toBeDefined()
         })
 
         it("refuses a development K1 adopted from KMS against external outposts", async () => {
@@ -1675,7 +1773,9 @@ describe("Steps.keys", () => {
           installKMSStoreMock()
           seedKmsWireKey(delegateAlias(Constants.PANIC_ACCOUNT), developmentWallet())
           const ctx = delegateContext({ externalOutposts: fixtureExternalOutposts() })
-          await expect(Steps.keys.adoptOrCreateDelegateKeys(ctx)).rejects.toThrow(
+          await expect(
+            adoptOrCreateDelegateKey(ctx, Constants.PANIC_ACCOUNT)
+          ).rejects.toThrow(
             /panicPublicKey names no key, and the andon\.panic key in KMS is the development key, which externalOutpostConfig refuses: anyone could pull or clear the depot emergency stop/
           )
           expect(ctx.keyStore.operator(Constants.PANIC_ACCOUNT)).toBeUndefined()
@@ -1686,33 +1786,12 @@ describe("Steps.keys", () => {
           installKMSStoreMock()
           seedKmsWireKey(delegateAlias(Constants.PANIC_ACCOUNT), developmentWallet())
           const ctx = delegateContext()
-          await Steps.keys.adoptOrCreateDelegateKeys(ctx)
+          await adoptOrCreateDelegateKey(ctx, Constants.PANIC_ACCOUNT)
           expect(
             PublicKey.from(ctx.keyStore.assertOperator(Constants.PANIC_ACCOUNT).wire.publicKey).equals(
               PublicKey.from(Constants.DEV_K1_PUBLIC_KEY)
             )
           ).toBe(true)
-        })
-
-        it("custodies nothing for a named delegate, and nothing at all without kms settings", async () => {
-          installSSMStoreMock()
-          installKMSStoreMock()
-          const named = delegateContext({ judgePublicKey: FixtureJudgePublicKey })
-          await Steps.keys.adoptOrCreateDelegateKeys(named)
-          expect(named.keyStore.operator(Constants.JUDGE_ACCOUNT)).toBeUndefined()
-          // Only the unnamed panic account's alias is read (probed, then read back once created).
-          expect(
-            uniq(kmsCommandInputs("GetPublicKey").map(input => input.KeyId))
-          ).toEqual([delegateAlias(Constants.PANIC_ACCOUNT)])
-          mockKmsSend.mockClear()
-          const withoutKms = new ClusterBuildContext(
-            ssmConfig(fakeExecutables()),
-            getLogger("KeySteps.test")
-          )
-          await Steps.keys.adoptOrCreateDelegateKeys(withoutKms)
-          expect(withoutKms.keyStore.operators).toEqual([])
-          expect(mockKmsSend).not.toHaveBeenCalled()
-          expect(mockSend).not.toHaveBeenCalled()
         })
       })
     })

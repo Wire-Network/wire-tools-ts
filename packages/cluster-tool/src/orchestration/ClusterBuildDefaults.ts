@@ -15,6 +15,7 @@ import { WireClient } from "../clients/wire/WireClient.js"
 import { Constants, ProtocolTiming } from "../Constants.js"
 import { EthereumWallet } from "../clients/ethereum/EthereumWallet.js"
 import { BatchOperatorSchedule } from "../config/BatchOperatorSchedule.js"
+import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { DaemonConfig } from "../config/DaemonConfig.js"
 import { NodeConfig, NodeRole, producerName } from "../config/NodeConfig.js"
 import { WireLcoImportTool } from "../tools/wire/WireLcoImportTool.js"
@@ -228,8 +229,6 @@ export namespace ClusterBuildDefaults {
         [],
         createContext
       )
-    // The delegate accounts are created under these keys, so compose reads them.
-    await Steps.keys.adoptOrCreateDelegateKeys(cluster.context)
     compose(cluster, launchSolanaOutpost)
     return cluster
   }
@@ -256,29 +255,6 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
-   * The key a delegate account ({@link Constants.DELEGATE_ACCOUNTS}) is created
-   * under: its KMS key, seeded into the key store before compose
-   * (`KeySteps.adoptOrCreateDelegateKeys`), else the key the caller named, else the
-   * cluster's initial key.
-   *
-   * @param context - The build context (its key store and config).
-   * @param account - The delegate account.
-   * @param namedKey - The caller's key for it (`judgePublicKey` / `panicPublicKey`), if any.
-   * @returns The public key to create the account under.
-   */
-  export function delegatePublicKey(
-    context: ClusterBuildContext,
-    account: Constants.DelegateAccount,
-    namedKey: string
-  ): string {
-    return (
-      context.keyStore.operator(account)?.wire.publicKey ??
-      namedKey ??
-      context.config.initialKey
-    )
-  }
-
-  /**
    * Compose every bootstrap phase onto `cluster` (order = the top-level sequence).
    *
    * @param cluster - The build to compose onto.
@@ -290,16 +266,8 @@ export namespace ClusterBuildDefaults {
     launchSolanaOutpost: CreateOptions<C>["launchSolanaOutpost"]
   ): void {
     const config = cluster.context.config,
-      judgePublicKey = delegatePublicKey(
-        cluster.context,
-        Constants.JUDGE_ACCOUNT,
-        config.judgePublicKey
-      ),
-      panicPublicKey = delegatePublicKey(
-        cluster.context,
-        Constants.PANIC_ACCOUNT,
-        config.panicPublicKey
-      ),
+      // The caller's delegate keys; each account's step resolves its key when it runs.
+      { judgePublicKey, panicPublicKey } = config,
       producers = range(config.producerCount).map(index => producerName(index)),
       batchOperators = Constants.batchOperatorLabels(config.batchOperatorCount),
       plannedNodes = NodeConfig.plan(config),
@@ -986,6 +954,29 @@ export namespace ClusterBuildDefaults {
       )
     )
 
+    // ── the delegate accounts' KMS keys ──
+    // Adopted or created in KMS, each in its own reported step, for every delegate the
+    // caller named no key for on a cluster with KMS settings; the account steps below
+    // read them from the key store.
+    const custodiedDelegates = ClusterConfigProvider.custodiedDelegateAccounts(config)
+    if (custodiedDelegates.length > 0) {
+      ClusterBuildPhase.create<C>(
+        prerequisites,
+        "DelegateKeys",
+        "Adopt or create the delegate accounts' K1 keys in KMS"
+      ).push(
+        ...custodiedDelegates.map(account =>
+          Steps.keys.planAdoptOrCreateDelegateKey<C>(
+            Actor.Sysio,
+            `adopt-or-create-${account}-key`,
+            `adopt or create ${account}'s K1 key in KMS, signed only by its configured signer`,
+            {},
+            account
+          )
+        )
+      )
+    }
+
     // ── the depot's emergency stop ──
     // Provision the panic delegate, under the configured key, before referencing it in
     // native authorities. Arm both action links before traffic; privileged sysio.synd
@@ -995,7 +986,7 @@ export namespace ClusterBuildDefaults {
       "PanicAccount",
       "Create the sysio.andon panic account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-panic-account",
         `create ${Constants.PANIC_ACCOUNT}, the account that may pull and clear the cord`,
@@ -1039,7 +1030,7 @@ export namespace ClusterBuildDefaults {
       "JudgeAccount",
       "Create the sysio.bond judge account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-judge-account",
         `create ${Constants.JUDGE_ACCOUNT}, the account that may rule a bond request`,

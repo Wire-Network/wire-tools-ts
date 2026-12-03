@@ -624,6 +624,57 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     })
   })
 
+  describe("delegateKeyPolicy", () => {
+    /** The role a delegate key's signer is. */
+    const SignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+
+    it("lets the signer's account root administer the key without signing, and the signer alone sign", () => {
+      expect(JSON.parse(KMSClientProvider.delegateKeyPolicy(SignerArn))).toEqual({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Sid: "AccountAdministersTheKeyWithoutSigning",
+            Effect: "Allow",
+            Principal: { AWS: "arn:aws:iam::123456789012:root" },
+            Action: [...KMSClientProvider.KeyAdministrationActions],
+            Resource: "*"
+          },
+          {
+            Sid: "SignerSigns",
+            Effect: "Allow",
+            Principal: { AWS: SignerArn },
+            Action: ["kms:Sign", "kms:GetPublicKey", "kms:DescribeKey"],
+            Resource: "*"
+          }
+        ]
+      })
+    })
+
+    it("never lets the account root sign or grant, and keeps the actions the bootstrap and the lockout check need", () => {
+      expect(KMSClientProvider.KeyAdministrationActions).not.toContain("kms:Sign")
+      expect(KMSClientProvider.KeyAdministrationActions).not.toContain("kms:CreateGrant")
+      expect(KMSClientProvider.KeyAdministrationActions).toEqual(
+        expect.arrayContaining(["kms:CreateAlias", "kms:GetPublicKey", "kms:PutKeyPolicy"])
+      )
+    })
+
+    it("keeps the signer's partition", () => {
+      const policy = JSON.parse(
+        KMSClientProvider.delegateKeyPolicy("arn:aws-us-gov:iam::123456789012:user/judge")
+      )
+      expect(policy.Statement[0].Principal).toEqual({
+        AWS: "arn:aws-us-gov:iam::123456789012:root"
+      })
+    })
+
+    it.each([
+      ["an account root, which would let every IAM kms:Sign grant sign", "arn:aws:iam::123456789012:root", /is an account root/],
+      ["a value that is no IAM principal ARN", "wire-panic-signer", /is not an IAM principal ARN/]
+    ])("refuses %s", (_case, signerArn, refusal) => {
+      expect(() => KMSClientProvider.delegateKeyPolicy(signerArn)).toThrow(refusal)
+    })
+  })
+
   describe("createKey", () => {
     /** The console appender's `append`, spied so the orphan line `createKey` logs is observable (and never printed). */
     let consoleAppend: jest.SpyInstance
@@ -687,6 +738,20 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       ])
       // No `Tags` key at all when none were supplied.
       expect(sentCommands()[0].input).not.toHaveProperty("Tags")
+    })
+
+    it("passes a key policy to CreateKey when given, and none otherwise", async () => {
+      const wallet = ethers.Wallet.createRandom(),
+        policy = KMSClientProvider.delegateKeyPolicy(
+          "arn:aws:iam::123456789012:role/wire-judge-signer"
+        )
+      answerCreation(wallet)
+      await KMSClientProvider.createKey(Region, AliasName, KeyType.K1, "bond.judge owner and active", [], policy)
+      expect(sentCommands()[0].input).toMatchObject({ Policy: policy })
+      mockSend.mockReset()
+      answerCreation(wallet)
+      await KMSClientProvider.createKey(Region, AliasName, KeyType.K1, "batchop.a K1")
+      expect(sentCommands().find(command => command.kind === "CreateKey").input).not.toHaveProperty("Policy")
     })
 
     it("creates an ECC_NIST_EDWARDS25519 SIGN_VERIFY multi-Region key for an ED key and reads back its 32-byte point", async () => {

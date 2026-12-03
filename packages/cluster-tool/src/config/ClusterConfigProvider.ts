@@ -3,6 +3,7 @@ import Fs from "node:fs"
 import { promises as Fsp } from "node:fs"
 import Path from "node:path"
 import {
+  AWSPrincipalArnPattern,
   BindConfigSchemaCodec,
   BindOptionsSchema,
   ClusterConfigSchemaCodec,
@@ -918,6 +919,8 @@ export namespace ClusterConfigProvider {
   interface DelegateReach {
     /** The delegate account. */
     readonly account: Constants.DelegateAccount
+    /** The KMS settings member naming the principal that may sign with its KMS key. */
+    readonly signerArn: DelegateSignerArnOption
     /** What the account does — why a deployed cluster must name the key. */
     readonly holds: string
     /** What the account could never do under a key that cannot sign. */
@@ -933,12 +936,14 @@ export namespace ClusterConfigProvider {
   const DelegateReaches = {
     judgePublicKey: {
       account: Constants.JUDGE_ACCOUNT,
+      signerArn: "judgeSignerArn",
       holds: "rules every sysio.bond request",
       acts: "rule",
       exposes: "rule a sysio.bond request"
     },
     panicPublicKey: {
       account: Constants.PANIC_ACCOUNT,
+      signerArn: "panicSignerArn",
       holds: "pulls and clears the depot emergency stop",
       acts: "pull or clear the depot emergency stop",
       exposes: "pull or clear the depot emergency stop"
@@ -947,6 +952,15 @@ export namespace ClusterConfigProvider {
 
   /** A {@link ClusterBuildOptions} member naming a delegate account's key (`judgePublicKey`, `panicPublicKey`). */
   type DelegatePublicKeyOption = keyof typeof DelegateReaches
+
+  /** The KMS settings members naming a delegate key's signer. */
+  const DelegateSignerArnOptions = [
+    "judgeSignerArn",
+    "panicSignerArn"
+  ] as const satisfies ReadonlyArray<keyof AWSKMSSignatureProviderOptions>
+
+  /** A KMS settings member naming a delegate key's signer (`judgeSignerArn`, `panicSignerArn`). */
+  type DelegateSignerArnOption = (typeof DelegateSignerArnOptions)[number]
 
   /** Every {@link DelegatePublicKeyOption}. */
   const DelegatePublicKeyOptions = Object.keys(
@@ -969,6 +983,40 @@ export namespace ClusterConfigProvider {
     return DelegatePublicKeyOptions.filter(optionKey => config[optionKey] == null)
       .map(optionKey => DelegateReaches[optionKey].account)
       .filter(account => isKMSCustodiedKey(config, account, KeyType.K1))
+  }
+
+  /**
+   * The KMS settings member naming the signer of `account`'s key.
+   *
+   * @param account - A delegate account.
+   * @returns `judgeSignerArn` or `panicSignerArn`.
+   */
+  function delegateSignerArnOption(
+    account: Constants.DelegateAccount
+  ): DelegateSignerArnOption {
+    return DelegateReaches[delegatePublicKeyOption(account)].signerArn
+  }
+
+  /**
+   * The IAM principal ARN the KMS settings name as the signer of `account`'s key —
+   * the one principal its key policy lets sign ({@link delegateSignerArnOption}).
+   *
+   * @param settings - The key-custody settings (a `ClusterConfig` is one).
+   * @param account - A delegate account.
+   * @returns The signer's ARN.
+   * @throws When the KMS settings name none.
+   */
+  export function assertDelegateSignerArn(
+    settings: KeyCustodySettings,
+    account: Constants.DelegateAccount
+  ): string {
+    const option = delegateSignerArnOption(account),
+      signerArn = settings.signatureProvider.kms?.[option]
+    Assert.ok(
+      signerArn != null,
+      `creating ${account}'s KMS key needs signatureProvider.kms.${option}: its key policy grants kms:Sign to that principal alone`
+    )
+    return signerArn
   }
 
   /**
@@ -1024,7 +1072,8 @@ export namespace ClusterConfigProvider {
    *   parses whatever spelling the caller used, or `null` when none was named.
    * @throws When the key is not a public key or is a BLS key, which cannot sign a
    *   transaction, or when external mode names the development key (under either
-   *   type its private key signs for) or, without KMS settings, names none.
+   *   type its private key signs for), or names none without KMS settings or without
+   *   the delegate's KMS signer ARN.
    */
   function resolveDelegatePublicKey(
     options: ClusterBuildOptions,
@@ -1032,11 +1081,15 @@ export namespace ClusterConfigProvider {
     signatureProvider: ClusterSignatureProviderConfig
   ): string {
     const { [optionKey]: publicKey = null, externalOutpostConfig } = options,
-      { account, holds, acts } = DelegateReaches[optionKey]
+      { account, holds, acts, signerArn } = DelegateReaches[optionKey]
     if (publicKey == null) {
       Assert.ok(
         externalOutpostConfig == null || signatureProvider.kms != null,
         `${optionKey} is required with externalOutpostConfig without signatureProvider.kms: ${account} ${holds}, so a deployed cluster must name the key that holds it or custody one in KMS.`
+      )
+      Assert.ok(
+        externalOutpostConfig == null || signatureProvider.kms?.[signerArn] != null,
+        `signatureProvider.kms.${signerArn} is required with externalOutpostConfig when ${optionKey} names no key: ${account} ${holds}, so its KMS key policy must name the one principal that may sign with it.`
       )
       return null
     }
@@ -1144,6 +1197,13 @@ export namespace ClusterConfigProvider {
         kms.awsKeyAliasPattern.includes(placeholder)
       ),
       `signatureProvider.kms.awsKeyAliasPattern must carry ${KMSAliasRequiredPlaceholders.join(" and ")} — one alias per operator per custodied curve (got "${kms.awsKeyAliasPattern}")`
+    )
+    DelegateSignerArnOptions.forEach(
+      option =>
+        Assert.ok(
+          kms[option] == null || AWSPrincipalArnPattern.test(kms[option]),
+          `signatureProvider.kms.${option} must be an IAM principal ARN (arn:<partition>:iam::<account>:root, role/… or user/…) — got "${kms[option]}"`
+        )
     )
     return { ...kms, keyTypes }
   }
