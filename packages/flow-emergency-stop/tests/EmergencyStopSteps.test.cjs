@@ -463,6 +463,26 @@ test("probe mismatch identity rejects wrong token, kind or admitted epoch", () =
     )
 })
 
+test("a yield report's mismatch matches its token, kind, sequence and custody", () => {
+  const report = { sequence: 4n, totalSyndicated: 112600350001n },
+    valid = {
+      token_code: "LIQSOL",
+      kind: "YIELD",
+      sequence: "4",
+      reported: "112600350001"
+    }
+  EmergencyStopSteps.assertYieldReportMismatch(valid, report)
+  for (const wrong of [
+    { token_code: "LIQETH" },
+    { kind: "SYNDICATION" },
+    { sequence: "3" },
+    { reported: "112600350000" }
+  ])
+    Assert.throws(() =>
+      EmergencyStopSteps.assertYieldReportMismatch({ ...valid, ...wrong }, report)
+    )
+})
+
 test("frozen pending payment requires the exact Solana error code", async () => {
   const ctx = context()
   ctx.outputs.set(Constants.Pending, { requestId: 23n })

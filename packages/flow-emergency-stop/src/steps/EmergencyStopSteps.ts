@@ -6,7 +6,7 @@ import { promisify, stripVTControlCharacters } from "node:util"
 
 import { BN } from "@coral-xyz/anchor"
 import { ComputeBudgetProgram } from "@solana/web3.js"
-import { ChainKind } from "@wireio/opp-typescript-models"
+import { ChainKind, LIQYield } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
 import { NestedError } from "@wireio/shared"
 import { match } from "ts-pattern"
@@ -456,6 +456,28 @@ export namespace EmergencyStopSteps {
       )
     )
     Assert.strictEqual(BigInt(row.epoch_index), BigInt(epoch))
+  }
+  /**
+   * Identify a Solana yield report that replaced the probe's mismatch row: `sysio.synd` keeps one row per chain and
+   * token and replaces it with each later shortfall report, so the row holds the report's sequence and custody.
+   *
+   * @param row - The mismatch row.
+   * @param report - The `LIQ_YIELD` attestation whose sequence the row holds.
+   */
+  export function assertYieldReportMismatch(
+    row: SysioContracts.SysioSyndMismatchRowType,
+    report: LIQYield
+  ): void {
+    Assert.strictEqual(row.token_code, SyndicationScenario.Token)
+    Assert.ok(
+      matchesProtoEnum(
+        row.kind,
+        SysioContracts.SysioSyndItemKind,
+        SysioContracts.SysioSyndItemKind.YIELD
+      )
+    )
+    Assert.strictEqual(BigInt(row.sequence), report.sequence)
+    Assert.strictEqual(BigInt(row.reported), report.totalSyndicated)
   }
   /**
    * Whether `sysio.msgch::envlog` holds a Solana → depot envelope accepted after the row `afterId`
