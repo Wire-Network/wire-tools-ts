@@ -21,7 +21,7 @@ contracts deployed, and `solana-test-validator` with all four wire-solana progra
 sudo apt-get update
 sudo apt-get install -y \
     build-essential binutils ccache cmake ninja-build pkg-config \
-    clang-18 libclang-18-dev llvm-18 libstdc++-14-dev \
+    libstdc++-14-dev \
     autoconf autoconf-archive automake libtool \
     curl git gnupg ca-certificates \
     doxygen fish golang \
@@ -34,9 +34,8 @@ sudo apt-get install -y \
 
 `openjdk-21-jre-headless` runs the ANTLR parser generator of wire-sysio's query engine plugin at build time.
 
-Install the matching LLVM, Clang, and LLD 23.1 packages for the CDT source build
-from the [LLVM APT repository](https://apt.llvm.org/). Sysio uses the Clang 18
-packages from the preceding step.
+Install the native Clang 23 compiler and CDT's LLVM and LLD 23.1 build
+dependencies from the [LLVM APT repository](https://apt.llvm.org/).
 
 ```bash
 . /etc/os-release
@@ -47,7 +46,7 @@ printf 'deb [signed-by=/usr/share/keyrings/apt-llvm.asc] https://apt.llvm.org/%s
   "$VERSION_CODENAME" "$suite" | sudo tee /etc/apt/sources.list.d/apt-llvm.list >/dev/null
 sudo apt-get update
 sudo apt-get install -y -t "$suite" \
-  clang-23 llvm-23-dev libclang-23-dev libclang-rt-23-dev lld-23 patchelf
+  clang-23 clang-tools-23 llvm-23-dev libclang-23-dev libclang-rt-23-dev lld-23 patchelf
 ```
 
 ### 1.2 Toolchains (one-time)
@@ -96,7 +95,6 @@ solana --version   # 4.2.0 ... Agave
 anchor --version   # anchor-cli 0.31.0
 node --version     # must be >= 24.9
 pnpm --version     # 10.x
-clang-18 --version
 clang-23 --version
 llvm-config-23 --version
 wasm-ld-23 --version
@@ -148,8 +146,8 @@ preparation refuses a build failing either check before any operator daemon star
 
 ```bash
 export WIRE_ROOT="$HOME/ext"        # parent directory of all repos — adjust if different
-export CC=/usr/bin/clang-18
-export CXX=/usr/bin/clang++-18
+export CC=/usr/bin/clang-23
+export CXX=/usr/bin/clang++-23
 # Strip any linuxbrew paths to prevent library conflicts
 export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v linuxbrew | tr '\n' ':' | sed 's/:$//')
 # Keep a few cores free so 4GB-per-file compilation units don't OOM
