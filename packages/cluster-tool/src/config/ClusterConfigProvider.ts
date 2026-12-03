@@ -3,8 +3,8 @@ import Fs from "node:fs"
 import { promises as Fsp } from "node:fs"
 import Path from "node:path"
 import {
-  AWSPrincipalArnPattern,
   BindConfigSchemaCodec,
+  IAMRoleOrUserArnPattern,
   BindOptionsSchema,
   ClusterConfigSchemaCodec,
   ClusterDeploymentKind,
@@ -951,7 +951,7 @@ export namespace ClusterConfigProvider {
   } as const satisfies Partial<Record<keyof ClusterBuildOptions, DelegateReach>>
 
   /** A {@link ClusterBuildOptions} member naming a delegate account's key (`judgePublicKey`, `panicPublicKey`). */
-  type DelegatePublicKeyOption = keyof typeof DelegateReaches
+  export type DelegatePublicKeyOption = keyof typeof DelegateReaches
 
   /** The KMS settings members naming a delegate key's signer. */
   const DelegateSignerArnOptions = [
@@ -961,6 +961,12 @@ export namespace ClusterConfigProvider {
 
   /** A KMS settings member naming a delegate key's signer (`judgeSignerArn`, `panicSignerArn`). */
   type DelegateSignerArnOption = (typeof DelegateSignerArnOptions)[number]
+
+  /** The KMS settings member naming the delegate keys' administrator. */
+  const DelegateKeyAdminArnOption = "delegateKeyAdminArn" satisfies keyof AWSKMSSignatureProviderOptions
+
+  /** Every KMS settings member naming a delegate key principal. */
+  const DelegateKeyArnOptions = [...DelegateSignerArnOptions, DelegateKeyAdminArnOption]
 
   /** Every {@link DelegatePublicKeyOption}. */
   const DelegatePublicKeyOptions = Object.keys(
@@ -1014,9 +1020,26 @@ export namespace ClusterConfigProvider {
       signerArn = settings.signatureProvider.kms?.[option]
     Assert.ok(
       signerArn != null,
-      `creating ${account}'s KMS key needs signatureProvider.kms.${option}: its key policy grants kms:Sign to that principal alone`
+      `${account}'s KMS key needs signatureProvider.kms.${option}: its key policy lets that principal alone sign with it`
     )
     return signerArn
+  }
+
+  /**
+   * The IAM role or user the KMS settings name as the delegate keys' administrator —
+   * the one principal their key policy lets administer them.
+   *
+   * @param settings - The key-custody settings (a `ClusterConfig` is one).
+   * @returns The administrator's ARN.
+   * @throws When the KMS settings name none.
+   */
+  export function assertDelegateKeyAdminArn(settings: KeyCustodySettings): string {
+    const adminArn = settings.signatureProvider.kms?.[DelegateKeyAdminArnOption]
+    Assert.ok(
+      adminArn != null,
+      `a delegate account's KMS key needs signatureProvider.kms.${DelegateKeyAdminArnOption}: its key policy lets that principal alone administer it`
+    )
+    return adminArn
   }
 
   /**
@@ -1049,7 +1072,7 @@ export namespace ClusterConfigProvider {
    * @param account - A delegate account.
    * @returns Its {@link DelegatePublicKeyOption}.
    */
-  function delegatePublicKeyOption(
+  export function delegatePublicKeyOption(
     account: Constants.DelegateAccount
   ): DelegatePublicKeyOption {
     return DelegatePublicKeyOptions.find(
@@ -1073,7 +1096,7 @@ export namespace ClusterConfigProvider {
    * @throws When the key is not a public key or is a BLS key, which cannot sign a
    *   transaction, or when external mode names the development key (under either
    *   type its private key signs for), or names none without KMS settings or without
-   *   the delegate's KMS signer ARN.
+   *   the delegate's KMS signer and admin ARNs.
    */
   function resolveDelegatePublicKey(
     options: ClusterBuildOptions,
@@ -1087,9 +1110,11 @@ export namespace ClusterConfigProvider {
         externalOutpostConfig == null || signatureProvider.kms != null,
         `${optionKey} is required with externalOutpostConfig without signatureProvider.kms: ${account} ${holds}, so a deployed cluster must name the key that holds it or custody one in KMS.`
       )
-      Assert.ok(
-        externalOutpostConfig == null || signatureProvider.kms?.[signerArn] != null,
-        `signatureProvider.kms.${signerArn} is required with externalOutpostConfig when ${optionKey} names no key: ${account} ${holds}, so its KMS key policy must name the one principal that may sign with it.`
+      ;[signerArn, DelegateKeyAdminArnOption].forEach(option =>
+        Assert.ok(
+          externalOutpostConfig == null || signatureProvider.kms?.[option] != null,
+          `signatureProvider.kms.${option} is required with externalOutpostConfig when ${optionKey} names no key: ${account} ${holds}, so its KMS key policy must name the one principal that signs with it and the one that administers it.`
+        )
       )
       return null
     }
@@ -1198,11 +1223,11 @@ export namespace ClusterConfigProvider {
       ),
       `signatureProvider.kms.awsKeyAliasPattern must carry ${KMSAliasRequiredPlaceholders.join(" and ")} — one alias per operator per custodied curve (got "${kms.awsKeyAliasPattern}")`
     )
-    DelegateSignerArnOptions.forEach(
+    DelegateKeyArnOptions.forEach(
       option =>
         Assert.ok(
-          kms[option] == null || AWSPrincipalArnPattern.test(kms[option]),
-          `signatureProvider.kms.${option} must be an IAM principal ARN (arn:<partition>:iam::<account>:root, role/… or user/…) — got "${kms[option]}"`
+          kms[option] == null || IAMRoleOrUserArnPattern.test(kms[option]),
+          `signatureProvider.kms.${option} must be an IAM role or user ARN (arn:<partition>:iam::<account>:role/… or user/…) — got "${kms[option]}"`
         )
     )
     return { ...kms, keyTypes }

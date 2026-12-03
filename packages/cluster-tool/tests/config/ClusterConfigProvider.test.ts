@@ -82,6 +82,8 @@ function fixtureSSMOptions(): ClusterBuildOptions {
 const FixtureJudgeSignerArn = "arn:aws:iam::123456789012:role/wire-judge-signer"
 /** The role the KMS fixture names as `andon.panic`'s signer. */
 const FixturePanicSignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+/** The role the KMS fixture names as the delegate keys' administrator. */
+const FixtureDelegateKeyAdminArn = "arn:aws:iam::123456789012:role/wire-governance-admin"
 
 /**
  * {@link fixtureSSMOptions} with KMS settings custodying only the outpost curves (a
@@ -102,6 +104,7 @@ function fixtureKMSOptions(
         keyTypes: [KeyType.EM, KeyType.ED],
         judgeSignerArn: FixtureJudgeSignerArn,
         panicSignerArn: FixturePanicSignerArn,
+        delegateKeyAdminArn: FixtureDelegateKeyAdminArn,
         ...kms
       }
     }
@@ -2066,6 +2069,18 @@ describe("ClusterConfigProvider", () => {
         )
       })
 
+      it("refuses an external KMS build that names neither the key nor the delegate keys' admin", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            externalOptions(fixtureKMSOptions({ delegateKeyAdminArn: undefined }))
+          )
+        ).rejects.toThrow(
+          new RegExp(
+            `signatureProvider\\.kms\\.delegateKeyAdminArn is required with externalOutpostConfig when ${optionKey} names no key`
+          )
+        )
+      })
+
       it("accepts an external KMS build that names the key but no signer", async () => {
         const config = await ClusterConfigProvider.resolve(
           externalOptions({
@@ -2076,13 +2091,18 @@ describe("ClusterConfigProvider", () => {
         expect(config[optionKey]).toBe(publicKey)
       })
 
-      it("refuses a signer that is not an IAM principal ARN", async () => {
-        await expect(
-          ClusterConfigProvider.resolve(
-            localOptions(fixtureKMSOptions({ [signerArnOption]: "wire-signer" }))
+      it.each([
+        ["no ARN", "wire-signer"],
+        ["an account root", "arn:aws:iam::123456789012:root"]
+      ])("refuses a signer or admin that is %s", async (_case, arn) => {
+        await Promise.all(
+          [signerArnOption, "delegateKeyAdminArn"].map(option =>
+            expect(
+              ClusterConfigProvider.resolve(localOptions(fixtureKMSOptions({ [option]: arn })))
+            ).rejects.toThrow(
+              new RegExp(`signatureProvider\\.kms\\.${option} must be an IAM role or user ARN`)
+            )
           )
-        ).rejects.toThrow(
-          new RegExp(`signatureProvider\\.kms\\.${signerArnOption} must be an IAM principal ARN`)
         )
       })
 

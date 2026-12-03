@@ -31,6 +31,7 @@ import { ClusterConfigProvider } from "../../config/ClusterConfigProvider.js"
 import { KMSClientProvider } from "../../config/KMSClientProvider.js"
 import { NodeConfig, NodeRole } from "../../config/NodeConfig.js"
 import { SSMClientProvider } from "../../config/SSMClientProvider.js"
+import { STSClientProvider } from "../../config/STSClientProvider.js"
 import { getLogger } from "../../logging/Logger.js"
 import { Report } from "../../report/Report.js"
 import { StepExtraRecorder } from "../../report/tools/StepExtraRecorder.js"
@@ -289,7 +290,7 @@ export namespace KeySteps {
       ),
       adopted = await match(source?.type)
         .with(SignatureProviderType.KMS, () =>
-          adoptKMSKey(source, account, keyType)
+          adoptKMSKey(settings, source, account, keyType)
         )
         .with(SignatureProviderType.SSM, () =>
           adoptSSMKey(settings, source, account, keyType)
@@ -356,8 +357,11 @@ export namespace KeySteps {
     signal: AbortSignal
   ): Promise<void> {
     signal.throwIfAborted()
-    const { account } = input,
-      wire = await adoptOrCreateSignatureProviderKey(
+    const { account } = input
+    // Adopting and creating both need the principals the key policy names.
+    ClusterConfigProvider.assertDelegateKeyAdminArn(ctx.config)
+    ClusterConfigProvider.assertDelegateSignerArn(ctx.config, account)
+    const wire = await adoptOrCreateSignatureProviderKey(
         ctx.config,
         KeyType.K1,
         account,
@@ -472,6 +476,7 @@ export namespace KeySteps {
    * `kms.version` alias segment mints as a new generation.
    */
   async function adoptKMSKey(
+    settings: KeyCustodySettings,
     source: KeyGenerator.SignatureProviderSource,
     account: string,
     keyType: KeyType
@@ -483,6 +488,9 @@ export namespace KeySteps {
         assertKMSCustodiableKeyType(keyType, account)
       )
     if (existing == null) return null
+    if (Constants.isDelegateAccount(account)) {
+      await assertDelegateKeyPolicy(settings, source, account, existing.keyArn)
+    }
     log.info(
       `[keys] adopting the existing ${KeyType[keyType]} key for ${account} from KMS ${awsKmsRegion}:${awsKmsKeyId} (${existing.keyArn}) — NOT regenerating`
     )
@@ -503,6 +511,30 @@ export namespace KeySteps {
       }
     )
     return kmsKeyPair(existing, source)
+  }
+
+  /**
+   * Refuse to adopt a delegate account's KMS key unless its key policy is exactly
+   * the one {@link createKMSKey} would set (`KMSClientProvider.delegateKeyPolicy` for
+   * the key's own account and the configured admin and signer): any other policy,
+   * AWS's default included, may let some other principal sign or change who signs.
+   */
+  async function assertDelegateKeyPolicy(
+    settings: KeyCustodySettings,
+    source: KeyGenerator.SignatureProviderSource,
+    account: Constants.DelegateAccount,
+    keyArn: string
+  ): Promise<void> {
+    const expected = KMSClientProvider.delegateKeyPolicy(
+        KMSClientProvider.keyAccountOf(keyArn),
+        ClusterConfigProvider.assertDelegateKeyAdminArn(settings),
+        ClusterConfigProvider.assertDelegateSignerArn(settings, account)
+      ),
+      actual = await KMSClientProvider.getKeyPolicy(source.awsKmsRegion, keyArn)
+    Assert.ok(
+      KMSClientProvider.isSameKeyPolicy(actual, expected),
+      `KeySteps: ${account}'s KMS key behind ${source.awsKmsKeyId} (${keyArn}) carries a key policy other than the one create sets for the configured admin and signer, so another principal may sign with it or change who does — set that policy on the key, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`
+    )
   }
 
   /**
@@ -549,10 +581,12 @@ export namespace KeySteps {
         kms.version != null
           ? [{ TagKey: PlatformVersionTagKey, TagValue: kms.version }]
           : [],
-      // A delegate's key is signed by its configured signer alone; every other key keeps
-      // AWS's default policy.
+      // A delegate's key is administered by its configured admin and signed by its
+      // configured signer alone; every other key keeps AWS's default policy.
       policy = Constants.isDelegateAccount(account)
         ? KMSClientProvider.delegateKeyPolicy(
+            await STSClientProvider.callerAccount(awsKmsRegion),
+            ClusterConfigProvider.assertDelegateKeyAdminArn(settings),
             ClusterConfigProvider.assertDelegateSignerArn(settings, account)
           )
         : null,

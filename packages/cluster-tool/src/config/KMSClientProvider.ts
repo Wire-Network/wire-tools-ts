@@ -1,7 +1,7 @@
 import Assert from "node:assert"
 import { asOption } from "@3fv/prelude-ts"
 import { ethers } from "ethers"
-import { identity } from "lodash"
+import { castArray, identity, isEqual, isPlainObject, mapValues, sortBy } from "lodash"
 import {
   PublicKey as SolanaPublicKey,
   Transaction,
@@ -19,7 +19,7 @@ import {
 } from "@wireio/sdk-core"
 import { Deferred, getLogger, NestedError } from "@wireio/shared"
 import {
-  AWSPrincipalArnPattern,
+  IAMRoleOrUserArnPattern,
   type KMSCustodiedKeyType
 } from "@wireio/cluster-tool-shared"
 import type { KeySpec, KMSClient, Tag } from "@aws-sdk/client-kms"
@@ -135,16 +135,26 @@ export namespace KMSClientProvider {
    */
   export const MultiRegionKeyIdPrefix = "mrk-"
 
-  /** The resource of an account-root principal ARN (`…:root`). */
-  const RootPrincipalSuffix = ":root"
-
   /** The IAM policy language version every key policy carries. */
   export const PolicyVersion = "2012-10-17"
 
+  /** The name of a KMS key's one key policy (`GetKeyPolicy` / `PutKeyPolicy`). */
+  export const DefaultKeyPolicyName = "default"
+
   /**
-   * What the account root may do with a key {@link delegateKeyPolicy} scopes:
-   * administer it, bind its alias and read its public key, through IAM. Never
-   * `kms:Sign`, and never `kms:CreateGrant`, which could hand `kms:Sign` on.
+   * What the key's own account may do with a delegate key, through IAM: read it,
+   * read its policy, and bind its alias. Nothing that changes who signs.
+   */
+  export const KeyAccountActions = [
+    "kms:DescribeKey",
+    "kms:GetPublicKey",
+    "kms:GetKeyPolicy",
+    "kms:CreateAlias"
+  ] as const
+
+  /**
+   * What a delegate key's administrator may do. Never `kms:Sign`, and never
+   * `kms:CreateGrant`, which could hand `kms:Sign` on.
    */
   export const KeyAdministrationActions = [
     "kms:CreateAlias",
@@ -176,35 +186,53 @@ export namespace KMSClientProvider {
     "kms:DescribeKey"
   ] as const
 
+  /** An AWS account a key belongs to (`STSClientProvider.Account`'s shape). */
+  export interface KeyAccount {
+    /** The ARN partition (`aws`, `aws-us-gov`, …). */
+    readonly partition: string
+    /** The 12-digit account id. */
+    readonly accountId: string
+  }
+
   /**
-   * The key policy of a key only `signerArn` may sign with: the account root (of
-   * the signer's account, the key's) administers the key through IAM, so an IAM
-   * grant of `kms:Sign` on `key/*` does not reach it, and `signerArn` alone may
-   * sign. Keeping `kms:PutKeyPolicy` with the root satisfies `CreateKey`'s
-   * lockout check for a caller IAM lets put a key policy.
+   * The key policy of a delegate key: the key's own account root may only read the
+   * key and bind its alias through IAM ({@link KeyAccountActions}), so no IAM grant
+   * reaches `kms:Sign` or the policy itself; `adminArn` alone administers it and
+   * `signerArn` alone signs with it. Either may live in another account.
    *
-   * @param signerArn - The IAM role or user that may sign ({@link AWSPrincipalArnPattern}).
+   * @param keyAccount - The account the key belongs to.
+   * @param adminArn - The IAM role or user that administers it ({@link IAMRoleOrUserArnPattern}).
+   * @param signerArn - The IAM role or user that signs with it.
    * @returns The policy document, as `CreateKey` takes it.
-   * @throws When `signerArn` is not an IAM principal ARN, or is an account root, which
-   *   would let every IAM grant of `kms:Sign` sign.
+   * @throws When either ARN is not an IAM role or user ARN.
    */
-  export function delegateKeyPolicy(signerArn: string): string {
-    const [, partition, accountId] = AWSPrincipalArnPattern.exec(signerArn) ?? []
-    Assert.ok(
-      partition != null && accountId != null,
-      `KMSClientProvider: ${signerArn} is not an IAM principal ARN`
-    )
-    Assert.ok(
-      !signerArn.endsWith(RootPrincipalSuffix),
-      `KMSClientProvider: ${signerArn} is an account root; as a key's signer it would let every IAM grant of kms:Sign sign — name a role or user`
+  export function delegateKeyPolicy(
+    keyAccount: KeyAccount,
+    adminArn: string,
+    signerArn: string
+  ): string {
+    ;[adminArn, signerArn].forEach(principalArn =>
+      Assert.ok(
+        IAMRoleOrUserArnPattern.test(principalArn),
+        `KMSClientProvider: ${principalArn} is not an IAM role or user ARN; a delegate key's policy names a role or user, never an account root`
+      )
     )
     return JSON.stringify({
       Version: PolicyVersion,
       Statement: [
         {
-          Sid: "AccountAdministersTheKeyWithoutSigning",
+          Sid: "KeyAccountReadsTheKey",
           Effect: "Allow",
-          Principal: { AWS: `arn:${partition}:iam::${accountId}${RootPrincipalSuffix}` },
+          Principal: {
+            AWS: `${ArnPrefix}${keyAccount.partition}:iam::${keyAccount.accountId}:root`
+          },
+          Action: [...KeyAccountActions],
+          Resource: "*"
+        },
+        {
+          Sid: "AdminAdministersTheKey",
+          Effect: "Allow",
+          Principal: { AWS: adminArn },
           Action: [...KeyAdministrationActions],
           Resource: "*"
         },
@@ -218,10 +246,101 @@ export namespace KMSClientProvider {
       ]
     })
   }
+
+  /**
+   * Whether two key policy documents grant the same: equal once every statement's
+   * principals, actions and resources are sorted and the statements are sorted, so
+   * neither list order nor a single value spelled without its array changes the
+   * answer. Any other difference (an extra statement, a condition, `NotAction`)
+   * makes them differ.
+   *
+   * @param left - One policy document (JSON).
+   * @param right - The other.
+   * @returns True when they grant the same.
+   */
+  export function isSameKeyPolicy(left: string, right: string): boolean {
+    return isEqual(normalizeKeyPolicy(left), normalizeKeyPolicy(right))
+  }
+
+  /** A key policy document parsed and put in a canonical order ({@link isSameKeyPolicy}). */
+  function normalizeKeyPolicy(policy: string): Record<string, unknown> {
+    const document = JSON.parse(policy) as Record<string, unknown>,
+      statements = castArray(document.Statement).map(statement =>
+        normalizeStatement(statement as Record<string, unknown>)
+      )
+    return {
+      ...document,
+      Statement: sortBy(statements, statement => JSON.stringify(statement))
+    }
+  }
+
+  /** One statement with its principal, action and resource lists sorted. */
+  function normalizeStatement(
+    statement: Record<string, unknown>
+  ): Record<string, unknown> {
+    const principal = statement.Principal as Record<string, unknown>
+    return {
+      ...statement,
+      ...(isPlainObject(principal)
+        ? { Principal: mapValues(principal, value => sortedList(value)) }
+        : {}),
+      ...(statement.Action != null ? { Action: sortedList(statement.Action) } : {}),
+      ...(statement.Resource != null ? { Resource: sortedList(statement.Resource) } : {})
+    }
+  }
+
+  /** A policy value that may be one string or a list of them, as a sorted list. */
+  function sortedList(value: unknown): string[] {
+    return castArray(value as string | string[]).map(String).sort()
+  }
+
+  /**
+   * The account a KMS key ARN belongs to (`arn:<partition>:kms:<region>:<account>:key/…`).
+   *
+   * @param keyArn - A KMS key ARN.
+   * @returns Its partition and account.
+   * @throws When `keyArn` is not an ARN.
+   */
+  export function keyAccountOf(keyArn: string): KeyAccount {
+    const fields = keyArn.split(ArnFieldSeparator)
+    Assert.ok(
+      keyArn.startsWith(ArnPrefix) && fields.length > ArnResourceFieldIndex,
+      `KMSClientProvider: ${keyArn} is not a KMS key ARN`
+    )
+    return {
+      partition: fields[ArnPartitionFieldIndex],
+      accountId: fields[ArnAccountFieldIndex]
+    }
+  }
+
+  /**
+   * The key policy of the key `keyId` names (`GetKeyPolicy`, policy `default`).
+   *
+   * @param region - The key's region.
+   * @param keyId - The key's id or ARN (`GetKeyPolicy` takes no alias).
+   * @returns The policy document (JSON).
+   */
+  export async function getKeyPolicy(region: string, keyId: string): Promise<string> {
+    const kms = await importKMSModule(),
+      client = await kmsClientForRegion(region),
+      { Policy: policy } = await client.send(
+        new kms.GetKeyPolicyCommand({ KeyId: keyId, PolicyName: DefaultKeyPolicyName })
+      )
+    Assert.ok(
+      policy != null,
+      `KMSClientProvider: GetKeyPolicy for ${keyId} in ${region} returned no policy`
+    )
+    return policy
+  }
+
   /** The scheme every AWS ARN starts with. */
   const ArnPrefix = "arn:"
   /** The field separator of an ARN (`arn:partition:service:region:account:resource`). */
   const ArnFieldSeparator = ":"
+  /** The ARN field holding the partition (`aws`, `aws-us-gov`, …). */
+  const ArnPartitionFieldIndex = 1
+  /** The ARN field holding the account id. */
+  const ArnAccountFieldIndex = 4
   /** The ARN field holding the resource — `key/<id>` for a key, `alias/<name>` for an alias. */
   const ArnResourceFieldIndex = 5
   /** The resource prefix of a KEY ARN (`…:key/<id>`); an alias ARN carries `alias/` there instead. */
@@ -759,7 +878,8 @@ export namespace KMSClientProvider {
    * @param keyType - The curve the key signs for.
    * @param description - The key's KMS description (what it is for).
    * @param tags - Tags applied at creation (omit for none).
-   * @param policy - The key policy ({@link delegateKeyPolicy}); omit for AWS's default.
+   * @param policy - The key policy ({@link delegateKeyPolicy}), created past the lockout
+   *   check; omit for AWS's default.
    * @returns The new key's public identity.
    */
   export async function createKey(
@@ -781,7 +901,11 @@ export namespace KMSClientProvider {
           // A multi-Region PRIMARY, unconditionally — replicable later, never convertible.
           MultiRegion: true,
           ...(tags.length > 0 ? { Tags: [...tags] } : {}),
-          ...(policy != null ? { Policy: policy } : {})
+          // A delegate key's policy deliberately leaves the caller no kms:PutKeyPolicy:
+          // it is not the key's administrator, so the lockout check would refuse the key.
+          ...(policy != null
+            ? { Policy: policy, BypassPolicyLockoutSafetyCheck: true }
+            : {})
         })
       ),
       keyArn = created.KeyMetadata?.Arn

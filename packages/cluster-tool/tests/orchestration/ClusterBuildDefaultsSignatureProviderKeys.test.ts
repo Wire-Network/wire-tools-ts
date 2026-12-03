@@ -118,7 +118,7 @@ describe("ClusterBuildDefaults — SSM signature-provider key-publication gating
     }
   }
 
-  /** {@link ssmOptions} with KMS settings for the outpost curves, naming both delegates' signers. */
+  /** {@link ssmOptions} with KMS settings for the outpost curves, naming the delegates' signers and admin. */
   function kmsOptions(): ClusterBuildOptions {
     const ssm = ssmOptions()
     return {
@@ -130,7 +130,8 @@ describe("ClusterBuildDefaults — SSM signature-provider key-publication gating
           awsRegion: "us-east-1",
           keyTypes: [KeyType.EM, KeyType.ED],
           judgeSignerArn: "arn:aws:iam::123456789012:role/wire-judge-signer",
-          panicSignerArn: "arn:aws:iam::123456789012:role/wire-panic-signer"
+          panicSignerArn: "arn:aws:iam::123456789012:role/wire-panic-signer",
+          delegateKeyAdminArn: "arn:aws:iam::123456789012:role/wire-governance-admin"
         }
       }
     }

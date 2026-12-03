@@ -405,8 +405,9 @@ against already-deployed REMOTE ETH+SOL outposts — see "`create` against exter
 outposts" below), `--judge-public-key <key>` (the key on `bond.judge`'s `owner` and
 `active`, whose holder rules `sysio.bond` requests also after the governance handoff;
 default a K1 key a KMS cluster adopts or creates in KMS, signed only by
-`signatureProvider.kms.judgeSignerArn`, else the cluster's initial key; required with
-`--external-outpost-config` without KMS (with KMS, the signer ARN is), which
+`signatureProvider.kms.judgeSignerArn` and administered only by `delegateKeyAdminArn`,
+else the cluster's initial key; required with `--external-outpost-config` without KMS
+(with KMS, the signer and admin ARNs are), which
 refuses the development key), `--panic-public-key <key>` (the key on `andon.panic`'s
 `owner` and `active`, whose holder pulls and clears the depot emergency stop also after
 the governance handoff; same default with `panicSignerArn`, requirement and refusal),

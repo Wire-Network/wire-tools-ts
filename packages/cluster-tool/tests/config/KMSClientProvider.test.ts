@@ -48,7 +48,10 @@ jest.mock("@aws-sdk/client-kms", () => ({
     .mockImplementation((input: unknown) => ({ kind: "CreateAlias", input })),
   SignCommand: jest
     .fn()
-    .mockImplementation((input: unknown) => ({ kind: "Sign", input }))
+    .mockImplementation((input: unknown) => ({ kind: "Sign", input })),
+  GetKeyPolicyCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "GetKeyPolicy", input }))
 }))
 
 /** One captured command: its kind + the input its constructor received. */
@@ -625,17 +628,30 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
   })
 
   describe("delegateKeyPolicy", () => {
-    /** The role a delegate key's signer is. */
-    const SignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+    /** The account the key belongs to. */
+    const KeyAccount = { partition: "aws", accountId: "111111111111" }
+    /** The governance admin role, in another account. */
+    const AdminArn = "arn:aws:iam::222222222222:role/wire-governance-admin"
+    /** The panic key's signer, in a third account. */
+    const SignerArn = "arn:aws:iam::333333333333:role/wire-panic-signer"
 
-    it("lets the signer's account root administer the key without signing, and the signer alone sign", () => {
-      expect(JSON.parse(KMSClientProvider.delegateKeyPolicy(SignerArn))).toEqual({
+    it("lets the key's account only read the key and bind its alias, the admin alone administer it and the signer alone sign — across accounts", () => {
+      expect(
+        JSON.parse(KMSClientProvider.delegateKeyPolicy(KeyAccount, AdminArn, SignerArn))
+      ).toEqual({
         Version: "2012-10-17",
         Statement: [
           {
-            Sid: "AccountAdministersTheKeyWithoutSigning",
+            Sid: "KeyAccountReadsTheKey",
             Effect: "Allow",
-            Principal: { AWS: "arn:aws:iam::123456789012:root" },
+            Principal: { AWS: "arn:aws:iam::111111111111:root" },
+            Action: ["kms:DescribeKey", "kms:GetPublicKey", "kms:GetKeyPolicy", "kms:CreateAlias"],
+            Resource: "*"
+          },
+          {
+            Sid: "AdminAdministersTheKey",
+            Effect: "Allow",
+            Principal: { AWS: AdminArn },
             Action: [...KMSClientProvider.KeyAdministrationActions],
             Resource: "*"
           },
@@ -650,28 +666,102 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       })
     })
 
-    it("never lets the account root sign or grant, and keeps the actions the bootstrap and the lockout check need", () => {
+    it("never lets the key's account or the admin sign, grant or change the policy through the account", () => {
+      expect(KMSClientProvider.KeyAccountActions).not.toContain("kms:Sign")
+      expect(KMSClientProvider.KeyAccountActions).not.toContain("kms:PutKeyPolicy")
+      expect(KMSClientProvider.KeyAccountActions).not.toContain("kms:CreateGrant")
       expect(KMSClientProvider.KeyAdministrationActions).not.toContain("kms:Sign")
       expect(KMSClientProvider.KeyAdministrationActions).not.toContain("kms:CreateGrant")
-      expect(KMSClientProvider.KeyAdministrationActions).toEqual(
-        expect.arrayContaining(["kms:CreateAlias", "kms:GetPublicKey", "kms:PutKeyPolicy"])
-      )
     })
 
-    it("keeps the signer's partition", () => {
+    it("keeps the key account's partition", () => {
       const policy = JSON.parse(
-        KMSClientProvider.delegateKeyPolicy("arn:aws-us-gov:iam::123456789012:user/judge")
+        KMSClientProvider.delegateKeyPolicy(
+          { partition: "aws-us-gov", accountId: "111111111111" },
+          "arn:aws-us-gov:iam::222222222222:user/admin",
+          "arn:aws-us-gov:iam::333333333333:user/judge"
+        )
       )
       expect(policy.Statement[0].Principal).toEqual({
-        AWS: "arn:aws-us-gov:iam::123456789012:root"
+        AWS: "arn:aws-us-gov:iam::111111111111:root"
       })
     })
 
     it.each([
-      ["an account root, which would let every IAM kms:Sign grant sign", "arn:aws:iam::123456789012:root", /is an account root/],
-      ["a value that is no IAM principal ARN", "wire-panic-signer", /is not an IAM principal ARN/]
-    ])("refuses %s", (_case, signerArn, refusal) => {
-      expect(() => KMSClientProvider.delegateKeyPolicy(signerArn)).toThrow(refusal)
+      ["an admin that is an account root", "arn:aws:iam::222222222222:root", SignerArn],
+      ["a signer that is an account root", AdminArn, "arn:aws:iam::333333333333:root"],
+      ["a signer that is no ARN", AdminArn, "wire-panic-signer"]
+    ])("refuses %s", (_case, adminArn, signerArn) => {
+      expect(() =>
+        KMSClientProvider.delegateKeyPolicy(KeyAccount, adminArn, signerArn)
+      ).toThrow(/is not an IAM role or user ARN/)
+    })
+  })
+
+  describe("isSameKeyPolicy", () => {
+    /** The principal of a parsed policy statement. */
+    interface PolicyPrincipal {
+      AWS: string | string[]
+    }
+
+    /** The members of a parsed policy statement the case rewrites. */
+    interface PolicyStatement {
+      Action: string[]
+      Principal: PolicyPrincipal
+    }
+
+    const policy = KMSClientProvider.delegateKeyPolicy(
+      { partition: "aws", accountId: "111111111111" },
+      "arn:aws:iam::222222222222:role/admin",
+      "arn:aws:iam::333333333333:role/signer"
+    )
+
+    it("ignores statement order, action order and a single value spelled without its array", () => {
+      const document = JSON.parse(policy)
+      document.Statement.reverse()
+      document.Statement.forEach((statement: PolicyStatement) => {
+        statement.Action.reverse()
+        statement.Principal.AWS = [statement.Principal.AWS as string]
+      })
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(document, null, 2), policy)).toBe(true)
+    })
+
+    it("tells apart a policy that grants kms:Sign to another principal, or adds a statement", () => {
+      const another = JSON.parse(policy),
+        extra = JSON.parse(policy)
+      another.Statement[2].Principal.AWS = "arn:aws:iam::444444444444:role/someone"
+      extra.Statement.push({
+        Sid: "Everyone",
+        Effect: "Allow",
+        Principal: { AWS: "arn:aws:iam::111111111111:root" },
+        Action: "kms:Sign",
+        Resource: "*"
+      })
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(another), policy)).toBe(false)
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(extra), policy)).toBe(false)
+    })
+  })
+
+  describe("keyAccountOf", () => {
+    it("reads a key ARN's partition and account", () => {
+      expect(KMSClientProvider.keyAccountOf(MultiRegionKeyArn)).toEqual({
+        partition: MultiRegionKeyArn.split(":")[1],
+        accountId: MultiRegionKeyArn.split(":")[4]
+      })
+    })
+
+    it("refuses a value that is no ARN", () => {
+      expect(() => KMSClientProvider.keyAccountOf("mrk-1234")).toThrow(/is not a KMS key ARN/)
+    })
+  })
+
+  describe("getKeyPolicy", () => {
+    it("reads the key's default policy by its ARN", async () => {
+      mockSend.mockResolvedValueOnce({ Policy: "{}" })
+      await expect(KMSClientProvider.getKeyPolicy(Region, MultiRegionKeyArn)).resolves.toBe("{}")
+      expect(sentCommands()).toEqual([
+        { kind: "GetKeyPolicy", input: { KeyId: MultiRegionKeyArn, PolicyName: "default" } }
+      ])
     })
   })
 
@@ -743,15 +833,23 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     it("passes a key policy to CreateKey when given, and none otherwise", async () => {
       const wallet = ethers.Wallet.createRandom(),
         policy = KMSClientProvider.delegateKeyPolicy(
+          { partition: "aws", accountId: "123456789012" },
+          "arn:aws:iam::123456789012:role/wire-governance-admin",
           "arn:aws:iam::123456789012:role/wire-judge-signer"
         )
       answerCreation(wallet)
       await KMSClientProvider.createKey(Region, AliasName, KeyType.K1, "bond.judge owner and active", [], policy)
-      expect(sentCommands()[0].input).toMatchObject({ Policy: policy })
+      // The caller is deliberately not the key's administrator, so the lockout check is bypassed.
+      expect(sentCommands()[0].input).toMatchObject({
+        Policy: policy,
+        BypassPolicyLockoutSafetyCheck: true
+      })
       mockSend.mockReset()
       answerCreation(wallet)
       await KMSClientProvider.createKey(Region, AliasName, KeyType.K1, "batchop.a K1")
-      expect(sentCommands().find(command => command.kind === "CreateKey").input).not.toHaveProperty("Policy")
+      const plain = sentCommands().find(command => command.kind === "CreateKey").input
+      expect(plain).not.toHaveProperty("Policy")
+      expect(plain).not.toHaveProperty("BypassPolicyLockoutSafetyCheck")
     })
 
     it("creates an ECC_NIST_EDWARDS25519 SIGN_VERIFY multi-Region key for an ED key and reads back its 32-byte point", async () => {
