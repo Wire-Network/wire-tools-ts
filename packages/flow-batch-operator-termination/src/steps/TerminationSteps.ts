@@ -10,6 +10,7 @@ import {
 import { SysioContracts } from "@wireio/sdk-core"
 
 import {
+  describeOutpostChains,
   mapOutpostChains,
   OutpostChainCodename,
   OutpostChainCodenames,
@@ -17,6 +18,7 @@ import {
   type PerOutpostChain
 } from "@wireio/cluster-tool-shared"
 import {
+  BatchOperatorSchedule,
   ClusterBuildStep,
   FixedScheduleGroups,
   OperatorDaemonArtifactsKey,
@@ -58,9 +60,13 @@ interface SolanaAccountClient {
   fetch(address: PublicKey): Promise<unknown>
 }
 
-/** The Ethereum inbound cursor advances only after an envelope is accepted. */
+/**
+ * The `OPPInbound` views the flow reads: the inbound cursor, which advances only after an envelope
+ * is accepted, and whether an operator sits in the group the outpost admits for that next epoch.
+ */
 interface EthereumInboundView {
   nextEpochIndex(): Promise<bigint>
+  isActiveOperator(operator: string): Promise<boolean>
 }
 
 /** The Solana outpost configuration's accepted inbound epoch cursor. */
@@ -199,14 +205,7 @@ export namespace TerminationSteps {
   export async function readInboundCursors(
     ctx: ClusterBuildContext
   ): Promise<PerOutpostChain<number>> {
-    const addresses = ctx.outputs.assert(OperatorDaemonArtifactsKey).ethereumAddresses,
-      ethereum = loadOutpostContract<EthereumInboundView>(
-        ctx.config.ethereumPath,
-        addresses,
-        EthereumInboundContract,
-        EthereumInboundAddressPath,
-        ctx.ethereum.provider
-      ),
+    const ethereum = loadEthereumInbound(ctx),
       program = SolanaOutpostProgramTool.loadReadOnlyProgram(ctx.solana.connection, ctx.config.solanaPath),
       configAddress = SolanaOutpostProgramTool.derivePda(
         program.programId,
@@ -221,6 +220,47 @@ export namespace TerminationSteps {
       [OutpostChainCodename.ETHEREUM]: Number(ethereumNext),
       [OutpostChainCodename.SOLANA]: Number((solanaConfig as SolanaOutpostConfigAccount).nextEpochIndex)
     }
+  }
+
+  /**
+   * READ whether each of `accounts` sits in the group the Ethereum outpost admits for the epoch it
+   * expects next (`OPPInbound.isActiveOperator` of the account's Ethereum address): the group the
+   * outpost installed from the depot's `BATCH_OPERATOR_GROUPS`, read off the outpost itself.
+   *
+   * @param ctx - The build context.
+   * @param accounts - The operators' on-chain accounts.
+   * @returns Each account's seat on the Ethereum outpost.
+   * @throws When an account is not a provisioned operator or has no Ethereum key.
+   */
+  export async function readEthereumOutpostSeats(
+    ctx: ClusterBuildContext,
+    accounts: readonly string[]
+  ): Promise<Map<string, boolean>> {
+    const inbound = loadEthereumInbound(ctx),
+      seats = await Promise.all(
+        accounts.map(async account => {
+          const operator = ctx.keyStore.operators.find(entry => entry.account === account)
+          Assert.ok(operator?.ethereum != null, `no provisioned Ethereum key for operator ${account}`)
+          return [account, await inbound.isActiveOperator(operator.ethereum.address)] as const
+        })
+      )
+    return new Map(seats)
+  }
+
+  /**
+   * The Ethereum outpost's `OPPInbound`, read-only over the run's provider.
+   *
+   * @param ctx - The build context.
+   * @returns The contract's views.
+   */
+  function loadEthereumInbound(ctx: ClusterBuildContext): EthereumInboundView {
+    return loadOutpostContract<EthereumInboundView>(
+      ctx.config.ethereumPath,
+      ctx.outputs.assert(OperatorDaemonArtifactsKey).ethereumAddresses,
+      EthereumInboundContract,
+      EthereumInboundAddressPath,
+      ctx.ethereum.provider
+    )
   }
 
   // ── Checks (pure over the rows the verify Steps read) ─────────────────────
@@ -399,6 +439,121 @@ export namespace TerminationSteps {
           Constants.PostEvictionEpochs + Constants.FinalEnvelopeEpochs
         )
       )
+    )
+  }
+
+  /**
+   * Whether the missed chain's outpost has installed the replacement group — pure: the depot's group
+   * on duty is non-empty and leaves the evicted operator out, the outpost seats every member of it,
+   * and no longer seats the evicted operator. The depot ships `BATCH_OPERATOR_GROUPS` only with an
+   * announcement or a roster, so a later envelope may publish no group: the outpost's own seats are
+   * the evidence that cannot be missed.
+   *
+   * @param seats - The outpost's seats ({@link readEthereumOutpostSeats}) of the group's members and
+   *   the evicted operator.
+   * @param group - The depot's group on duty on the missed chain.
+   * @param evictedAccount - The evicted operator's account.
+   * @returns True once the outpost admits exactly the replacement's members, not the evicted operator.
+   */
+  export function isReplacementInstalled(
+    seats: ReadonlyMap<string, boolean>,
+    group: readonly string[],
+    evictedAccount: string
+  ): boolean {
+    return (
+      group.length > 0 &&
+      !group.includes(evictedAccount) &&
+      group.every(account => seats.get(account) === true) &&
+      seats.get(evictedAccount) === false
+    )
+  }
+
+  /**
+   * Whether the post-eviction wait is complete — pure: every outpost's inbound cursor passed its
+   * target ({@link postEvictionTargets}) and the missed chain's outpost installed the replacement
+   * group ({@link isReplacementInstalled}). Cursors alone are not enough: they can pass while no
+   * envelope publishes a group to check.
+   *
+   * @param cursors - Each outpost's inbound cursor now.
+   * @param targets - Each outpost's target epoch.
+   * @param seats - The missed chain's outpost seats of the group's members and the evicted operator.
+   * @param group - The depot's group on duty on the missed chain.
+   * @param evictedAccount - The evicted operator's account.
+   * @returns True once both hold.
+   */
+  export function isPostEvictionComplete(
+    cursors: Readonly<PerOutpostChain<number>>,
+    targets: Readonly<PerOutpostChain<number>>,
+    seats: ReadonlyMap<string, boolean>,
+    group: readonly string[],
+    evictedAccount: string
+  ): boolean {
+    return (
+      OutpostChainCodenames.every(chain => cursors[chain] > targets[chain]) &&
+      isReplacementInstalled(seats, group, evictedAccount)
+    )
+  }
+
+  /**
+   * Wait, keeping both chains due, until each outpost accepted {@link Constants.PostEvictionEpochs}
+   * more epochs of its own chain and the missed chain's outpost installed the replacement group
+   * ({@link isPostEvictionComplete}); every group a newest outbound envelope publishes meanwhile must
+   * be one full group of standing operators without the evicted one ({@link assertPublishedGroups}).
+   * The missed chain is Ethereum ({@link Constants.MissedChain}), whose outpost seats are read
+   * ({@link readEthereumOutpostSeats}). The signal is checked before every read.
+   *
+   * @param ctx - The build context.
+   * @param signal - Abort signal.
+   * @throws When the signal aborts, a published group breaks the rule, or the wait does not complete
+   *   in time.
+   */
+  export async function awaitPostEvictionEpochs(ctx: ClusterBuildContext, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    Assert.strictEqual(
+      Constants.MissedChain,
+      OutpostChainCodename.ETHEREUM,
+      "the replacement check reads the Ethereum outpost's seats"
+    )
+    const evicted = doomedOperatorAccount(ctx),
+      standing = standingOperators(ctx.keyStore.operators, evicted),
+      groupSize = BatchOperatorSchedule.resolve(ctx.config).operatorsPerEpoch,
+      // Each chain counts its own epochs, so each outpost is held to epochs of its own chain past
+      // its own start.
+      targets = postEvictionTargets(
+        await Steps.contracts.sysio.epoch.readEpochStates(ctx),
+        await TerminationSteps.readInboundCursors(ctx)
+      )
+    await Steps.epochAdvance.pollUntilKeepingDue(
+      ctx,
+      OutpostChainCodenames,
+      `the ${Constants.MissedChain} outpost installs the replacement group and both outposts accept post-eviction ` +
+        `epochs through ${describeOutpostChains(targets, String)}`,
+      async snapshot => {
+        signal.throwIfAborted()
+        const { rows } = await ctx.wire.getOutboundEnvelopes()
+        OutpostChainCodenames.forEach(chain =>
+          publishedWindows(rows, chain).forEach(groups =>
+            assertPublishedGroups(chain, groups, groupSize, evicted, standing)
+          )
+        )
+        const state = snapshot?.[Constants.MissedChain],
+          group = state?.batch_op_groups?.[state.current_batch_op_group] ?? []
+        signal.throwIfAborted()
+        const [cursors, seats] = await Promise.all([
+          TerminationSteps.readInboundCursors(ctx),
+          TerminationSteps.readEthereumOutpostSeats(ctx, [...group, evicted])
+        ])
+        log.info(
+          `post-eviction next epochs ` +
+            describeOutpostChains(cursors, (cursor, chain) => `${cursor} (target>${targets[chain]})`) +
+            `; ${Constants.MissedChain} outpost seats ` +
+            [...seats].map(([account, seated]) => `${account}=${seated}`).join(", ")
+        )
+        return isPostEvictionComplete(cursors, targets, seats, group, evicted)
+      },
+      postEvictionDeadlineMs(ctx.config),
+      Constants.PollIntervalMs,
+      signal
     )
   }
 

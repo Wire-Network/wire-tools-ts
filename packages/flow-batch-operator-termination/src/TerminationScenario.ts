@@ -3,9 +3,7 @@ import Assert from "node:assert"
 import { OperatorType } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
 
-import { describeOutpostChains, OutpostChainCodenames } from "@wireio/cluster-tool-shared"
 import {
-  BatchOperatorSchedule,
   ClusterBuildPhase,
   Constants as HarnessConstants,
   FlowScenario,
@@ -15,7 +13,6 @@ import {
   Steps,
   WireCollateralTool,
   WireOperatorProvisioningTool,
-  getLogger,
   verifyStep,
   type ClusterBuild,
   type ClusterBuildOptions
@@ -23,8 +20,6 @@ import {
 
 import { TerminationScenarioConstants as Constants } from "./TerminationScenarioConstants.js"
 import { TerminationSteps } from "./steps/index.js"
-
-const log = getLogger(__filename)
 
 const { SysioOpregOperatorstatus } = SysioContracts
 const { Actor } = Report
@@ -369,46 +364,9 @@ export class TerminationScenario extends FlowScenario {
       verifyStep(
         Actor.Sysio,
         "post-eviction-epochs",
-        "published groups exclude the evicted operator and both outposts, each kept due, accept further epochs of their own chain",
-        async (ctx, signal) => {
-          const evicted = TerminationSteps.doomedOperatorAccount(ctx),
-            standing = TerminationSteps.standingOperators(ctx.keyStore.operators, evicted),
-            groupSize = BatchOperatorSchedule.resolve(ctx.config).operatorsPerEpoch,
-            // Each chain counts its own epochs, so each outpost is held to epochs of its own
-            // chain past its own start.
-            targets = TerminationSteps.postEvictionTargets(
-              await Steps.contracts.sysio.epoch.readEpochStates(ctx),
-              await TerminationSteps.readInboundCursors(ctx)
-            )
-          await Steps.epochAdvance.pollUntilKeepingDue(
-            ctx,
-            OutpostChainCodenames,
-            `both outposts accept post-eviction epochs through ${describeOutpostChains(targets, String)}`,
-            async () => {
-              const { rows } = await ctx.wire.getOutboundEnvelopes()
-              OutpostChainCodenames.forEach(chain =>
-                TerminationSteps.publishedWindows(rows, chain).forEach(groups =>
-                  TerminationSteps.assertPublishedGroups(
-                    chain,
-                    groups,
-                    groupSize,
-                    evicted,
-                    standing
-                  )
-                )
-              )
-              const cursors = await TerminationSteps.readInboundCursors(ctx)
-              log.info(
-                `[${this.name}] post-eviction next epochs ` +
-                  describeOutpostChains(cursors, (cursor, chain) => `${cursor} (target>${targets[chain]})`)
-              )
-              return OutpostChainCodenames.every(chain => cursors[chain] > targets[chain])
-            },
-            TerminationSteps.postEvictionDeadlineMs(ctx.config),
-            Constants.PollIntervalMs,
-            signal
-          )
-        },
+        `the ${Constants.MissedChain} outpost installs the replacement group without the evicted operator, ` +
+          "published groups exclude it, and both outposts, each kept due, accept further epochs of their own chain",
+        async (ctx, signal) => TerminationSteps.awaitPostEvictionEpochs(ctx, signal),
         postEvictionStepOptions
       )
     )

@@ -937,6 +937,46 @@ describe("majority and a late delivery", () => {
     await Assert.rejects(DepotPacedEpochsSteps.runAwaitMajorityDecision(ctx, input, signal), /has traffic in the decided duty epoch 5/)
   })
 
+  test("runAwaitMajorityDecision stops at a cancellation during a read: no further read, no winner recorded", async () => {
+    pollOnce()
+    const controller = new AbortController(),
+      envelopes = mock.method(Steps.contracts.sysio.msgch, "readEnvelopes", async () => [])
+    mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => {
+      controller.abort()
+      return { [Ethereum]: outpostConsensus(5) }
+    })
+    const outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty)
+    await Assert.rejects(
+      DepotPacedEpochsSteps.runAwaitMajorityDecision(
+        context(outputs),
+        { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member },
+        controller.signal
+      ),
+      { name: "AbortError" }
+    )
+    Assert.equal(envelopes.mock.callCount(), 0)
+    Assert.equal(outputs.get(DepotPacedEpochsSteps.WinningChecksumKey), null)
+  })
+
+  test("runAwaitMajorityDecision stops polling at a cancellation between reads", async () => {
+    const controller = new AbortController(),
+      consensus = mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => {
+        controller.abort()
+        return { [Ethereum]: outpostConsensus(4) }
+      }),
+      outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty)
+    await Assert.rejects(
+      DepotPacedEpochsSteps.runAwaitMajorityDecision(
+        context(outputs),
+        { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member },
+        controller.signal
+      ),
+      { name: "AbortError" }
+    )
+    Assert.equal(consensus.mock.callCount(), 1)
+    Assert.equal(outputs.get(DepotPacedEpochsSteps.WinningChecksumKey), null)
+  })
+
   test("runAwaitMajorityDecision fails on a decision past the duty epoch", async () => {
     pollOnce()
     recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, [], Solana) })

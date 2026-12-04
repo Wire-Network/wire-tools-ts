@@ -8,8 +8,10 @@ const {
   OperatorType
 } = require("@wireio/opp-typescript-models")
 const { SlugName, SysioContracts } = require("@wireio/sdk-core")
-const { OutpostChainCodename } = require("@wireio/cluster-tool-shared")
+const { OutpostChainCodename, OutpostChainCodenames } = require("@wireio/cluster-tool-shared")
 const { Constants: HarnessConstants, ProtocolTiming, Steps, WireCollateralTool } = require("@wireio/cluster-tool")
+
+const StepTools = require("@wireio/cluster-tool/lib/cjs/orchestration/StepTools.js")
 
 const { TerminationSteps } = require("../lib/steps/TerminationSteps.js")
 const {
@@ -474,6 +476,93 @@ describe("post-eviction epochs", () => {
         () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b", "x"]], 3, Doomed, standing),
         /a ETHEREUM replacement is not a standing operator/
       )
+    })
+  })
+})
+
+describe("the replacement on the missed chain's outpost", () => {
+  const Group = ["batchop.a", "batchop.b", "batchop.c"],
+    start = { [OutpostChainCodename.ETHEREUM]: 10, [OutpostChainCodename.SOLANA]: 40 },
+    targets = TerminationSteps.postEvictionTargets(
+      {
+        [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10),
+        [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20)
+      },
+      start
+    ),
+    past = { [OutpostChainCodename.ETHEREUM]: 20, [OutpostChainCodename.SOLANA]: 50 },
+    installed = new Map([...Group.map(account => [account, true]), [Doomed, false]]),
+    stillSeated = new Map([...Group.map(account => [account, true]), [Doomed, true]]),
+    // Newest envelopes that publish no BATCH_OPERATOR_GROUPS: the depot ships the group only with an
+    // announcement or a roster, and the announcing envelope may already be pruned.
+    silentRows = [outbound(OutpostChainCodename.ETHEREUM, []), outbound(OutpostChainCodename.SOLANA, [])]
+
+  test("the outpost installed the replacement only when it seats every member and not the evicted operator", () => {
+    Assert.equal(TerminationSteps.isReplacementInstalled(installed, Group, Doomed), true)
+    Assert.equal(TerminationSteps.isReplacementInstalled(stillSeated, Group, Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(new Map([...installed, ["batchop.c", false]]), Group, Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(new Map([[Doomed, false]]), Group, Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(installed, [], Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(installed, [Doomed, "batchop.a"], Doomed), false)
+  })
+
+  test("cursors past their targets with no published group are not enough while the outpost still seats the evicted operator", () => {
+    // The vacuous pass: no published window to check, so no group assertion runs at all.
+    OutpostChainCodenames.forEach(chain => Assert.deepEqual(TerminationSteps.publishedWindows(silentRows, chain), []))
+    Assert.equal(TerminationSteps.isPostEvictionComplete(past, targets, stillSeated, Group, Doomed), false)
+    Assert.equal(TerminationSteps.isPostEvictionComplete(past, targets, installed, Group, Doomed), true)
+    Assert.equal(TerminationSteps.isPostEvictionComplete(start, targets, installed, Group, Doomed), false)
+  })
+
+  describe("awaitPostEvictionEpochs", () => {
+    /** A context with the three bootstrapped operators, the evicted one, and silent newest envelopes. */
+    function postEvictionContext() {
+      return {
+        config: {
+          batchOperatorCount: Group.length,
+          operatorsPerEpoch: null,
+          outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 60, [OutpostChainCodename.SOLANA]: 60 }
+        },
+        keyStore: {
+          assertOperator: () => ({ account: Doomed }),
+          operators: [...Group, Doomed].map(account => ({ account, type: OperatorType.BATCH }))
+        },
+        wire: { getOutboundEnvelopes: async () => ({ rows: silentRows }) }
+      }
+    }
+
+    /** Run every poll once, serve `seats` and the cursors (`start`, then `past`), and record the pump. */
+    function serve(seats) {
+      mock.method(StepTools, "pollUntil", async (label, predicate) => {
+        Assert.ok(await predicate(), `Timed out waiting for: ${label}`)
+      })
+      mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({
+        [OutpostChainCodename.ETHEREUM]: { ...epochState(OutpostChainCodename.ETHEREUM, 10), current_batch_op_group: 0, batch_op_groups: [Group], due_at: "1970-01-01T00:00:00.000", is_paused: false },
+        [OutpostChainCodename.SOLANA]: { ...epochState(OutpostChainCodename.SOLANA, 20), current_batch_op_group: 0, due_at: "1970-01-01T00:00:00.000", is_paused: false }
+      }))
+      mock.method(Steps.contracts.sysio.epoch, "runNotetraffic", async () => undefined)
+      const cursors = [start, past]
+      mock.method(TerminationSteps, "readInboundCursors", async () => cursors.shift() ?? past)
+      return mock.method(TerminationSteps, "readEthereumOutpostSeats", async () => seats)
+    }
+
+    test("times out while the outpost still seats the evicted operator, though every cursor passed and no group was published", async () => {
+      serve(stillSeated)
+      await Assert.rejects(TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal), /Timed out waiting for/)
+    })
+
+    test("completes once the outpost seats the replacement, reading the group's members and the evicted operator", async () => {
+      const seats = serve(installed)
+      await TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal)
+      Assert.deepEqual(seats.mock.calls[0].arguments[1], [...Group, Doomed])
+    })
+
+    test("a cancelled wait reads nothing", async () => {
+      const seats = serve(installed),
+        controller = new AbortController()
+      controller.abort()
+      await Assert.rejects(TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), controller.signal), { name: "AbortError" })
+      Assert.equal(seats.mock.callCount(), 0)
     })
   })
 })

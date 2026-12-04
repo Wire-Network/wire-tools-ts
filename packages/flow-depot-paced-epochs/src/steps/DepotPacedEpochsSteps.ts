@@ -1052,6 +1052,7 @@ export namespace DepotPacedEpochsSteps {
       observed: DueObservation = await pollFor(
         `the ${chain} chain has traffic`,
         async () => {
+          signal.throwIfAborted()
           const [states, info] = await Promise.all([
               Steps.contracts.sysio.epoch.readEpochStates(ctx),
               ctx.wire.getInfo()
@@ -1071,6 +1072,7 @@ export namespace DepotPacedEpochsSteps {
       ),
       configs = await Steps.contracts.sysio.epoch.readEpochConfigs(ctx)
     WireEconomicClockTool.assertDueAt(observed.reading, configs[chain], chain)
+    signal.throwIfAborted()
     ctx.outputs.set(dueObservationKey(chain), observed)
     log.info(
       `[depot-paced-epochs] ${chain} epoch ${observed.reading.epochIndex} has traffic since ` +
@@ -1345,6 +1347,7 @@ export namespace DepotPacedEpochsSteps {
         [chain],
         `${input.label} sits in the ${chain} group on duty next, the epoch decided and its advance a stop away`,
         async () => {
+          signal.throwIfAborted()
           const [states, consensus, info] = await Promise.all([
             Steps.contracts.sysio.epoch.readEpochStates(ctx),
             Steps.contracts.sysio.msgch.readOutpostConsensus(ctx),
@@ -1361,6 +1364,7 @@ export namespace DepotPacedEpochsSteps {
         Constants.PollIntervalMs,
         signal
       )
+    signal.throwIfAborted()
     ctx.outputs.set(DutyEpochKey, duty)
     log.info(
       `[depot-paced-epochs] ${input.label} is on duty for ${chain} epoch ${duty.epochIndex} ` +
@@ -1418,8 +1422,10 @@ export namespace DepotPacedEpochsSteps {
         ctx,
         [chain],
         `the ${chain} chain opens epoch ${duty.epochIndex}`,
-        async snapshot =>
-          Number(snapshot?.[chain]?.current_epoch_index) >= duty.epochIndex ? snapshot[chain] : null,
+        async snapshot => {
+          signal.throwIfAborted()
+          return Number(snapshot?.[chain]?.current_epoch_index) >= duty.epochIndex ? snapshot[chain] : null
+        },
         ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.DutyEpochBudgetEpochs),
         Constants.PollIntervalMs,
         signal
@@ -1635,12 +1641,14 @@ export namespace DepotPacedEpochsSteps {
 
   /**
    * Named runner — poll `outpcons`, adding no traffic, until it accepts the duty epoch's winner, then
-   * read the epoch's deliveries, the envelope log and the chain's `epochstate` and check them.
+   * read the epoch's deliveries, the envelope log and the chain's `epochstate` and check them. The
+   * signal is checked before every read and before the winner is recorded, so a cancelled step
+   * reads and records nothing more.
    *
    * @param ctx - The build context.
    * @param input - The chain and the stopped member.
    * @param signal - Abort signal.
-   * @throws When the duty epoch was never recorded, it is not decided in time, or
+   * @throws When the signal aborts, the duty epoch was never recorded, it is not decided in time, or
    *   {@link assertMajorityDecision} or {@link assertHeldAtDutyEpoch} fails.
    */
   export async function runAwaitMajorityDecision<C extends ClusterBuildContext>(
@@ -1654,6 +1662,7 @@ export namespace DepotPacedEpochsSteps {
       consensus = await pollFor(
         `the ${chain} epoch ${duty.epochIndex} is decided`,
         async () => {
+          signal.throwIfAborted()
           const row = (await Steps.contracts.sysio.msgch.readOutpostConsensus(ctx))[chain]
           return Steps.epochAdvance.hasDecidedEpoch(row, duty.epochIndex) ? row : null
         },
@@ -1665,6 +1674,7 @@ export namespace DepotPacedEpochsSteps {
       duty.epochIndex,
       `the ${chain} chain decided epoch ${consensus.epoch_index} past epoch ${duty.epochIndex}`
     )
+    signal.throwIfAborted()
     const [envelopes, envelopeLog, state] = await Promise.all([
       Steps.contracts.sysio.msgch.readEnvelopes(ctx),
       readEnvelopeLog(ctx),
@@ -1679,6 +1689,7 @@ export namespace DepotPacedEpochsSteps {
       chain
     )
     assertHeldAtDutyEpoch(state, duty, chain)
+    signal.throwIfAborted()
     ctx.outputs.set(WinningChecksumKey, consensus.winning_checksum)
   }
 
@@ -1735,6 +1746,7 @@ export namespace DepotPacedEpochsSteps {
       [chain],
       `the ${chain} duty epoch ${duty.epochIndex} is due its advance`,
       async snapshot => {
+        signal.throwIfAborted()
         const state = snapshot?.[chain]
         if (state == null) return false
         Assert.strictEqual(
@@ -1801,6 +1813,7 @@ export namespace DepotPacedEpochsSteps {
         [chain],
         `the ${chain} chain advances past epoch ${duty.epochIndex}`,
         async () => {
+          signal.throwIfAborted()
           const read = (await WireEconomicClockTool.readConsensusReadings(ctx))[chain]
           return read.epochIndex > duty.epochIndex ? read : null
         },
@@ -1813,6 +1826,7 @@ export namespace DepotPacedEpochsSteps {
       duty.epochIndex + 1,
       `the ${chain} chain moved from epoch ${duty.epochIndex} to ${reading.epochIndex}`
     )
+    signal.throwIfAborted()
     ctx.outputs.set(LateWindowStartKey, reading.epochStartMs)
   }
 
@@ -1866,10 +1880,12 @@ export namespace DepotPacedEpochsSteps {
       account = ctx.keyStore.assertOperator(input.label).account,
       row = await pollFor(
         `${input.label} delivers the ${chain} epoch ${duty.epochIndex} late`,
-        async () =>
-          Steps.contracts.sysio.msgch
+        async () => {
+          signal.throwIfAborted()
+          return Steps.contracts.sysio.msgch
             .outpostEpochEnvelopes(await Steps.contracts.sysio.msgch.readEnvelopes(ctx), chain, duty.epochIndex)
-            .find(candidate => candidate.batch_op_name === account),
+            .find(candidate => candidate.batch_op_name === account)
+        },
         ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.LateDeliveryBudgetEpochs),
         Constants.PollIntervalMs
       ),
@@ -1941,6 +1957,7 @@ export namespace DepotPacedEpochsSteps {
       rows = await pollFor(
         `the books of the ${chain} epoch ${duty.epochIndex} close`,
         async () => {
+          signal.throwIfAborted()
           const read = memberDeliveryRows(await readDeliveryLog(ctx), account, chain, duty.epochIndex)
           return read.length > 0 ? read : null
         },
