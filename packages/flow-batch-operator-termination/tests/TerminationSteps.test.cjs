@@ -137,7 +137,12 @@ describe("reads", () => {
       [Constants.UnservedChain]: { current_epoch_index: 4, due_at: "1970-01-01T00:00:00.000", is_paused: false }
     }))
     const push = mock.method(Steps.contracts.sysio.epoch, "runNotetraffic", async () => undefined)
-    await Assert.rejects(TerminationSteps.awaitMissedChainSeat(context(), false, 20, signal, 1), /Timed out waiting for/)
+    // Long enough for a slow runner to finish the failed first round and read again.
+    const timeoutMs = 250
+    await Assert.rejects(
+      TerminationSteps.awaitMissedChainSeat(context(), false, timeoutMs, signal, 1),
+      /Timed out waiting for/
+    )
     Assert.ok(reads > 1)
     Assert.ok(push.mock.callCount() > 0)
     push.mock.calls.forEach(call => Assert.equal(call.arguments[1].data.chain_code, Constants.MissedChain))
