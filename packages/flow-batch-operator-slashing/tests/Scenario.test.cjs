@@ -3,9 +3,9 @@ const { test, afterEach, mock } = require("node:test")
 
 const { SlugName } = require("@wireio/sdk-core")
 const {
+  BatchOperatorSchedule,
   ClusterBuild,
   ClusterBuildDefaults,
-  MinBatchOperatorGroups,
   NodeConfig,
   NodeOwnerTier,
   NodeRole,
@@ -385,12 +385,13 @@ test("the dispute operators serve only the contested chain, and no schedule is r
   Assert.notEqual(Constants.RunningChain, Constants.ContestedChain)
 })
 
-test("the bootstrap shape is two groups of the dispute operators' size, the smallest rotating window", () => {
+test("the bootstrap shape is one group of the dispute operators' size, filled by bootstrapped operators", () => {
   const { scenario } = plannedBuild()
   Assert.equal(scenario.defaults.operatorsPerEpoch, Constants.DisputeOperators.length)
-  Assert.equal(scenario.defaults.batchOpGroups, 2)
-  Assert.ok(scenario.defaults.batchOpGroups > MinBatchOperatorGroups)
-  Assert.equal(scenario.defaults.batchOperatorCount, 2 * Constants.DisputeOperators.length)
+  Assert.equal(scenario.defaults.batchOperatorCount, Constants.DisputeOperators.length)
+  Assert.deepEqual(BatchOperatorSchedule.resolve(scenario.defaults), {
+    operatorsPerEpoch: Constants.DisputeOperators.length
+  })
 })
 
 test("every miss rail runs at the loosest value the contract accepts", () => {
@@ -428,11 +429,12 @@ test("the ACTIVE flips start with headroom before the chain is due, then the nex
   Assert.equal(soleGroup.options.timeoutMs, Constants.groupDeadlineMs() + Constants.PollDeadlineBufferMs)
 })
 
-test("the kept-due advances are budgeted one effective contested-chain epoch per group, and one more", () => {
-  Assert.equal(Constants.GroupEpochBudget, Constants.DisputeBatchOperatorGroupCount + 1)
+test("the kept-due advances are budgeted one effective contested-chain epoch per seating advance, and one more", () => {
+  Assert.equal(Constants.GroupSeatingAdvances, 2)
+  Assert.equal(Constants.GroupEpochBudget, Constants.GroupSeatingAdvances + 1)
   Assert.equal(
     Constants.groupDeadlineMs(),
-    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.DisputeBatchOperatorGroupCount + 1)
+    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.GroupSeatingAdvances + 1)
   )
 })
 

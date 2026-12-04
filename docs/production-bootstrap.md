@@ -326,10 +326,12 @@ before the operator `createlink` calls in Stage 12.
     consensus epoch, with its own `epochcfg` / `epochstate` row. Sizing is the same on every chain, since
     every bootstrapped batch operator serves every chain: one group of every bootstrapped batch operator,
     `batch_op_groups = 1`, `operators_per_epoch = batch_operator_minimum_active = batchOperatorCount` (an
-    odd count of at most 7; cluster `batchOperatorCount = 3` ⇒ `1, 3, 3`, decided by two). One group is a
-    fixed schedule: the group stays on duty every epoch, and when a member leaves the serving pool (or a
-    non-bootstrapped operator becomes eligible) the next advance announces the new group
-    (`epochstate.next_group`) and the advance after puts it on duty. Two or more groups rotate instead.
+    odd count of at most 7; cluster `batchOperatorCount = 3` ⇒ `1, 3, 3`, decided by two). A chain runs
+    one group: `setconfig` refuses any other `batch_op_groups` and a `batch_operator_minimum_active` other
+    than `operators_per_epoch`. The group stays on duty every epoch, and when a member leaves the serving
+    pool (or a non-bootstrapped operator becomes eligible) the next advance announces a new group
+    (`epochstate.next_group`) if its draw seats at least the group's floor (two of three), and the
+    advance after puts it on duty.
     `epoch_duration_sec` is the chain's `outpostEpochDurationSec`
     (default `60` for `ETHEREUM` and `30` for `SOLANA`, or `epochDurationSec` when that is set; the contract's
     floor is 10) **(production: Ethereum 60 s, Solana 30 s)**: the chain's minimum time between two envelopes.
@@ -355,7 +357,7 @@ before the operator `createlink` calls in Stage 12.
 | `terminate_max_consecutive_misses` | `5` | missed duty epochs of a chain in a row since the membership's last delivery, whatever their age |
 | `terminate_max_pct_misses_24h` | `5` | |
 | `terminate_min_pct_samples` | `20` | duty epochs a chain membership holds before the percent rail applies; the consecutive rail applies from the first |
-| `terminate_window_ms` | `86400000` | 24 h: the duty epochs the percent rail rates; it must hold `terminate_min_pct_samples` duty rotations (`epoch_duration_sec × batch_op_groups`) of every chain's schedule; the consecutive rail does not depend on it |
+| `terminate_window_ms` | `86400000` | 24 h: the duty epochs the percent rail rates; it must hold `terminate_min_pct_samples` duty epochs (`epoch_duration_sec` each) of every chain's schedule; the consecutive rail does not depend on it |
 | `req_prod_collat[0]` | `{chain_code:"WIRE", token_code:"LIQETH", min_bond:200000000}` | 0.2 LIQETH bonded on WIRE |
 | `req_prod_collat[1]` | `{chain_code:"WIRE", token_code:"LIQSOL", min_bond:5000000000}` | 5 LIQSOL bonded on WIRE |
 | `req_batchop_collat` | `[]` | empty by default |

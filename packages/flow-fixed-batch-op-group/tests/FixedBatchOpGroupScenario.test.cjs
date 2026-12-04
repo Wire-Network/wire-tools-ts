@@ -5,7 +5,6 @@ const { OutpostChainCodename } = require("@wireio/cluster-tool-shared")
 const {
   BatchOperatorSchedule,
   ClusterBuild,
-  MinBatchOperatorGroups,
   NodeConfig,
   NodeRole,
   OutputStore,
@@ -70,8 +69,7 @@ test("runs one group of three and a standby: production's fixed schedule", () =>
     schedule = BatchOperatorSchedule.resolve(defaults)
   Assert.equal(defaults.batchOperatorCount, 4)
   Assert.equal(defaults.operatorsPerEpoch, 3)
-  Assert.equal(defaults.batchOpGroups, MinBatchOperatorGroups)
-  Assert.deepEqual(schedule, { operatorsPerEpoch: 3, batchOpGroups: 1, batchOperatorMinimumActive: 3 })
+  Assert.deepEqual(schedule, { operatorsPerEpoch: 3 })
   Assert.equal(defaults.epochDurationSec, Constants.EpochDurationSec)
   Assert.equal(defaults.syndicationChallengeWindowSec, ProtocolTiming.SyndicationChallengeWindowSec)
 })

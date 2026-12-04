@@ -1,5 +1,4 @@
 import Assert from "node:assert"
-import { range } from "lodash"
 import { OperatorType } from "@wireio/opp-typescript-models"
 import { Constants } from "../../Constants.js"
 import { EthereumWallet } from "../../clients/ethereum/EthereumWallet.js"
@@ -46,11 +45,9 @@ export namespace EthereumOutpostSteps {
    * of this deploy, precisely so the roster names the random keys the daemons
    * later sign `epochIn` with. Nothing derives an address ahead of its key.
    *
-   * Group `k` serves epoch `1 + k` (the one group of a fixed schedule serves
-   * every epoch) and its length is that epoch's consensus threshold (WNE-27),
-   * so the grouping is sized by the depot's own
-   * `operators_per_epoch` / `batch_op_groups` from
-   * {@link BatchOperatorSchedule.resolve}. Which operator lands in which group
+   * The chain's one group serves every epoch and its length is the consensus
+   * threshold (WNE-27), so it is sized by the depot's own `operators_per_epoch`
+   * from {@link BatchOperatorSchedule.resolve}. Which operators the group seats
    * is the depot's decision (`sysio.epoch::schbatchgps`), read back by the seed
    * step rather than reproduced here.
    *
@@ -62,8 +59,7 @@ export namespace EthereumOutpostSteps {
     ctx: C
   ): EthereumOutpostInitialRoster {
     const { config } = ctx,
-      { operatorsPerEpoch, batchOpGroups, batchOperatorMinimumActive } =
-        BatchOperatorSchedule.resolve(config),
+      { operatorsPerEpoch } = BatchOperatorSchedule.resolve(config),
       // Walk the BATCH-OPERATOR LABEL list in index order: neither the
       // position nor the sort order of an operator in the key store is a
       // contract, the label sequence is.
@@ -78,63 +74,31 @@ export namespace EthereumOutpostSteps {
         }
       )
     return {
-      groups: partitionLikeDepot(
-        addresses,
-        operatorsPerEpoch,
-        batchOpGroups,
-        batchOperatorMinimumActive
-      ),
+      groups: [seatLikeDepot(addresses, operatorsPerEpoch)],
       epochDurationSec: config.outpostEpochDurationSec[Constants.ETHEREUM_CHAIN_CODENAME]
     }
   }
 
   /**
-   * Partition roster addresses into the SHAPE of the window
-   * `sysio.epoch::schbatchgps` builds: TRIM the pool to
-   * `batch_operator_minimum_active`, EVEN/ODD INTERLEAVE it, then partition
-   * into `batch_op_groups` groups of `operators_per_epoch`.
+   * Seat roster addresses the way `sysio.epoch::schbatchgps` seats the chain's
+   * one group: the first `operators_per_epoch` of the pool.
    *
-   * Every group's length is the consensus threshold of the epoch its slot
-   * serves (WNE-27), so the sizes must be the depot's. Operators past the
-   * scheduled window are left OUT, exactly as the depot leaves them ungrouped:
-   * a slot they rode would misrepresent the window and authorize them for an
-   * epoch the depot never scheduled them for. Membership within the window is
-   * label order here and account-name order on the depot — the seed step
-   * ({@link planOppBootstrap}) installs the depot's own before the first
-   * envelope.
+   * The group's length is the consensus threshold (WNE-27), so its size must be
+   * the depot's. Operators past it are left OUT, exactly as the depot leaves
+   * them standing by: a seat they rode would authorize them for epochs the
+   * depot never seated them for. Membership is label order here and the depot's
+   * pool order there — the seed step ({@link planOppBootstrap}) installs the
+   * depot's own group before the first envelope.
    *
    * @param addresses - Roster addresses in batch-operator label order.
    * @param operatorsPerEpoch - Depot `operators_per_epoch` (group SIZE).
-   * @param batchOpGroups - Depot `batch_op_groups` (group COUNT).
-   * @param batchOperatorMinimumActive - Depot `batch_operator_minimum_active`.
-   * @returns At most `batchOpGroups` non-empty groups.
+   * @returns The group: at most `operatorsPerEpoch` addresses.
    */
-  export function partitionLikeDepot(
+  export function seatLikeDepot(
     addresses: string[],
-    operatorsPerEpoch: number,
-    batchOpGroups: number,
-    batchOperatorMinimumActive: number
-  ): string[][] {
-    // TRIM — the depot schedules only `batch_operator_minimum_active` of the
-    // ACTIVE pool; anything past it stays ACTIVE but ungrouped there.
-    const scheduled = addresses.slice(0, batchOperatorMinimumActive),
-      // INTERLEAVE — evens then odds, exactly as `schbatchgps` shuffles.
-      interleaved = [
-        ...scheduled.filter((_address, index) => index % 2 === 0),
-        ...scheduled.filter((_address, index) => index % 2 === 1)
-      ]
-    return (
-      range(batchOpGroups)
-        .map(group =>
-          interleaved.slice(
-            group * operatorsPerEpoch,
-            group * operatorsPerEpoch + operatorsPerEpoch
-          )
-        )
-        // The contract rejects an EMPTY group, so a short pool yields fewer
-        // groups rather than padded ones.
-        .filter(group => group.length > 0)
-    )
+    operatorsPerEpoch: number
+  ): string[] {
+    return addresses.slice(0, operatorsPerEpoch)
   }
 
   /**
@@ -277,9 +241,9 @@ export namespace EthereumOutpostSteps {
    * to its members' EVM addresses — the addresses their daemons sign `epochIn`
    * with — plus the slot the depot serves epoch 1 from. Mirrors
    * `SolanaOutpostSteps.resolveOppBootstrapSeed`, minus Solana's single-group
-   * packet cap: `installInitialRoster` takes the whole window, so slot `k`
-   * serves epoch `1 + k`, and a fixed schedule's one group every epoch, exactly
-   * as a delivered `BATCH_OPERATOR_GROUPS` would.
+   * packet cap: `installInitialRoster` takes the whole window, the chain's one
+   * group, which serves every epoch, exactly as a delivered
+   * `BATCH_OPERATOR_GROUPS` would.
    *
    * @param batchOperators - every provisioned batch operator (from `ctx.keyStore`).
    * @param window - the Ethereum chain's `epochstate.batch_op_groups` (account names per slot).

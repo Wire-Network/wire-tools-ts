@@ -577,12 +577,12 @@ test("a decided, paused or unstarted chain, an unread outpcons or head, or --exp
 
 /** A started chain's epoch row with its group on duty, idle unless `dueAt` is given. */
 function groupRow(index, group, dueAt = NoTraffic) {
-  return { ...epochRow(index, dueAt), current_batch_op_group: 1, batch_op_groups: [["other.a"], group] }
+  return { ...epochRow(index, dueAt), current_batch_op_group: 0, batch_op_groups: [group] }
 }
 
-/** A started chain's epoch row whose window holds `onDuty`, on duty, then `next`, idle. */
-function windowRow(index, onDuty, next) {
-  return { ...epochRow(index), current_batch_op_group: 0, batch_op_groups: [onDuty, next] }
+/** A started chain's epoch row with `onDuty` on duty and `next` announced, idle. */
+function announcedRow(index, onDuty, next) {
+  return { ...groupRow(index, onDuty), next_group: next }
 }
 
 /** One `qreports` row: `account`'s backlog report on `chain` in its epoch `epochIndex`. */
@@ -633,7 +633,7 @@ test("a chain's eligible set is its group on duty, ACTIVE and not EVICTED from t
 })
 
 test("a chain's eligible set takes in its next group, ACTIVE and not EVICTED from the chain", () => {
-  const state = windowRow(4, ["batchop.a", "batchop.d"], ["batchop.b", "batchop.c"])
+  const state = announcedRow(4, ["batchop.a", "batchop.d"], ["batchop.b", "batchop.c"])
   // batchop.d is TERMINATED, batchop.c EVICTED from Ethereum.
   Assert.deepEqual(chainEligibleOperators(state, Operators, Memberships, "ETHEREUM"), ["batchop.a", "batchop.b"])
   Assert.deepEqual(chainEligibleOperators(state, Operators, Memberships, "SOLANA"), ["batchop.a", "batchop.b", "batchop.c"])
@@ -655,27 +655,17 @@ test("a chain's group on duty is the epoch row's current group, every seat inclu
   Assert.equal(chainGroupOnDuty(undefined), null)
 })
 
-test("a chain's next group is the window's group after the one on duty", () => {
-  Assert.deepEqual(chainNextGroup(windowRow(4, ["batchop.a"], ["batchop.b", "batchop.c"])), ["batchop.b", "batchop.c"])
-  // The group on duty is the window's last, or there is no window, cursor or row.
+test("a chain's next group is the group it announced", () => {
+  Assert.deepEqual(chainNextGroup(announcedRow(4, ["batchop.a"], ["batchop.b", "batchop.c"])), ["batchop.b", "batchop.c"])
+  // Nothing announced, an empty announcement, or no row.
   Assert.equal(chainNextGroup(groupRow(4, ["batchop.a"])), null)
-  Assert.equal(chainNextGroup({ ...groupRow(4, ["batchop.a"]), next_group: [] }), null)
+  Assert.equal(chainNextGroup(announcedRow(4, ["batchop.a"], [])), null)
   Assert.equal(chainNextGroup(epochRow(4)), null)
-  Assert.equal(chainNextGroup({ ...windowRow(4, ["batchop.a"], ["batchop.b"]), current_batch_op_group: undefined }), null)
   Assert.equal(chainNextGroup(undefined), null)
 })
 
-test("a fixed schedule's next group is the group it announced", () => {
-  const fixed = { ...epochRow(4), current_batch_op_group: 0, batch_op_groups: [["batchop.a", "batchop.b", "batchop.c"]] }
-  Assert.equal(chainNextGroup(fixed), null)
-  Assert.deepEqual(
-    chainNextGroup({ ...fixed, next_group: ["batchop.b", "batchop.c", "batchop.d"] }),
-    ["batchop.b", "batchop.c", "batchop.d"]
-  )
-})
-
 test("each group's reporters count over its own seats only, never the other group's", () => {
-  const state = windowRow(4, ["batchop.a", "batchop.d", "batchop.x"], ["batchop.b", "batchop.c"]),
+  const state = announcedRow(4, ["batchop.a", "batchop.d", "batchop.x"], ["batchop.b", "batchop.c"]),
     next = chainNextGroup(state),
     reports = [report("ETHEREUM", "batchop.a", 4), report("ETHEREUM", "batchop.b", 4), report("ETHEREUM", "batchop.c", 4)],
     eligible = ["batchop.a", "batchop.b", "batchop.c"]
@@ -716,13 +706,13 @@ test("the heartbeat lists each chain's reporters over its group's seats", () => 
   Assert.equal(describeBacklogReports(Chains, { ETHEREUM: epochRow(4), SOLANA: states.SOLANA }, reports, eligible), "ETHEREUM:2/?,SOLANA:0/2")
   // Before its genesis advance, or without a row, a chain has no epoch to report in.
   Assert.equal(describeBacklogReports(Chains, { ETHEREUM: epochRow(0) }, reports, eligible), "ETHEREUM:?,SOLANA:?")
-  // A window with a next group lists its reporters after the group on duty's.
-  const windowed = { ETHEREUM: windowRow(4, ["batchop.a"], ["batchop.b", "batchop.c"]), SOLANA: states.SOLANA }
+  // A chain with an announced group lists its reporters after the group on duty's.
+  const announced = { ETHEREUM: announcedRow(4, ["batchop.a"], ["batchop.b", "batchop.c"]), SOLANA: states.SOLANA }
   Assert.equal(
-    describeBacklogReports(Chains, windowed, reports, { ETHEREUM: ["batchop.a", "batchop.b"], SOLANA: ["batchop.a"] }),
+    describeBacklogReports(Chains, announced, reports, { ETHEREUM: ["batchop.a", "batchop.b"], SOLANA: ["batchop.a"] }),
     "ETHEREUM:1/1+1/2,SOLANA:0/2"
   )
-  Assert.equal(describeBacklogReports(Chains, windowed, reports, { ETHEREUM: null }), "ETHEREUM:?/1+?/2,SOLANA:?/2")
+  Assert.equal(describeBacklogReports(Chains, announced, reports, { ETHEREUM: null }), "ETHEREUM:?/1+?/2,SOLANA:?/2")
   Assert.equal(describeBacklogReports(Chains, states, null, eligible), "?")
   Assert.equal(describeBacklogReports([], states, reports, eligible), "?")
 })

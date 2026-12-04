@@ -14,7 +14,10 @@ import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { WireClient } from "../clients/wire/WireClient.js"
 import { Constants, ProtocolTiming } from "../Constants.js"
 import { EthereumWallet } from "../clients/ethereum/EthereumWallet.js"
-import { BatchOperatorSchedule } from "../config/BatchOperatorSchedule.js"
+import {
+  BatchOperatorSchedule,
+  FixedScheduleGroups
+} from "../config/BatchOperatorSchedule.js"
 import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { DaemonConfig } from "../config/DaemonConfig.js"
 import { NodeConfig, NodeRole, producerName } from "../config/NodeConfig.js"
@@ -1443,8 +1446,8 @@ export namespace ClusterBuildDefaults {
         )
       ),
       // Every mode: wire-opreg-bootstrap.json — the bootstrapped roster + each
-      // chain's window schbatchgps just built (groups[k] serves the chain's
-      // epoch k + 1), emitted at the earliest point the schedules exist.
+      // chain's one group schbatchgps just seated, emitted at the earliest
+      // point the schedules exist.
       Steps.wireOpregBootstrap.planEmit<C>(
         Actor.Sysio,
         "emit-wire-opreg-bootstrap",
@@ -1846,11 +1849,12 @@ export namespace ClusterBuildDefaults {
   /**
    * One outpost chain's `sysio.epoch::setconfig` data: the chain's consensus epoch duration, its
    * traffic wait and late-delivery window at the contract default (half the minimum,
-   * `EpochContractSteps.DefaultShareOfMinimumSec`), and the schedule shape derived from the
-   * batch-operator topology (every chain is sized the same, since every bootstrapped batch
-   * operator serves every chain).
+   * `EpochContractSteps.DefaultShareOfMinimumSec`), and the chain's one batch-operator group
+   * ({@link FixedScheduleGroups}) sized from the batch-operator topology (every chain is sized
+   * the same, since every bootstrapped batch operator serves every chain).
+   * `batch_operator_minimum_active` is the group size, which `setconfig` requires.
    *
-   * The shape itself comes from {@link BatchOperatorSchedule.resolve} — the ONE
+   * The size itself comes from {@link BatchOperatorSchedule.resolve} — the ONE
    * place it is derived and validated, shared with
    * `ClusterConfigProvider.resolve` so this step can never emit a shape the
    * CLI/flow boundary would have accepted differently (or vice versa).
@@ -1867,20 +1871,18 @@ export namespace ClusterBuildDefaults {
     config: ClusterConfig,
     chain: Constants.OutpostChainCodename
   ): SysioContracts.SysioEpochSetconfigAction {
-    const { operatorsPerEpoch, batchOpGroups, batchOperatorMinimumActive } =
-      BatchOperatorSchedule.resolve({
-        batchOperatorCount: config.batchOperatorCount,
-        operatorsPerEpoch: config.operatorsPerEpoch,
-        batchOpGroups: config.batchOpGroups
-      })
+    const { operatorsPerEpoch } = BatchOperatorSchedule.resolve({
+      batchOperatorCount: config.batchOperatorCount,
+      operatorsPerEpoch: config.operatorsPerEpoch
+    })
     return {
       chain_code: chain,
       epoch_duration_sec: config.outpostEpochDurationSec[chain],
       traffic_wait_sec: Steps.contracts.sysio.epoch.DefaultShareOfMinimumSec,
       late_window_sec: Steps.contracts.sysio.epoch.DefaultShareOfMinimumSec,
       operators_per_epoch: operatorsPerEpoch,
-      batch_operator_minimum_active: batchOperatorMinimumActive,
-      batch_op_groups: batchOpGroups,
+      batch_operator_minimum_active: operatorsPerEpoch,
+      batch_op_groups: FixedScheduleGroups,
       epoch_retention_envelope_log_count:
         config.epochRetentionEnvelopeLogCount ?? EnvelopeLogRetentionEpochs
     }
@@ -1889,8 +1891,8 @@ export namespace ClusterBuildDefaults {
   /**
    * Assert the `sysio.opreg::setconfig` window this bootstrap installs holds the percent rail's sample
    * at every outpost chain's `sysio.epoch::setconfig` schedule, the rule both setters enforce. A
-   * resident batch operator is on duty once every `batch_op_groups` epochs, each at least
-   * `epoch_duration_sec` long, so the window holds at most `terminate_window_ms` over that interval
+   * seated batch operator is on duty every epoch (a chain runs one group), each at least
+   * `epoch_duration_sec` long, so the window holds at most `terminate_window_ms` over that duration
    * duties; they must reach `terminate_min_pct_samples`. The consecutive rail counts missed duty
    * epochs whatever their age, so it puts no bound on the window.
    *
@@ -1906,17 +1908,13 @@ export namespace ClusterBuildDefaults {
       terminate_min_pct_samples: minimumPercentSamples
     } = operatorRegistryConfig(config)
     OutpostChainCodenames.forEach(chain => {
-      const {
-          epoch_duration_sec: epochDurationSec,
-          batch_op_groups: batchOpGroups
-        } = epochConfig(config, chain),
-        dutyIntervalMs =
-          epochDurationSec * batchOpGroups * ProtocolTiming.MsPerSecond,
+      const { epoch_duration_sec: epochDurationSec } = epochConfig(config, chain),
+        dutyIntervalMs = epochDurationSec * ProtocolTiming.MsPerSecond,
         duties = Math.floor(Number(windowMs) / dutyIntervalMs),
-        schedule = `the ${chain} schedule (${batchOpGroups} groups of ${epochDurationSec} s epochs)`
+        schedule = `the ${chain} schedule (${epochDurationSec} s epochs)`
       Assert.ok(
         duties >= minimumPercentSamples,
-        `ClusterBuildDefaults: terminate_window_ms ${windowMs} holds ${duties} duty rotations of ${schedule}, fewer than terminate_min_pct_samples (${minimumPercentSamples})`
+        `ClusterBuildDefaults: terminate_window_ms ${windowMs} holds ${duties} duty epochs of ${schedule}, fewer than terminate_min_pct_samples (${minimumPercentSamples})`
       )
     })
   }

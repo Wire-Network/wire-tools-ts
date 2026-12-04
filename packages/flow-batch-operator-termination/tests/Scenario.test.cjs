@@ -2,7 +2,7 @@ const Assert = require("node:assert/strict")
 const { test } = require("node:test")
 
 const { SysioContracts } = require("@wireio/sdk-core")
-const { ClusterBuild, OutputStore, ProtocolTiming, WireCollateralTool } = require("@wireio/cluster-tool")
+const { BatchOperatorSchedule, ClusterBuild, OutputStore, ProtocolTiming, WireCollateralTool } = require("@wireio/cluster-tool")
 const { createUniformOutpostEpochDurations } = require("@wireio/cluster-tool-shared")
 
 const { TerminationScenario } = require("../lib/TerminationScenario.js")
@@ -34,7 +34,7 @@ function child(node, name) {
   return found
 }
 
-test("evicts from the missed chain, keeps rotating, then terminates through governance", () => {
+test("evicts from the missed chain, keeps delivering, then terminates through governance", () => {
   const { build } = plannedBuild()
   Assert.deepEqual(
     build.children.map(node => node.name),
@@ -46,7 +46,7 @@ test("evicts from the missed chain, keeps rotating, then terminates through gove
       "DepositToMinimum",
       "AccumulateMisses",
       "EvictFromChain",
-      "ContinuedRotation",
+      "ContinuedDuty",
       "GovernanceTermination"
     ]
   )
@@ -130,30 +130,40 @@ test("the status checks around the deposits are the shared operator-status verif
   })
 })
 
-test("the rotation waits for the evicted operator's last seat to slide out, then covers every chain's own full window", () => {
+test("the replacement group takes the evicted seat, then every chain's own post-eviction epochs are covered", () => {
   const { build } = plannedBuild(),
-    steps = child(build, "ContinuedRotation").steps,
-    [slideOut, rotation] = steps
+    steps = child(build, "ContinuedDuty").steps,
+    [replaced, postEviction] = steps
   Assert.deepEqual(
     steps.map(step => step.name),
-    ["evicted-seat-slides-out", "post-eviction-rotation"]
+    ["evicted-seat-replaced", "post-eviction-epochs"]
   )
   Assert.equal(
-    slideOut.options.timeoutMs,
+    replaced.options.timeoutMs,
     ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.EvictedSeatEpochs) +
       ProtocolTiming.PollDeadlineBufferMs
   )
   Assert.equal(
-    rotation.options.timeoutMs,
-    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, 3 + Constants.RotationFinalEnvelopeEpochs) +
+    postEviction.options.timeoutMs,
+    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.PostEvictionEpochs + Constants.FinalEnvelopeEpochs) +
       ProtocolTiming.PollDeadlineBufferMs
   )
 })
 
-test("the evicted seat's deadline covers its slide out two advances after the eviction", () => {
+test("the evicted seat's deadline covers the replacement's announcement and its advance to duty", () => {
   Assert.equal(
     Constants.evictedSeatDeadlineMs(),
     ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.EvictedSeatEpochs)
   )
   Assert.ok(Constants.EvictedSeatEpochs > 2)
+})
+
+test("runs one group of three bootstrapped operators, production's shape, and the doomed operator is seated by a draw", () => {
+  const { scenario } = plannedBuild()
+  Assert.equal(scenario.defaults.batchOperatorCount, Constants.BatchOperatorCount)
+  Assert.deepEqual(BatchOperatorSchedule.resolve(scenario.defaults), { operatorsPerEpoch: 3 })
+  Assert.equal(
+    child(plannedBuild().build, "AccumulateMisses").steps[0].options.timeoutMs,
+    ProtocolTiming.effectiveEpochsMs(Constants.EpochDurationSec, Constants.SeatEpochs) + ProtocolTiming.PollDeadlineBufferMs
+  )
 })

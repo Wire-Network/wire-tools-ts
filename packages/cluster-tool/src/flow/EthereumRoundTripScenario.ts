@@ -6,7 +6,7 @@ import { SysioContracts } from "@wireio/sdk-core"
 
 import { Constants, ProtocolTiming } from "../Constants.js"
 import { EthereumWallet } from "../clients/ethereum/EthereumWallet.js"
-import { MinBatchOperatorGroups } from "../config/BatchOperatorSchedule.js"
+import { MinimumOperatorsPerEpoch } from "../config/BatchOperatorSchedule.js"
 import {
   ClusterBuild,
   ClusterBuildContext,
@@ -39,14 +39,13 @@ const { SysioSyndItemKind } = SysioContracts
  * either side would bring.
  */
 export abstract class EthereumRoundTripScenario extends FlowScenario {
-  // The smallest window the depot accepts: one one-relay group, a fixed schedule.
+  // The smallest schedule the depot accepts: one group of one relay.
   override readonly defaults = {
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 1,
-    batchOperatorCount: MinBatchOperatorGroups,
-    operatorsPerEpoch: 1,
-    batchOpGroups: MinBatchOperatorGroups,
+    batchOperatorCount: MinimumOperatorsPerEpoch,
+    operatorsPerEpoch: MinimumOperatorsPerEpoch,
     underwriterCount: 0
   }
 

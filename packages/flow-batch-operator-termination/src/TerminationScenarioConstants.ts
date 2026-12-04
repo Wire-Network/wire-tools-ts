@@ -13,7 +13,7 @@ export namespace TerminationScenarioConstants {
    * The flow's DOOMED non-bootstrapped batch operator's durable harness `label`
    * handle (provisioned by the scenario; its daemon is deliberately never
    * started), which is also its on-chain `account`. Slots next to the
-   * bootstrap's `batchop.[a-i]` roster without colliding.
+   * bootstrap's `batchop.[a-c]` roster without colliding.
    */
   export const DoomedOperatorLabel = "newop"
 
@@ -30,16 +30,13 @@ export namespace TerminationScenarioConstants {
   /** Consensus epoch duration (s) of every outpost chain — the bare-cluster working baseline. */
   export const EpochDurationSec = 60
   /**
-   * Bootstrapped batch operators stood up by the harness. 9 → 3 odd-sized
-   * groups of 3; with the doomed operator never delivering, the remaining 8
-   * still cover consensus majority on every group.
+   * Bootstrapped batch operators stood up by the harness: one group of three on
+   * each chain, production's shape. The draw that seats the doomed operator on
+   * the missed chain keeps two of them, a strict majority that decides every
+   * epoch while it never delivers; the draw after its eviction seats all three
+   * again, so every draw stays full.
    */
-  export const BatchOperatorCount = 9
-  /**
-   * Groups of each chain's rotating window. The flow follows the operator into a
-   * window tail group and out of it again, which only a rotating window does.
-   */
-  export const BatchOperatorGroupCount = 3
+  export const BatchOperatorCount = 3
   /**
    * Override for `terminate_max_consecutive_misses`: a run of more than 2 missed
    * scheduled epochs of the missed chain evicts it by the consecutive rail.
@@ -67,25 +64,26 @@ export namespace TerminationScenarioConstants {
   /** The second deposit — the rest of the bond, which crosses the minimum. */
   export const SecondDepositAmount = BondAmount - FirstDepositAmount
   /**
-   * Epochs budgeted for the newly-ACTIVE operator to ride into a schedule-window
-   * tail group — at most N advances after the ACTIVE flip (N=3 groups), and
-   * non-bootstrapped operators are picked first.
+   * Epochs budgeted for the newly-ACTIVE operator to be seated on the missed
+   * chain: the first advance after the ACTIVE flip draws it first (non-bootstrapped
+   * operators are drawn ahead of the group's members) and announces it in
+   * `epochstate.next_group`; the rest is margin.
    */
-  export const ScheduleWindowEpochs = 5
+  export const SeatEpochs = 5
   /**
-   * Epochs of the missed chain to wait for the eviction once the operator is in its rotation. With
-   * `TerminateMinimumPercentSamples = 2` and 3 groups, the operator's slot
-   * rotates every 3 epochs in the worst case, and the eviction lands at the advance
-   * after its second missed epoch, which closes that epoch's books, so 10 epochs is
-   * comfortably above the ~7-epoch theoretical worst.
+   * Epochs of the missed chain to wait for the eviction once the operator is seated. Announced at
+   * one advance, the operator is on duty every epoch from the advance after it, and with
+   * `TerminateMinimumPercentSamples = 2` the eviction lands when the books of its second missed
+   * duty epoch close, at the latest at the advance after the next one: about four epochs, so 10 is
+   * comfortably above it.
    */
   export const MissAccumulationEpochs = 10
 
   /**
-   * Epochs of the missed chain to wait, after the eviction, for the seat its window drew for the
-   * operator before it to slide out: the slide out of its last duty epoch re-seats it in the tail
-   * group, the eviction lands one advance later, and with the flow's 3 groups that tail group slides
-   * out two advances after the eviction; the rest is margin. Changing it moves the wait's deadline.
+   * Epochs of the missed chain to wait, after the eviction, for the evicted operator's seat to
+   * go: the draw at the evicting advance, or at the next one, announces a group without it, and
+   * the advance after that puts the group on duty; the rest is margin. Changing it moves the
+   * wait's deadline.
    */
   export const EvictedSeatEpochs = 4
 
@@ -98,18 +96,26 @@ export namespace TerminationScenarioConstants {
   export const MinimumContractCodeLength = 4
 
   /**
-   * Epochs of a chain a post-eviction rotation allows on top of its window's groups: the one that
-   * accepts the rotation's final envelope. Changing it moves the rotation deadline.
+   * Epochs of its own chain each outpost must accept after the eviction, past the later of the
+   * chain's epoch index and the outpost's inbound cursor. Changing it moves the post-eviction
+   * target and deadline.
    */
-  export const RotationFinalEnvelopeEpochs = 1
+  export const PostEvictionEpochs = 3
 
   /**
-   * Deadline for the operator to appear in the missed chain's `epochstate.batch_op_groups` (ms).
-   *
-   * @returns {@link ScheduleWindowEpochs} effective epochs of {@link EpochDurationSec}.
+   * Epochs of a chain the post-eviction wait allows on top of {@link PostEvictionEpochs}: the one
+   * that accepts the final envelope. Changing it moves the post-eviction deadline.
    */
-  export function scheduleWindowDeadlineMs(): number {
-    return ProtocolTiming.effectiveEpochsMs(EpochDurationSec, ScheduleWindowEpochs)
+  export const FinalEnvelopeEpochs = 1
+
+  /**
+   * Deadline for the operator to be seated on the missed chain: in its group or the group it
+   * announced (ms).
+   *
+   * @returns {@link SeatEpochs} effective epochs of {@link EpochDurationSec}.
+   */
+  export function seatDeadlineMs(): number {
+    return ProtocolTiming.effectiveEpochsMs(EpochDurationSec, SeatEpochs)
   }
 
   /**
@@ -122,8 +128,8 @@ export namespace TerminationScenarioConstants {
   }
 
   /**
-   * Deadline for the seat drawn for the operator before its eviction to slide out of the missed
-   * chain's window (ms).
+   * Deadline for the evicted operator's seat on the missed chain to go: a group without it
+   * announced and on duty (ms).
    *
    * @returns {@link EvictedSeatEpochs} effective epochs of {@link EpochDurationSec}.
    */

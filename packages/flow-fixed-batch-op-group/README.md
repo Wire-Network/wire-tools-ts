@@ -27,7 +27,7 @@ queues nothing on either side.
 
 Covered elsewhere, so not repeated here:
 
-- A rotating window's replacement through its tail group: `flow-batch-roster-replacement`.
+- A funded non-bootstrapped replacement's deliveries on both real outposts: `flow-batch-roster-replacement`.
 - A non-bootstrapped operator displacing a bootstrapped member, a short or empty pool, and
   `resendroster` re-shipping the group: wire-sysio's contract tests.
 

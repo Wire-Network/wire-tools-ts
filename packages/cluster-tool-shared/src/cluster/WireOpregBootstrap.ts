@@ -214,14 +214,14 @@ export const WireOpregBootstrapBatchOperatorGroupsSchema = z
       .nonnegative()
       .describe(
         "Index into groups of the first active group — the chain's sysio.epoch epochstate.current_batch_op_group " +
-          "when the file is written (0: the front of the window is always the current group)"
+          "when the file is written (always 0: a chain runs one group)"
       ),
     groups: z
       .array(z.array(AccountNameSchema).min(1))
       .min(1)
       .describe(
-        "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): " +
-          "groups[k] serves the chain's epoch k + 1, and a fixed schedule's one group every epoch; " +
+        "The chain's batch-operator schedule (its sysio.epoch epochstate.batch_op_groups): " +
+          "the chain's one group, which serves every epoch; " +
           "each member is the accountName of a BATCH operator in operators"
       )
   })

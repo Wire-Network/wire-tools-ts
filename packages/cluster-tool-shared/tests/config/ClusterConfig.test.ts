@@ -38,7 +38,6 @@ describe("ClusterConfig shape", () => {
     economicStartTime: null,
     syndicationChallengeWindowSec: 60,
     operatorsPerEpoch: null,
-    batchOpGroups: null,
     epochRetentionEnvelopeLogCount: null,
     warmupEpochs: 1,
     cooldownEpochs: 1,
@@ -361,7 +360,6 @@ describe("ClusterConfig shape", () => {
   it("defaults the epoch-group + termination overrides to null for a legacy config", () => {
     const parsed = JSON.parse(ClusterConfigSchemaCodec.serialize(config))
     delete parsed.operatorsPerEpoch
-    delete parsed.batchOpGroups
     delete parsed.epochRetentionEnvelopeLogCount
     delete parsed.terminateMaxConsecutiveMisses
     delete parsed.terminateMaxPercentMisses24h
@@ -371,7 +369,6 @@ describe("ClusterConfig shape", () => {
       JSON.stringify(parsed)
     )
     expect(rehydrated.operatorsPerEpoch).toBeNull()
-    expect(rehydrated.batchOpGroups).toBeNull()
     expect(rehydrated.epochRetentionEnvelopeLogCount).toBeNull()
     expect(rehydrated.terminateMaxConsecutiveMisses).toBeNull()
     expect(rehydrated.terminateMaxPercentMisses24h).toBeNull()

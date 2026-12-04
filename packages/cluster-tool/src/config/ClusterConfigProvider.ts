@@ -114,14 +114,9 @@ function assertOption<T>(value: T | null, name: string): T {
 function assertBatchOperatorSchedule(options: ClusterBuildOptions): number {
   const {
     batchOperatorCount = ClusterConfigProvider.DefaultBatchOperatorCount,
-    operatorsPerEpoch,
-    batchOpGroups
+    operatorsPerEpoch
   } = options
-  BatchOperatorSchedule.resolve({
-    batchOperatorCount,
-    operatorsPerEpoch,
-    batchOpGroups
-  })
+  BatchOperatorSchedule.resolve({ batchOperatorCount, operatorsPerEpoch })
   return batchOperatorCount
 }
 
@@ -648,7 +643,6 @@ export namespace ClusterConfigProvider {
       economicStartTime,
       syndicationChallengeWindowSec,
       operatorsPerEpoch: options.operatorsPerEpoch ?? null,
-      batchOpGroups: options.batchOpGroups ?? null,
       epochRetentionEnvelopeLogCount:
         options.epochRetentionEnvelopeLogCount ?? null,
       warmupEpochs: options.warmupEpochs ?? 1,

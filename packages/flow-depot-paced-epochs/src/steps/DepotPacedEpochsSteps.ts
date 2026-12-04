@@ -51,12 +51,14 @@ const { SysioContractName, SysioMsgchChainkind, SysioSyndItemKind } = SysioContr
  * and its traffic plus its traffic wait, and it advances then; a strict majority of the seats on
  * duty decides an epoch at the delivery that completes it; and a member that missed its epoch
  * delivers it late, inside the late window, and is credited when the books close, once that window
- * has passed and with no advance. The outpost keeps only its latest emitted envelope, so a strict
- * majority of the group on duty after the member's epoch is held stopped until those books close:
- * the outpost cannot emit that next epoch over the envelope the member delivers late. Waits on
+ * has passed and with no advance. The outpost keeps only its latest emitted envelope, and the chain
+ * runs one group, so once the member's epoch is decided with the chain idle the group's other seats
+ * are held stopped until those books close: no strict majority can relay the next epoch to the
+ * outpost, which therefore cannot emit it over the envelope the member delivers late. Waits on
  * traffic the flow creates poll without the keep-due pump; only the late-delivery phase, which
- * needs advances nothing queued would bring, keeps Ethereum due until the epoch after the member's
- * opens. Every pure check is exported on its own so the unit tests drive it without a chain.
+ * needs advances nothing queued would bring, keeps Ethereum due: until the member's epoch opens,
+ * and, with every relay of the group down, until it is due, when the flow pushes the advance's
+ * `chkcons` itself. Every pure check is exported on its own so the unit tests drive it without a chain.
  */
 export namespace DepotPacedEpochsSteps {
   /** Every OPP stream position the idle check compares, at one instant. */
@@ -86,7 +88,8 @@ export namespace DepotPacedEpochsSteps {
     /** The group on duty in that epoch: a strict majority of its seats records the traffic. */
     readonly group: readonly string[]
     /**
-     * The group on duty next. It also reports the backlog once the chain has stayed not due a
+     * The group the chain announced (`epochstate.next_group`), on duty from its next advance; empty
+     * when none is announced. It also reports the backlog once the chain has stayed not due a
      * minimum past its epoch start, and a strict majority of its own seats records the traffic too.
      */
     readonly nextGroup: readonly string[]
@@ -105,11 +108,12 @@ export namespace DepotPacedEpochsSteps {
     /** The group on duty for it, the stopped member among them. */
     readonly group: readonly string[]
     /**
-     * The group on duty for the epoch after it. A strict majority of its seats is held stopped
-     * until the member's books close, so the outpost cannot emit that epoch's envelope over the one
-     * the member delivers late.
+     * The group's seats other than the member's, in seat order. The chain runs one group, so they
+     * also serve the epoch after it: they are held stopped from the member's epoch's decision until
+     * its books close, so no strict majority can relay that next epoch to the outpost, which cannot
+     * emit it over the envelope the member delivers late.
      */
-    readonly followingGroup: readonly string[]
+    readonly heldSeats: readonly string[]
   }
 
   // ── Output keys ───────────────────────────────────────────────────────────
@@ -168,6 +172,26 @@ export namespace DepotPacedEpochsSteps {
    */
   export function strictMajorityOf(seats: number): number {
     return Math.floor(seats / 2) + 1
+  }
+
+  /**
+   * The seats the late-delivery phase holds stopped — pure: every seat of the group but the
+   * member's, so the member, the one seat left running, is short of a strict majority and cannot
+   * carry the epoch after its own to the outpost.
+   *
+   * @param seats - The group's seats.
+   * @returns The seats held.
+   * @throws When the member's seat alone is a strict majority (a group of one), which no hold can
+   *   keep from deciding the next epoch.
+   */
+  export function heldSeatCount(seats: number): number {
+    const held = seats - 1
+    Assert.ok(
+      seats - held < strictMajorityOf(seats),
+      `a group of ${seats} seat(s): the member's seat alone is a strict majority, so holding the others cannot ` +
+        "stop the next epoch"
+    )
+    return held
   }
 
   /**
@@ -307,8 +331,8 @@ export namespace DepotPacedEpochsSteps {
   }
 
   /**
-   * Assert a strict majority of the seats of the group on duty, or of the next group, reported
-   * the outpost's backlog in the epoch the traffic made due, and that the chain's traffic dates
+   * Assert a strict majority of the seats of the group on duty, or of the group it announced,
+   * reported the outpost's backlog in the epoch the traffic made due, and that the chain's traffic dates
    * from the oldest pending message a majority's reports hold — pure: a group's majority time is
    * the m-th smallest `oldest_pending_at` its seats reported, m the strict majority of its seats,
    * and `traffic_since` is the earliest such time, as `sysio.epoch` keeps the earliest traffic.
@@ -443,31 +467,52 @@ export namespace DepotPacedEpochsSteps {
   }
 
   /**
-   * The group on duty `epochsAhead` epochs past the current one — pure: window slot `k` serves
-   * epoch `current_epoch_index + k - current_batch_op_group`, so that epoch's group sits
-   * `epochsAhead` slots past the cursor.
+   * The chain's group on duty — pure: `batch_op_groups[current_batch_op_group]`, the chain's one
+   * group.
    *
    * @param state - The chain's `epochstate` row.
-   * @param epochsAhead - Epochs past the current one.
-   * @returns That epoch's group (absent when the window holds no such slot).
+   * @returns The group (absent when the chain has no schedule).
    */
-  export function onDutyGroupAhead(state: SysioContracts.SysioEpochEpochStateType, epochsAhead: number): string[] {
-    return state?.batch_op_groups?.[state.current_batch_op_group + epochsAhead]
+  export function groupOnDuty(state: SysioContracts.SysioEpochEpochStateType): string[] {
+    return state?.batch_op_groups?.[state.current_batch_op_group]
+  }
+
+  /**
+   * The group the chain announced (`epochstate.next_group`) — pure: on duty from the chain's next
+   * advance.
+   *
+   * @param state - The chain's `epochstate` row.
+   * @returns The announced group, empty when none is announced.
+   */
+  export function announcedGroup(state: SysioContracts.SysioEpochEpochStateType): string[] {
+    return state?.next_group ?? []
+  }
+
+  /**
+   * The group on duty for the chain's next epoch — pure: the announced group when there is one,
+   * which takes duty at the next advance, else the group on duty, which keeps it.
+   *
+   * @param state - The chain's `epochstate` row.
+   * @returns The group (absent when the chain has no schedule).
+   */
+  export function groupOnDutyNext(state: SysioContracts.SysioEpochEpochStateType): string[] {
+    const announced = announcedGroup(state)
+    return announced.length > 0 ? announced : groupOnDuty(state)
   }
 
   /**
    * The epoch `account` is next on duty for, when its relay can be stopped before that epoch opens
-   * — pure: the chain's current epoch is decided, the next epoch's group seats `account`, and the
-   * chain is idle or due no sooner than one graceful stop (`ManagedProcess.GracefulKillMs`) from the
-   * head. The keep-due pump gives each new epoch traffic, so a decided epoch is usually already
-   * waiting for its `due_at` and is never idle at that moment. The group after it, two slots past
-   * the cursor, rides along as the duty epoch's following group.
+   * — pure: the chain's current epoch is decided, the next epoch's group ({@link groupOnDutyNext})
+   * seats `account`, and the chain is idle or due no sooner than one graceful stop
+   * (`ManagedProcess.GracefulKillMs`) from the head. The keep-due pump gives each new epoch traffic,
+   * so a decided epoch is usually already waiting for its `due_at` and is never idle at that moment.
+   * The group's other seats ride along as the seats held later.
    *
    * @param state - The chain's `epochstate` row.
    * @param consensus - The chain's `outpcons` row.
    * @param account - The member's account.
    * @param headMs - The depot head (ms).
-   * @returns The duty epoch, its group and the group after it, or `undefined` while the member is
+   * @returns The duty epoch, its group and the seats to hold, or `undefined` while the member is
    *   not next or the advance is too close.
    */
   export function nextDutyEpochOf(
@@ -476,14 +521,18 @@ export namespace DepotPacedEpochsSteps {
     account: string,
     headMs: number
   ): DutyEpoch {
-    const group = onDutyGroupAhead(state, 1),
+    const group = groupOnDutyNext(state),
       ready =
         state != null &&
         Steps.epochAdvance.hasDecidedEpoch(consensus, state.current_epoch_index) &&
         group?.includes(account) &&
         Steps.contracts.sysio.epoch.msUntilDue(state, headMs) >= ManagedProcess.GracefulKillMs
     return ready
-      ? { epochIndex: state.current_epoch_index + 1, group, followingGroup: onDutyGroupAhead(state, 2) }
+      ? {
+          epochIndex: state.current_epoch_index + 1,
+          group,
+          heldSeats: group.filter(seat => seat !== account)
+        }
       : undefined
   }
 
@@ -1003,6 +1052,7 @@ export namespace DepotPacedEpochsSteps {
       observed: DueObservation = await pollFor(
         `the ${chain} chain has traffic`,
         async () => {
+          signal.throwIfAborted()
           const [states, info] = await Promise.all([
               Steps.contracts.sysio.epoch.readEpochStates(ctx),
               ctx.wire.getInfo()
@@ -1012,8 +1062,8 @@ export namespace DepotPacedEpochsSteps {
           return {
             reading,
             observedAtMs: WireClient.chainTimeMs(info.head_block_time),
-            group: onDutyGroupAhead(states[chain], 0),
-            nextGroup: onDutyGroupAhead(states[chain], 1),
+            group: groupOnDuty(states[chain]),
+            nextGroup: announcedGroup(states[chain]),
             reports: epochBacklogReports(await readQueueReports(ctx), chain, reading.epochIndex)
           }
         },
@@ -1022,6 +1072,7 @@ export namespace DepotPacedEpochsSteps {
       ),
       configs = await Steps.contracts.sysio.epoch.readEpochConfigs(ctx)
     WireEconomicClockTool.assertDueAt(observed.reading, configs[chain], chain)
+    signal.throwIfAborted()
     ctx.outputs.set(dueObservationKey(chain), observed)
     log.info(
       `[depot-paced-epochs] ${chain} epoch ${observed.reading.epochIndex} has traffic since ` +
@@ -1031,7 +1082,7 @@ export namespace DepotPacedEpochsSteps {
   }
 
   /**
-   * Assert a strict majority of the seats of `chain`'s group on duty, or of its next group, reported
+   * Assert a strict majority of the seats of `chain`'s group on duty, or of its announced group, reported
    * its outpost backlog, and its traffic dates from the oldest message they reported
    * ({@link assertBacklogMajority}).
    *
@@ -1245,7 +1296,7 @@ export namespace DepotPacedEpochsSteps {
   /**
    * Wait, keeping `chain` due, until its current epoch is decided, the member sits in the group on
    * duty for the next epoch and that epoch opens no sooner than one graceful stop from now
-   * ({@link nextDutyEpochOf}), and record that epoch, its group and the group after it
+   * ({@link nextDutyEpochOf}), and record that epoch, its group and the seats to hold
    * ({@link DutyEpochKey}).
    *
    * @param actor - The narrative subject.
@@ -1296,6 +1347,7 @@ export namespace DepotPacedEpochsSteps {
         [chain],
         `${input.label} sits in the ${chain} group on duty next, the epoch decided and its advance a stop away`,
         async () => {
+          signal.throwIfAborted()
           const [states, consensus, info] = await Promise.all([
             Steps.contracts.sysio.epoch.readEpochStates(ctx),
             Steps.contracts.sysio.msgch.readOutpostConsensus(ctx),
@@ -1312,89 +1364,183 @@ export namespace DepotPacedEpochsSteps {
         Constants.PollIntervalMs,
         signal
       )
+    signal.throwIfAborted()
     ctx.outputs.set(DutyEpochKey, duty)
     log.info(
       `[depot-paced-epochs] ${input.label} is on duty for ${chain} epoch ${duty.epochIndex} ` +
-        `with ${duty.group.join(", ")}, followed by ${duty.followingGroup?.join(", ")}`
+        `with ${duty.group.join(", ")}; the seats held later are ${duty.heldSeats.join(", ")}`
     )
   }
 
-  // ── Steps: hold the following group ───────────────────────────────────────
-
-  /** Input of the steps that stop or relaunch one held seat of the duty epoch's following group. */
-  export interface FollowingSeatInput extends StepInput {
-    readonly kind: "DepotPacedEpochsSteps.FollowingSeatInput"
-    /** The seat's position in the following group ({@link DutyEpoch.followingGroup}), from 0. */
-    readonly seat: number
-  }
-
-  /** The {@link FollowingSeatInput} of `seat`. */
-  function createFollowingSeatInput(seat: number): FollowingSeatInput {
-    return { kind: "DepotPacedEpochsSteps.FollowingSeatInput", seat }
-  }
-
   /**
-   * The planned batch-operator node holding `seat` of the duty epoch's following group: the node
-   * whose operator's account sits in that seat.
-   *
-   * @param ctx - The build context: the recorded duty epoch ({@link DutyEpochKey}), the key store
-   *   and the config.
-   * @param seat - The seat's position in the following group, from 0.
-   * @returns The node.
-   * @throws When the duty epoch was never recorded, the seat is empty, or no planned node runs its
-   *   account.
-   */
-  export function followingSeatNode<C extends ClusterBuildContext>(ctx: C, seat: number): NodeConfig {
-    const { epochIndex, followingGroup } = ctx.outputs.assert(DutyEpochKey),
-      account = followingGroup?.[seat],
-      node = NodeConfig.batchOperatorNodes(ctx.config).find(
-        planned => ctx.keyStore.assertOperator(planned.batchOperatorLabel).account === account
-      )
-    Assert.ok(account != null, `the group on duty after epoch ${epochIndex} has no seat ${seat + 1}`)
-    Assert.ok(
-      node != null,
-      `no planned batch-operator node runs ${account}, seat ${seat + 1} after epoch ${epochIndex}`
-    )
-    return node
-  }
-
-  /**
-   * Stop the relay holding `seat` of the duty epoch's following group, retaining its data. Plan one
-   * per seat of a strict majority of the group, right after the member's stop: the duty epoch opens
-   * no sooner than one graceful stop after the member is found next on duty, and the epoch after
-   * it a chain minimum later, so the held seats are down before that epoch's envelope exists. The
-   * Ethereum outpost tips an epoch on a strict majority of its group, so it cannot emit the epoch
-   * after the duty epoch, and its one latest-envelope slot keeps the duty epoch's envelope for the
-   * member, whose relay was stopped before reading it, to deliver late. The group's remaining seat
-   * still runs and, elected for that epoch, closes the duty epoch's books once its late window has
-   * passed, as it would without the hold.
+   * Wait, keeping `chain` due, until it advances into the duty epoch, which the member's stop
+   * preceded, and assert it opened exactly that epoch. The pump judges the same snapshot as the
+   * check and pushes nothing once the duty epoch is current, so the duty epoch opens with no traffic.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
    * @param description - One-line description.
    * @param options - Step option overrides.
-   * @param seat - The seat's position in the following group, from 0.
+   * @param chain - The outpost chain.
+   * @returns The await step.
+   */
+  export function planAwaitDutyEpochOpened<C extends ClusterBuildContext = ClusterBuildContext>(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    chain: OutpostChainCodename
+  ): ClusterBuildStep<C, ChainInput> {
+    return ClusterBuildStep.create<C, ChainInput>(
+      actor,
+      name,
+      description,
+      options,
+      createChainInput(chain),
+      runAwaitDutyEpochOpened
+    )
+  }
+
+  /**
+   * Named runner — poll the chain's `epochstate`, keeping it due, until it reached the duty epoch.
+   *
+   * @param ctx - The build context.
+   * @param input - The chain.
+   * @param signal - Abort signal.
+   * @throws When the duty epoch was never recorded, the chain skipped past it, or it does not open
+   *   in time.
+   */
+  export async function runAwaitDutyEpochOpened<C extends ClusterBuildContext>(
+    ctx: C,
+    input: ChainInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const { chain } = input,
+      duty = ctx.outputs.assert(DutyEpochKey),
+      state = await Steps.epochAdvance.pollForKeepingDue(
+        ctx,
+        [chain],
+        `the ${chain} chain opens epoch ${duty.epochIndex}`,
+        async snapshot => {
+          signal.throwIfAborted()
+          return Number(snapshot?.[chain]?.current_epoch_index) >= duty.epochIndex ? snapshot[chain] : null
+        },
+        ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.DutyEpochBudgetEpochs),
+        Constants.PollIntervalMs,
+        signal
+      )
+    Assert.strictEqual(
+      Number(state.current_epoch_index),
+      duty.epochIndex,
+      `the ${chain} chain moved to epoch ${state.current_epoch_index}, past the duty epoch ${duty.epochIndex}`
+    )
+  }
+
+  /**
+   * Assert the chain holds the decided duty epoch with no traffic — pure: it is still the current
+   * epoch and the chain is idle (`EpochContractSteps.isIdle`), so `sysio.msgch::chkcons` leaves it
+   * current until the flow gives it traffic, and holding the group's other seats cannot race an
+   * advance.
+   *
+   * @param state - The chain's `epochstate` row.
+   * @param duty - The duty epoch.
+   * @param chain - The outpost chain.
+   * @throws When the chain moved past the duty epoch or has traffic.
+   */
+  export function assertHeldAtDutyEpoch(
+    state: SysioContracts.SysioEpochEpochStateType,
+    duty: DutyEpoch,
+    chain: OutpostChainCodename
+  ): void {
+    Assert.ok(state != null, `sysio.epoch::epochstate has no ${chain} row`)
+    Assert.strictEqual(
+      Number(state.current_epoch_index),
+      duty.epochIndex,
+      `the ${chain} chain moved to epoch ${state.current_epoch_index} once the duty epoch ${duty.epochIndex} was decided`
+    )
+    Assert.ok(
+      Steps.contracts.sysio.epoch.isIdle(state),
+      `the ${chain} chain has traffic in the decided duty epoch ${duty.epochIndex}, so it would advance before ` +
+        "the group's other seats are held"
+    )
+  }
+
+  // ── Steps: hold the group's other seats ───────────────────────────────────
+
+  /** Input of the steps that stop or relaunch one held seat of the duty epoch's group. */
+  export interface HeldSeatInput extends StepInput {
+    readonly kind: "DepotPacedEpochsSteps.HeldSeatInput"
+    /** The seat's position among the group's other seats ({@link DutyEpoch.heldSeats}), from 0. */
+    readonly seat: number
+  }
+
+  /** The {@link HeldSeatInput} of `seat`. */
+  function createHeldSeatInput(seat: number): HeldSeatInput {
+    return { kind: "DepotPacedEpochsSteps.HeldSeatInput", seat }
+  }
+
+  /**
+   * The planned batch-operator node holding `seat` of the duty epoch's held seats: the node whose
+   * operator's account sits in that seat.
+   *
+   * @param ctx - The build context: the recorded duty epoch ({@link DutyEpochKey}), the key store
+   *   and the config.
+   * @param seat - The seat's position among the held seats, from 0.
+   * @returns The node.
+   * @throws When the duty epoch was never recorded, the seat is empty, or no planned node runs its
+   *   account.
+   */
+  export function heldSeatNode<C extends ClusterBuildContext>(ctx: C, seat: number): NodeConfig {
+    const { epochIndex, heldSeats } = ctx.outputs.assert(DutyEpochKey),
+      account = heldSeats?.[seat],
+      node = NodeConfig.batchOperatorNodes(ctx.config).find(
+        planned => ctx.keyStore.assertOperator(planned.batchOperatorLabel).account === account
+      )
+    Assert.ok(account != null, `the group on duty for epoch ${epochIndex} has no held seat ${seat + 1}`)
+    Assert.ok(
+      node != null,
+      `no planned batch-operator node runs ${account}, held seat ${seat + 1} of epoch ${epochIndex}`
+    )
+    return node
+  }
+
+  /**
+   * Stop the relay holding `seat` of the group's other seats, retaining its data. Plan one per held
+   * seat once the duty epoch is decided and the chain holds it with no traffic
+   * ({@link assertHeldAtDutyEpoch}): the chain runs one group, so these seats also serve the epoch
+   * after it, and with them and the member down no strict majority can relay that epoch to the
+   * Ethereum outpost, which tips an epoch on a strict majority of its group. Its one latest-envelope
+   * slot then keeps the duty epoch's envelope for the member, whose relay was stopped before
+   * reading it, to deliver late. The member's relay, restarted, is the one seat running and, in the
+   * group on duty, closes the duty epoch's books once its late window has passed.
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param seat - The seat's position among the held seats, from 0.
    * @returns The stop step.
    */
-  export function planHoldFollowingSeat<C extends ClusterBuildContext = ClusterBuildContext>(
+  export function planHoldSeat<C extends ClusterBuildContext = ClusterBuildContext>(
     actor: Report.Actor,
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
     seat: number
-  ): ClusterBuildStep<C, FollowingSeatInput> {
-    return ClusterBuildStep.create<C, FollowingSeatInput>(
+  ): ClusterBuildStep<C, HeldSeatInput> {
+    return ClusterBuildStep.create<C, HeldSeatInput>(
       actor,
       name,
       description,
       options,
-      createFollowingSeatInput(seat),
-      runHoldFollowingSeat
+      createHeldSeatInput(seat),
+      runHoldSeat
     )
   }
 
   /**
-   * Named runner — resolve the seat's node ({@link followingSeatNode}) and stop and reap it
+   * Named runner — resolve the seat's node ({@link heldSeatNode}) and stop and reap it
    * (`NodeopProcessSteps.runStop`).
    *
    * @param ctx - The build context.
@@ -1402,50 +1548,47 @@ export namespace DepotPacedEpochsSteps {
    * @param signal - Abort signal.
    * @throws When the seat's node cannot be resolved or is not running.
    */
-  export async function runHoldFollowingSeat<C extends ClusterBuildContext>(
+  export async function runHoldSeat<C extends ClusterBuildContext>(
     ctx: C,
-    input: FollowingSeatInput,
+    input: HeldSeatInput,
     signal: AbortSignal
   ): Promise<void> {
     signal.throwIfAborted()
-    const node = followingSeatNode(ctx, input.seat)
+    const node = heldSeatNode(ctx, input.seat)
     await Steps.processes.nodeop.runStop(ctx, { kind: "NodeopProcessSteps.StopInput", nodeName: node.name }, signal)
-    log.info(
-      `[depot-paced-epochs] held ${node.name} (${node.batchOperatorLabel}), ` +
-        `seat ${input.seat + 1} of the following group`
-    )
+    log.info(`[depot-paced-epochs] held ${node.name} (${node.batchOperatorLabel}), held seat ${input.seat + 1}`)
   }
 
   /**
-   * Relaunch the relay holding `seat` of the duty epoch's following group with its retained data
-   * and keys. Plan one per held seat once the books credit the member.
+   * Relaunch the relay holding `seat` of the group's other seats with its retained data and keys.
+   * Plan one per held seat once the books credit the member.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
    * @param description - One-line description.
    * @param options - Step option overrides.
-   * @param seat - The seat's position in the following group, from 0.
+   * @param seat - The seat's position among the held seats, from 0.
    * @returns The start step.
    */
-  export function planReleaseFollowingSeat<C extends ClusterBuildContext = ClusterBuildContext>(
+  export function planReleaseSeat<C extends ClusterBuildContext = ClusterBuildContext>(
     actor: Report.Actor,
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
     seat: number
-  ): ClusterBuildStep<C, FollowingSeatInput> {
-    return ClusterBuildStep.create<C, FollowingSeatInput>(
+  ): ClusterBuildStep<C, HeldSeatInput> {
+    return ClusterBuildStep.create<C, HeldSeatInput>(
       actor,
       name,
       description,
       options,
-      createFollowingSeatInput(seat),
-      runReleaseFollowingSeat
+      createHeldSeatInput(seat),
+      runReleaseSeat
     )
   }
 
   /**
-   * Named runner — resolve the seat's node ({@link followingSeatNode}) and start it
+   * Named runner — resolve the seat's node ({@link heldSeatNode}) and start it
    * (`NodeopProcessSteps.runStart`).
    *
    * @param ctx - The build context.
@@ -1453,24 +1596,22 @@ export namespace DepotPacedEpochsSteps {
    * @param signal - Abort signal.
    * @throws When the seat's node cannot be resolved or does not start.
    */
-  export async function runReleaseFollowingSeat<C extends ClusterBuildContext>(
+  export async function runReleaseSeat<C extends ClusterBuildContext>(
     ctx: C,
-    input: FollowingSeatInput,
+    input: HeldSeatInput,
     signal: AbortSignal
   ): Promise<void> {
     signal.throwIfAborted()
-    const node = followingSeatNode(ctx, input.seat)
+    const node = heldSeatNode(ctx, input.seat)
     await Steps.processes.nodeop.runStart(ctx, { kind: "NodeopProcessSteps.StartInput", nodeName: node.name }, signal)
-    log.info(
-      `[depot-paced-epochs] released ${node.name} (${node.batchOperatorLabel}), ` +
-        `seat ${input.seat + 1} of the following group`
-    )
+    log.info(`[depot-paced-epochs] released ${node.name} (${node.batchOperatorLabel}), held seat ${input.seat + 1}`)
   }
 
   /**
-   * Wait, keeping `chain` due, for the duty epoch to be decided, and assert a strict majority of its
+   * Wait, adding no traffic, for the duty epoch to be decided, and assert a strict majority of its
    * seats decided it at the delivery that completed it, the stopped member absent
-   * ({@link assertMajorityDecision}); record its winner ({@link WinningChecksumKey}).
+   * ({@link assertMajorityDecision}), and the chain holds it with no traffic
+   * ({@link assertHeldAtDutyEpoch}); record its winner ({@link WinningChecksumKey}).
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
@@ -1499,14 +1640,16 @@ export namespace DepotPacedEpochsSteps {
   }
 
   /**
-   * Named runner — poll `outpcons`, keeping the chain due, until it accepts the duty epoch's winner,
-   * then read the epoch's deliveries and the envelope log and check them.
+   * Named runner — poll `outpcons`, adding no traffic, until it accepts the duty epoch's winner, then
+   * read the epoch's deliveries, the envelope log and the chain's `epochstate` and check them. The
+   * signal is checked before every read and before the winner is recorded, so a cancelled step
+   * reads and records nothing more.
    *
    * @param ctx - The build context.
    * @param input - The chain and the stopped member.
    * @param signal - Abort signal.
-   * @throws When the duty epoch was never recorded, it is not decided in time, or
-   *   {@link assertMajorityDecision} fails.
+   * @throws When the signal aborts, the duty epoch was never recorded, it is not decided in time, or
+   *   {@link assertMajorityDecision} or {@link assertHeldAtDutyEpoch} fails.
    */
   export async function runAwaitMajorityDecision<C extends ClusterBuildContext>(
     ctx: C,
@@ -1516,26 +1659,26 @@ export namespace DepotPacedEpochsSteps {
     signal.throwIfAborted()
     const { chain } = input,
       duty = ctx.outputs.assert(DutyEpochKey),
-      consensus = await Steps.epochAdvance.pollForKeepingDue(
-        ctx,
-        [chain],
+      consensus = await pollFor(
         `the ${chain} epoch ${duty.epochIndex} is decided`,
         async () => {
+          signal.throwIfAborted()
           const row = (await Steps.contracts.sysio.msgch.readOutpostConsensus(ctx))[chain]
           return Steps.epochAdvance.hasDecidedEpoch(row, duty.epochIndex) ? row : null
         },
         ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.MajorityBudgetEpochs),
-        Constants.PollIntervalMs,
-        signal
+        Constants.PollIntervalMs
       )
     Assert.strictEqual(
       consensus.epoch_index,
       duty.epochIndex,
       `the ${chain} chain decided epoch ${consensus.epoch_index} past epoch ${duty.epochIndex}`
     )
-    const [envelopes, envelopeLog] = await Promise.all([
+    signal.throwIfAborted()
+    const [envelopes, envelopeLog, state] = await Promise.all([
       Steps.contracts.sysio.msgch.readEnvelopes(ctx),
-      readEnvelopeLog(ctx)
+      readEnvelopeLog(ctx),
+      Steps.contracts.sysio.epoch.readEpochState(ctx, chain)
     ])
     assertMajorityDecision(
       Steps.contracts.sysio.msgch.outpostEpochEnvelopes(envelopes, chain, duty.epochIndex),
@@ -1545,7 +1688,79 @@ export namespace DepotPacedEpochsSteps {
       consensus.winning_checksum,
       chain
     )
+    assertHeldAtDutyEpoch(state, duty, chain)
+    signal.throwIfAborted()
     ctx.outputs.set(WinningChecksumKey, consensus.winning_checksum)
+  }
+
+  /**
+   * Wait, keeping `chain` due, until the decided duty epoch is due its advance, which nothing would
+   * push with every relay of its group down: the flow then pushes `sysio.msgch::chkcons` itself.
+   * The pump gives the idle chain traffic, so it is due at the later of the duty epoch's start plus
+   * its minimum and that traffic plus its traffic wait.
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param chain - The outpost chain.
+   * @returns The await step.
+   */
+  export function planAwaitDutyEpochDue<C extends ClusterBuildContext = ClusterBuildContext>(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    chain: OutpostChainCodename
+  ): ClusterBuildStep<C, ChainInput> {
+    return ClusterBuildStep.create<C, ChainInput>(
+      actor,
+      name,
+      description,
+      options,
+      createChainInput(chain),
+      runAwaitDutyEpochDue
+    )
+  }
+
+  /**
+   * Named runner — poll the chain's `epochstate` and the depot head, keeping the chain due, until
+   * the duty epoch is due; fail the moment the chain is past it.
+   *
+   * @param ctx - The build context.
+   * @param input - The chain.
+   * @param signal - Abort signal.
+   * @throws When the duty epoch was never recorded, the chain moved past it, or it is not due in
+   *   time.
+   */
+  export async function runAwaitDutyEpochDue<C extends ClusterBuildContext>(
+    ctx: C,
+    input: ChainInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const { chain } = input,
+      duty = ctx.outputs.assert(DutyEpochKey)
+    await Steps.epochAdvance.pollUntilKeepingDue(
+      ctx,
+      [chain],
+      `the ${chain} duty epoch ${duty.epochIndex} is due its advance`,
+      async snapshot => {
+        signal.throwIfAborted()
+        const state = snapshot?.[chain]
+        if (state == null) return false
+        Assert.strictEqual(
+          Number(state.current_epoch_index),
+          duty.epochIndex,
+          `the ${chain} chain moved to epoch ${state.current_epoch_index} while its group's relays were down`
+        )
+        const info = await ctx.wire.getInfo()
+        return Steps.contracts.sysio.epoch.msUntilDue(state, WireClient.chainTimeMs(info.head_block_time)) <= 0
+      },
+      ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.DutyEpochDueBudgetEpochs),
+      Constants.PollIntervalMs,
+      signal
+    )
   }
 
   /**
@@ -1598,6 +1813,7 @@ export namespace DepotPacedEpochsSteps {
         [chain],
         `the ${chain} chain advances past epoch ${duty.epochIndex}`,
         async () => {
+          signal.throwIfAborted()
           const read = (await WireEconomicClockTool.readConsensusReadings(ctx))[chain]
           return read.epochIndex > duty.epochIndex ? read : null
         },
@@ -1610,6 +1826,7 @@ export namespace DepotPacedEpochsSteps {
       duty.epochIndex + 1,
       `the ${chain} chain moved from epoch ${duty.epochIndex} to ${reading.epochIndex}`
     )
+    signal.throwIfAborted()
     ctx.outputs.set(LateWindowStartKey, reading.epochStartMs)
   }
 
@@ -1663,10 +1880,12 @@ export namespace DepotPacedEpochsSteps {
       account = ctx.keyStore.assertOperator(input.label).account,
       row = await pollFor(
         `${input.label} delivers the ${chain} epoch ${duty.epochIndex} late`,
-        async () =>
-          Steps.contracts.sysio.msgch
+        async () => {
+          signal.throwIfAborted()
+          return Steps.contracts.sysio.msgch
             .outpostEpochEnvelopes(await Steps.contracts.sysio.msgch.readEnvelopes(ctx), chain, duty.epochIndex)
-            .find(candidate => candidate.batch_op_name === account),
+            .find(candidate => candidate.batch_op_name === account)
+        },
         ProtocolTiming.effectiveEpochsMs(ctx.config.outpostEpochDurationSec[chain], Constants.LateDeliveryBudgetEpochs),
         Constants.PollIntervalMs
       ),
@@ -1686,8 +1905,9 @@ export namespace DepotPacedEpochsSteps {
   /**
    * Wait, with no keep-due pump, for the duty epoch's books to close once its late window has
    * passed, and assert they credit the member's delivery ({@link assertDeliveryCredited}) and closed
-   * with no advance ({@link assertBooksClosedAfterLateWindow}). The following group's seat that the
-   * hold leaves running closes them ({@link planHoldFollowingSeat}).
+   * with no advance ({@link assertBooksClosedAfterLateWindow}). The member's relay, the one seat of
+   * the group on duty running ({@link planHoldSeat}), closes them: an elected relay pushes
+   * `sysio.msgch::chkcons` once the books are closable.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
@@ -1737,6 +1957,7 @@ export namespace DepotPacedEpochsSteps {
       rows = await pollFor(
         `the books of the ${chain} epoch ${duty.epochIndex} close`,
         async () => {
+          signal.throwIfAborted()
           const read = memberDeliveryRows(await readDeliveryLog(ctx), account, chain, duty.epochIndex)
           return read.length > 0 ? read : null
         },

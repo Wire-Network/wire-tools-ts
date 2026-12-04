@@ -357,7 +357,7 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991,
-                  "description": "Index into groups of the first active group — the chain's sysio.epoch epochstate.current_batch_op_group when the file is written (0: the front of the window is always the current group)"
+                  "description": "Index into groups of the first active group — the chain's sysio.epoch epochstate.current_batch_op_group when the file is written (always 0: a chain runs one group)"
                 },
                 "groups": {
                   "minItems": 1,
@@ -372,7 +372,7 @@
                       "description": "WIRE account name"
                     }
                   },
-                  "description": "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): groups[k] serves the chain's epoch k + 1, and a fixed schedule's one group every epoch; each member is the accountName of a BATCH operator in operators"
+                  "description": "The chain's batch-operator schedule (its sysio.epoch epochstate.batch_op_groups): the chain's one group, which serves every epoch; each member is the accountName of a BATCH operator in operators"
                 }
               },
               "required": [
@@ -404,7 +404,7 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991,
-                  "description": "Index into groups of the first active group — the chain's sysio.epoch epochstate.current_batch_op_group when the file is written (0: the front of the window is always the current group)"
+                  "description": "Index into groups of the first active group — the chain's sysio.epoch epochstate.current_batch_op_group when the file is written (always 0: a chain runs one group)"
                 },
                 "groups": {
                   "minItems": 1,
@@ -419,7 +419,7 @@
                       "description": "WIRE account name"
                     }
                   },
-                  "description": "The chain's batch-operator window in slot order (its sysio.epoch epochstate.batch_op_groups): groups[k] serves the chain's epoch k + 1, and a fixed schedule's one group every epoch; each member is the accountName of a BATCH operator in operators"
+                  "description": "The chain's batch-operator schedule (its sysio.epoch epochstate.batch_op_groups): the chain's one group, which serves every epoch; each member is the accountName of a BATCH operator in operators"
                 }
               },
               "required": [

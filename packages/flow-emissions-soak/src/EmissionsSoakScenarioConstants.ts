@@ -1,5 +1,5 @@
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { ProtocolTiming } from "@wireio/cluster-tool"
+import { MaxOperatorsPerEpoch, ProtocolTiming } from "@wireio/cluster-tool"
 
 /**
  * Constants for the emissions + dclaim payout soak flow. Values carry over from
@@ -43,14 +43,11 @@ export namespace EmissionsSoakScenarioConstants {
   /** Producers in the bootstrap roster. */
   export const ProducerCount = 3
   /**
-   * Bootstrapped batch operators in the bootstrap roster — the mainnet roster
-   * size, so the soak exercises the full 3-group × 7-member sliding window (and
-   * its per-epoch rotation) over the whole soak window rather than a small one.
-   * Must stay ODD and divisible by {@link BatchOperatorGroupCount}.
+   * Bootstrapped batch operators in the bootstrap roster — one group of the
+   * largest size the depot seats, so the soak exercises the widest group over
+   * the whole soak window rather than a small one.
    */
-  export const BatchOperatorCount = 21
-  /** Groups of each chain's rotating window: three, of seven each. */
-  export const BatchOperatorGroupCount = 3
+  export const BatchOperatorCount = MaxOperatorsPerEpoch
   /** Bootstrapped underwriters in the bootstrap roster. */
   export const UnderwriterCount = 0
 

@@ -880,8 +880,8 @@ export namespace PerChainEpochsSteps {
   }
 
   /**
-   * Assert the chain's schedule window seats the operator in no group while the chain advances
-   * `budgetEpochs` epochs — through a full rotation every new tail group leaves it out.
+   * Assert the chain's schedule seats the operator in no group while the chain advances
+   * `budgetEpochs` epochs — every group drawn and announced meanwhile leaves it out.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
@@ -892,7 +892,7 @@ export namespace PerChainEpochsSteps {
    * @param budgetEpochs - The chain's epochs to watch; also the poll's budget.
    * @returns The verify step.
    */
-  export function planVerifyUnseatedForRotation<C extends ClusterBuildContext = ClusterBuildContext>(
+  export function planVerifyStaysUnseated<C extends ClusterBuildContext = ClusterBuildContext>(
     actor: Report.Actor,
     name: string,
     description: string,
@@ -907,7 +907,7 @@ export namespace PerChainEpochsSteps {
       description,
       options,
       createSeatingInput(label, chain, budgetEpochs),
-      runVerifyUnseatedForRotation
+      runVerifyStaysUnseated
     )
   }
 
@@ -920,7 +920,7 @@ export namespace PerChainEpochsSteps {
    * @param signal - Abort signal.
    * @throws When a group seats the operator again, or the chain does not advance in time.
    */
-  export async function runVerifyUnseatedForRotation<C extends ClusterBuildContext>(
+  export async function runVerifyStaysUnseated<C extends ClusterBuildContext>(
     ctx: C,
     input: SeatingInput,
     signal: AbortSignal
@@ -961,9 +961,11 @@ export namespace PerChainEpochsSteps {
   }
 
   /**
-   * Wait until the chain's window seats the operator in a group appended after the named
-   * snapshot: one serving an epoch at least the window's length past the snapshot's index, which
-   * no group resident at the snapshot serves ({@link newSeatEpoch}).
+   * Wait until the chain's schedule seats the operator in a group serving an epoch after the
+   * named snapshot: one serving an epoch at least the window's length past the snapshot's index,
+   * which no group resident at the snapshot serves ({@link newSeatEpoch}). The chain's one group
+   * serves its current epoch, so this is its group on duty once the chain has advanced past the
+   * snapshot.
    *
    * @param actor - The narrative subject.
    * @param name - Step name (report row).
@@ -1002,8 +1004,8 @@ export namespace PerChainEpochsSteps {
   }
 
   /**
-   * Named runner — poll the chain's `epochstate` until a group appended after the snapshot seats
-   * the operator.
+   * Named runner — poll the chain's `epochstate` until a group serving an epoch after the snapshot
+   * seats the operator.
    *
    * @param ctx - The build context.
    * @param input - The operator, the chain, the snapshot and the budget.
@@ -1023,7 +1025,7 @@ export namespace PerChainEpochsSteps {
       epoch = await Steps.epochAdvance.pollForKeepingDue(
         ctx,
         [input.chain],
-        `a ${input.chain} group appended after epoch ${since} seats ${input.label}`,
+        `a ${input.chain} group serving an epoch after ${since} seats ${input.label}`,
         async () => newSeatEpoch(await Steps.contracts.sysio.epoch.readEpochState(ctx, input.chain), account, since),
         chainEpochsBudgetMs(ctx.config, input.chain, input.budgetEpochs),
         Constants.PollIntervalMs,
@@ -1033,10 +1035,11 @@ export namespace PerChainEpochsSteps {
   }
 
   /**
-   * The epoch a group appended after epoch `since` seats `account` for, or `undefined` when no such
-   * group does — pure. Window slot `k` serves epoch `current_epoch_index + k - current_batch_op_group`;
-   * at epoch `since` the resident groups served `since .. since + groups - 1`, so a slot serving
-   * `since + groups` or later was appended afterwards.
+   * The epoch a group serving an epoch after `since` seats `account` for, or `undefined` when no
+   * such group does — pure. Window slot `k` serves epoch
+   * `current_epoch_index + k - current_batch_op_group` (the chain's one group, at slot 0, its
+   * current epoch); at epoch `since` the resident groups served `since .. since + groups - 1`, so a
+   * slot serving `since + groups` or later serves an epoch after the snapshot.
    *
    * @param state - The chain's `epochstate` row (absent when the chain has no schedule).
    * @param account - The operator's account.

@@ -1049,17 +1049,13 @@ export function chainGroupOnDuty(state) {
 
 /**
  * A chain's next group, the group the next advance puts on duty, whose backlog reports
- * `sysio.msgch` tallies over its own seats: `epochstate.batch_op_groups[current_batch_op_group + 1]`
- * on a rotating window, else the group a fixed schedule announced (`epochstate.next_group`).
+ * `sysio.msgch` tallies over its own seats: the group the chain announced (`epochstate.next_group`).
  *
  * @param {object} state the chain's epoch row.
  * @return {string[] | null} the group's accounts, one per seat, or null when there is none.
  */
 export function chainNextGroup(state) {
-  const cursor = state?.current_batch_op_group,
-    windowGroup = Number.isInteger(cursor) ? state?.batch_op_groups?.[cursor + 1] : undefined,
-    announced = state?.next_group
-  if (Array.isArray(windowGroup)) return windowGroup
+  const announced = state?.next_group
   return Array.isArray(announced) && announced.length > 0 ? announced : null
 }
 

@@ -68,7 +68,6 @@ test("runs Ethereum and Solana at two distinct durations, neither a multiple of 
   Assert.equal(defaults.epochDurationSec, undefined)
   Assert.equal(defaults.economicEpochDurationSec, Constants.EconomicEpochDurationSec)
   Assert.equal(defaults.batchOperatorCount, Constants.BatchOperatorCount)
-  Assert.equal(defaults.batchOpGroups, Constants.BatchOperatorGroupCount)
   Assert.equal(defaults.adHocCount, Constants.AdHocDaemonCount)
   Assert.equal(defaults.terminateMaxPercentMisses24h, ClusterBuildDefaults.MaxTerminateMaxPercentMisses24h)
   Assert.deepEqual(defaults.requiredBatchOperatorCollateral, [
@@ -207,22 +206,22 @@ test("the operator joins Solana, then leaves Ethereum, and the leave reading fol
   Assert.equal(reseated.input.chain, OutpostChainCodename.SOLANA)
 })
 
-test("Ethereum stops seating the operator through a full rotation before Solana's duty is counted", () => {
+test("Ethereum stops seating the operator for a seat change's epochs before Solana's duty is counted", () => {
   const { build } = planned(),
     group = child(build, "LeavesOneChain"),
     names = namesOf(group),
     closes = step(group, "ethereum-seat-closes"),
-    rotation = step(group, "no-new-ethereum-seat"),
+    unseated = step(group, "no-new-ethereum-seat"),
     duty = step(group, "solana-seat-seconds")
   Assert.equal(closes.runner, PerChainEpochsSteps.runAwaitOperatorUnseated)
-  Assert.equal(rotation.runner, PerChainEpochsSteps.runVerifyUnseatedForRotation)
+  Assert.equal(unseated.runner, PerChainEpochsSteps.runVerifyStaysUnseated)
   Assert.equal(closes.input.chain, OutpostChainCodename.ETHEREUM)
-  Assert.equal(rotation.input.chain, OutpostChainCodename.ETHEREUM)
-  Assert.ok(rotation.input.budgetEpochs > Constants.RotationMarginEpochs)
+  Assert.equal(unseated.input.chain, OutpostChainCodename.ETHEREUM)
+  Assert.equal(unseated.input.budgetEpochs, Constants.SeatChangeEpochs)
   Assert.ok(names.indexOf("ethereum-seat-closes") < names.indexOf("record-solana-only-period"))
   Assert.equal(duty.input.chain, OutpostChainCodename.SOLANA)
   Assert.equal(duty.input.sincePeriodName, Constants.SolanaOnlyDutyPeriod)
-  Assert.equal(duty.input.budgetEpochs, rotation.input.budgetEpochs)
+  Assert.equal(duty.input.budgetEpochs, unseated.input.budgetEpochs)
 })
 
 test("the withdrawer joins Solana alone, stays unscheduled, and serves only Solana", () => {
@@ -298,14 +297,14 @@ test("Solana, kept due, advances under the pause before the withdrawal matures",
     kind: "PerChainEpochsSteps.AwaitConsensusAdvancedInput",
     chain: OutpostChainCodename.SOLANA,
     count: WireCollateralTool.WithdrawWaitConsensusEpochs,
-    budgetEpochs: WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.RotationMarginEpochs
+    budgetEpochs: WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.MarginEpochs
   })
   Assert.equal(
     kept.options.timeoutMs,
     PerChainEpochsSteps.chainEpochsBudgetMs(
       config,
       OutpostChainCodename.SOLANA,
-      WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.RotationMarginEpochs
+      WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.MarginEpochs
     ) + ProtocolTiming.PollDeadlineBufferMs
   )
   Assert.equal(recorded.input.observationName, Constants.SolanaAdvancedObservation)
