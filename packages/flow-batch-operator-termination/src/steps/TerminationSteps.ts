@@ -447,7 +447,8 @@ export namespace TerminationSteps {
    * on duty is non-empty and leaves the evicted operator out, the outpost seats every member of it,
    * and no longer seats the evicted operator. The depot ships `BATCH_OPERATOR_GROUPS` only with an
    * announcement or a roster, so a later envelope may publish no group: the outpost's own seats are
-   * the evidence that cannot be missed.
+   * the evidence that cannot be missed. The group's shape is validated first
+   * ({@link assertReplacementWindow}), so a group short of its seats never reaches this check.
    *
    * @param seats - The outpost's seats ({@link readEthereumOutpostSeats}) of the group's members and
    *   the evicted operator.
@@ -497,15 +498,17 @@ export namespace TerminationSteps {
   /**
    * Wait, keeping both chains due, until each outpost accepted {@link Constants.PostEvictionEpochs}
    * more epochs of its own chain and the missed chain's outpost installed the replacement group
-   * ({@link isPostEvictionComplete}); every group a newest outbound envelope publishes meanwhile must
-   * be one full group of standing operators without the evicted one ({@link assertPublishedGroups}).
-   * The missed chain is Ethereum ({@link Constants.MissedChain}), whose outpost seats are read
-   * ({@link readEthereumOutpostSeats}). The signal is checked before every read.
+   * ({@link isPostEvictionComplete}). Every poll holds the depot's own window on the missed chain,
+   * and every window a newest outbound envelope publishes, to one full group of `operators_per_epoch`
+   * standing operators without the evicted one ({@link assertReplacementWindow}), whether or not an
+   * envelope publishes a group, before the outpost's seats are read. The missed chain is Ethereum
+   * ({@link Constants.MissedChain}), whose outpost seats are read ({@link readEthereumOutpostSeats}).
+   * The signal is checked before every read.
    *
    * @param ctx - The build context.
    * @param signal - Abort signal.
-   * @throws When the signal aborts, a published group breaks the rule, or the wait does not complete
-   *   in time.
+   * @throws When the signal aborts, the depot's window or a published one breaks the rule, or the
+   *   wait does not complete in time.
    */
   export async function awaitPostEvictionEpochs(ctx: ClusterBuildContext, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
@@ -533,11 +536,20 @@ export namespace TerminationSteps {
         const { rows } = await ctx.wire.getOutboundEnvelopes()
         OutpostChainCodenames.forEach(chain =>
           publishedWindows(rows, chain).forEach(groups =>
-            assertPublishedGroups(chain, groups, groupSize, evicted, standing)
+            assertReplacementWindow(`the published ${chain} window`, groups, groupSize, evicted, standing)
           )
         )
-        const state = snapshot?.[Constants.MissedChain],
-          group = state?.batch_op_groups?.[state.current_batch_op_group] ?? []
+        const state = snapshot?.[Constants.MissedChain]
+        // A failed epochstate read yields no snapshot: poll again.
+        if (state == null) return false
+        assertReplacementWindow(
+          `the depot's ${Constants.MissedChain} window`,
+          state.batch_op_groups,
+          groupSize,
+          evicted,
+          standing
+        )
+        const group = state.batch_op_groups[state.current_batch_op_group] ?? []
         signal.throwIfAborted()
         const [cursors, seats] = await Promise.all([
           TerminationSteps.readInboundCursors(ctx),
@@ -604,34 +616,36 @@ export namespace TerminationSteps {
   }
 
   /**
-   * Assert one published window of `chain` after the eviction: it holds the chain's one group,
-   * standing operators fill every seat, no operator repeats, and the evicted operator is not in it.
+   * Assert one batch-operator window after the eviction — a window an outbound envelope published,
+   * or the depot's own `epochstate.batch_op_groups`: it holds the chain's one group, of exactly
+   * `groupSize` seats, all filled by standing operators, none repeated, and the evicted operator is
+   * not in it.
    *
-   * @param chain - The outpost chain (for the messages).
+   * @param window - What the window is, for the messages (e.g. "the published ETHEREUM window").
    * @param groups - The window's groups, as member accounts.
-   * @param groupSize - The seats of the group.
+   * @param groupSize - The seats of the group (`operators_per_epoch`).
    * @param evictedAccount - The evicted operator's account.
    * @param standing - The standing operators ({@link standingOperators}).
    * @throws On the first property that does not hold.
    */
-  export function assertPublishedGroups(
-    chain: OutpostChainCodename,
+  export function assertReplacementWindow(
+    window: string,
     groups: readonly (readonly string[])[],
     groupSize: number,
     evictedAccount: string,
     standing: ReadonlySet<string>
   ): void {
     const members = groups.flat()
-    Assert.strictEqual(groups.length, FixedScheduleGroups, `the published ${chain} window does not hold one group`)
+    Assert.strictEqual(groups.length, FixedScheduleGroups, `${window} does not hold one group`)
     Assert.ok(
       groups.every(group => group.length === groupSize),
-      `standing operators did not fill every ${chain} seat`
+      `standing operators did not fill every seat of ${window}`
     )
-    Assert.ok(!members.includes(evictedAccount), `the evicted operator re-entered a published ${chain} group`)
-    Assert.strictEqual(new Set(members).size, groupSize, `the published ${chain} group repeats an operator`)
+    Assert.ok(!members.includes(evictedAccount), `the evicted operator re-entered ${window}`)
+    Assert.strictEqual(new Set(members).size, groupSize, `${window} repeats an operator`)
     Assert.ok(
       members.every(account => standing.has(account)),
-      `a ${chain} replacement is not a standing operator`
+      `${window} seats an operator that is not standing`
     )
   }
 
