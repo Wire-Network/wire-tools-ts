@@ -3,11 +3,7 @@ import Assert from "node:assert"
 import { OperatorType } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
 
-import {
-  describeOutpostChains,
-  mapOutpostChains,
-  OutpostChainCodenames
-} from "@wireio/cluster-tool-shared"
+import { describeOutpostChains, OutpostChainCodenames } from "@wireio/cluster-tool-shared"
 import {
   BatchOperatorSchedule,
   ClusterBuildPhase,
@@ -55,14 +51,16 @@ const { Actor } = Report
  *    and the status STAYS UNKNOWN.
  * 5. **DepositToMinimum** — the rest of the bond crosses the minimum and the
  *    operator flips ACTIVE in the same transaction.
- * 6. **AccumulateMisses** — the missed chain's `advance` folds the operator into
- *    its `epochstate.batch_op_groups`. Its daemon is DELIBERATELY never started,
- *    so every scheduled epoch of the chain records `recorddel(delivered=false)`
- *    when that epoch's books close: once the next epoch's late window has
- *    passed, or at the advance after it.
+ * 6. **AccumulateMisses** — the missed chain's next advance draws the operator
+ *    into its one group (non-bootstrapped operators are drawn first) and
+ *    announces it in `epochstate.next_group`; the advance after puts it on duty,
+ *    beside two bootstrapped members that decide every epoch by strict majority.
+ *    Its daemon is DELIBERATELY never started, so every duty epoch records
+ *    `recorddel(delivered=false)` when that epoch's books close: once the next
+ *    epoch's late window has passed, or at the advance after it.
  *
  * Epochs are depot-paced and the flow queues nothing to either outpost, so every
- * duty epoch of the missed chain, and both chains' post-eviction rotation, are
+ * duty epoch of the missed chain, and both chains' post-eviction epochs, are
  * driven by keep-due traffic (`sysio.epoch::notetraffic`) the keep-due pump
  * gives a chain whenever it is idle during the waits that need it to advance.
  * 7. **EvictFromChain** — once its first `terminateMinimumPercentSamples` duty
@@ -71,11 +69,11 @@ const { Actor } = Report
  *    last one's books flips the chain membership EVICTED with a populated
  *    `status_reason`, while the operator stays ACTIVE with `terminated_at` 0, its
  *    bond still in the balance row, no remit, and no membership of the other chain.
- * 8. **ContinuedRotation** — the seat the missed chain's window drew for the
- *    operator before its eviction slides out and no later group seats it; with
- *    sufficient standing operators, ordinary rotation then fills every duty seat,
- *    excludes the evicted operator from every published window, and both outposts
- *    accept another complete rotation of their own chain.
+ * 8. **ContinuedDuty** — a draw without the evicted operator is announced at
+ *    the evicting advance or the next one and takes duty at the advance after,
+ *    so its seat goes and no later group seats it; standing operators fill every
+ *    seat of every published group, and both outposts accept further epochs of
+ *    their own chain.
  * 9. **GovernanceTermination** — `sysio.opreg::terminate` (governance) flips the
  *    operator TERMINATED with `terminated_at > 0` and its reason, remits the whole
  *    bond (a success-true WITHDRAW_REMIT for the WIRE chain, the balance row
@@ -92,7 +90,6 @@ export class TerminationScenario extends FlowScenario {
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     batchOperatorCount: Constants.BatchOperatorCount,
-    batchOpGroups: Constants.BatchOperatorGroupCount,
     terminateMaxConsecutiveMisses: Constants.TerminateMaxConsecutiveMisses,
     terminateMinimumPercentSamples: Constants.TerminateMinimumPercentSamples,
     // Without a requirement `meets_role_min` refuses every non-bootstrapped
@@ -106,19 +103,15 @@ export class TerminationScenario extends FlowScenario {
   plan(cluster: ClusterBuild): void {
     const { config } = cluster.context,
       quickStepOptions = { timeoutMs: Constants.QuickVerifyTimeoutMs },
-      scheduleWindowStepOptions = ProtocolTiming.pollStepOptions(Constants.scheduleWindowDeadlineMs()),
+      seatStepOptions = ProtocolTiming.pollStepOptions(Constants.seatDeadlineMs()),
       terminationStepOptions = ProtocolTiming.pollStepOptions(Constants.terminationDeadlineMs()),
       evictedSeatStepOptions = ProtocolTiming.pollStepOptions(Constants.evictedSeatDeadlineMs()),
       // The same config the claim verify's runner reads (`ctx.config`).
       remitClaimStepOptions = {
         timeoutMs: WireCollateralTool.remitClaimStepTimeoutMs(config)
       },
-      // Each chain's window holds the configured group count (`epochcfg.batch_op_groups`).
-      rotationStepOptions = ProtocolTiming.pollStepOptions(
-        TerminationSteps.rotationDeadlineMs(
-          config,
-          mapOutpostChains(() => BatchOperatorSchedule.resolve(config).batchOpGroups)
-        )
+      postEvictionStepOptions = ProtocolTiming.pollStepOptions(
+        TerminationSteps.postEvictionDeadlineMs(config)
       )
 
     // ── 1. Substrate health (WIRE / ETH outpost / SOL validator) ──
@@ -282,7 +275,7 @@ export class TerminationScenario extends FlowScenario {
       )
     )
 
-    // ── 6. In rotation but silent → recorddel buffers consecutive misses ──
+    // ── 6. Seated but silent → recorddel buffers consecutive misses ──
     ClusterBuildPhase.create(
       cluster,
       "AccumulateMisses",
@@ -290,11 +283,11 @@ export class TerminationScenario extends FlowScenario {
     ).push(
       verifyStep(
         Actor.Sysio,
-        "enters-schedule-window",
-        `operator rides into the ${Constants.MissedChain} epochstate.batch_op_groups via advance's new-tail computation`,
+        "seated-on-missed-chain",
+        `the next ${Constants.MissedChain} advance draws the operator into the group it announces (epochstate.next_group)`,
         async (ctx, signal) =>
-          TerminationSteps.awaitMissedChainSeat(ctx, true, Constants.scheduleWindowDeadlineMs(), signal),
-        scheduleWindowStepOptions
+          TerminationSteps.awaitMissedChainSeat(ctx, true, Constants.seatDeadlineMs(), signal),
+        seatStepOptions
       )
     )
 
@@ -359,38 +352,38 @@ export class TerminationScenario extends FlowScenario {
       )
     )
 
-    // ── 8. Ordinary rotation keeps delivering with sufficient standing operators ──
+    // ── 8. A group without the evicted operator takes duty, standing operators keep delivering ──
     ClusterBuildPhase.create(
       cluster,
-      "ContinuedRotation",
-      "The seat drawn for the evicted operator before its eviction slides out, then standing operators fill the rotation and both outposts accept another full window of their own chain"
+      "ContinuedDuty",
+      "A group drawn without the evicted operator takes duty, then standing operators fill every seat and both outposts accept further epochs of their own chain"
     ).push(
       verifyStep(
         Actor.Sysio,
-        "evicted-seat-slides-out",
-        `the seat the ${Constants.MissedChain} window drew for the evicted operator before its eviction slides out, and no later group seats it`,
+        "evicted-seat-replaced",
+        `a ${Constants.MissedChain} group drawn without the evicted operator is announced and takes duty, and no later group seats it`,
         async (ctx, signal) =>
           TerminationSteps.awaitMissedChainSeat(ctx, false, Constants.evictedSeatDeadlineMs(), signal),
         evictedSeatStepOptions
       ),
       verifyStep(
         Actor.Sysio,
-        "post-eviction-rotation",
-        "published groups exclude the evicted operator and both outposts, each kept due, advance through a full window of their own chain",
+        "post-eviction-epochs",
+        "published groups exclude the evicted operator and both outposts, each kept due, accept further epochs of their own chain",
         async (ctx, signal) => {
           const evicted = TerminationSteps.doomedOperatorAccount(ctx),
             standing = TerminationSteps.standingOperators(ctx.keyStore.operators, evicted),
             groupSize = BatchOperatorSchedule.resolve(ctx.config).operatorsPerEpoch,
-            // Each chain counts its own epochs and runs its own window, so each outpost is held
-            // to a full window of its own chain past its own start.
-            targets = TerminationSteps.rotationTargets(
+            // Each chain counts its own epochs, so each outpost is held to epochs of its own
+            // chain past its own start.
+            targets = TerminationSteps.postEvictionTargets(
               await Steps.contracts.sysio.epoch.readEpochStates(ctx),
               await TerminationSteps.readInboundCursors(ctx)
             )
           await Steps.epochAdvance.pollUntilKeepingDue(
             ctx,
             OutpostChainCodenames,
-            `both outposts accept post-eviction epochs through ${describeOutpostChains(targets, target => String(target.targetEpoch))}`,
+            `both outposts accept post-eviction epochs through ${describeOutpostChains(targets, String)}`,
             async () => {
               const { rows } = await ctx.wire.getOutboundEnvelopes()
               OutpostChainCodenames.forEach(chain =>
@@ -398,7 +391,6 @@ export class TerminationScenario extends FlowScenario {
                   TerminationSteps.assertPublishedGroups(
                     chain,
                     groups,
-                    targets[chain].groupCount,
                     groupSize,
                     evicted,
                     standing
@@ -408,19 +400,16 @@ export class TerminationScenario extends FlowScenario {
               const cursors = await TerminationSteps.readInboundCursors(ctx)
               log.info(
                 `[${this.name}] post-eviction next epochs ` +
-                  describeOutpostChains(cursors, (cursor, chain) => `${cursor} (target>${targets[chain].targetEpoch})`)
+                  describeOutpostChains(cursors, (cursor, chain) => `${cursor} (target>${targets[chain]})`)
               )
-              return OutpostChainCodenames.every(chain => cursors[chain] > targets[chain].targetEpoch)
+              return OutpostChainCodenames.every(chain => cursors[chain] > targets[chain])
             },
-            TerminationSteps.rotationDeadlineMs(
-              ctx.config,
-              mapOutpostChains(chain => targets[chain].groupCount)
-            ),
+            TerminationSteps.postEvictionDeadlineMs(ctx.config),
             Constants.PollIntervalMs,
             signal
           )
         },
-        rotationStepOptions
+        postEvictionStepOptions
       )
     )
 

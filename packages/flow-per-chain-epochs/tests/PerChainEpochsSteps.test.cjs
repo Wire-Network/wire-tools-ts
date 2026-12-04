@@ -212,7 +212,7 @@ describe("budgets", () => {
     )
   })
 
-  test("a seat-seconds deadline adds the book-closing advance and the open pay period's close to the chain's rotation", () => {
+  test("a seat-seconds deadline adds the book-closing advance and the open pay period's close to the chain's seat change", () => {
     Assert.equal(
       PerChainEpochsSteps.seatSecondsDeadlineMs(Config, OutpostChainCodename.ETHEREUM, 4),
       (4 + Constants.BookClosingEpochs) * (EthereumSec + ProtocolTiming.EpochExtensionMaxSec) * 1_000 +
@@ -721,7 +721,7 @@ describe("seating", () => {
     const cases = [
       [PerChainEpochsSteps.planAwaitOperatorSeated, PerChainEpochsSteps.runAwaitOperatorSeated, 5],
       [PerChainEpochsSteps.planAwaitOperatorUnseated, PerChainEpochsSteps.runAwaitOperatorUnseated, 4],
-      [PerChainEpochsSteps.planVerifyUnseatedForRotation, PerChainEpochsSteps.runVerifyUnseatedForRotation, 4]
+      [PerChainEpochsSteps.planVerifyStaysUnseated, PerChainEpochsSteps.runVerifyStaysUnseated, 4]
     ]
     cases.forEach(([plan, runner, budget]) => {
       const step = plan("Sysio", "seating", "probe", {}, Operator, OutpostChainCodename.SOLANA, budget)
@@ -734,7 +734,7 @@ describe("seating", () => {
   })
 
   test("the seated await returns once a group of the chain's window seats the operator", async () => {
-    const read = windowOf([["x"], ["y", Operator]])
+    const read = windowOf([["x", "y", Operator]])
     await PerChainEpochsSteps.runAwaitOperatorSeated(context(), seating(OutpostChainCodename.ETHEREUM), signal)
     Assert.equal(read.mock.calls[0].arguments[1], OutpostChainCodename.ETHEREUM)
   })
@@ -742,7 +742,7 @@ describe("seating", () => {
   test("a window that never seats the operator keeps the seated await waiting and its chain due", async () => {
     pollOnce()
     const pumped = recordPump()
-    windowOf([["x"], ["y"]])
+    windowOf([["x", "y"]])
     await Assert.rejects(
       PerChainEpochsSteps.runAwaitOperatorSeated(context(), seating(OutpostChainCodename.ETHEREUM), signal),
       /the ETHEREUM schedule window seats chainop/
@@ -751,13 +751,13 @@ describe("seating", () => {
   })
 
   test("the unseated await returns once no group seats the operator", async () => {
-    windowOf([["x"], ["y"]])
+    windowOf([["x", "y"]])
     await PerChainEpochsSteps.runAwaitOperatorUnseated(context(), seating(OutpostChainCodename.ETHEREUM), signal)
   })
 
   test("a group still seating the operator keeps the unseated await waiting", async () => {
     pollOnce()
-    windowOf([[Operator], ["y"]])
+    windowOf([[Operator, "y"]])
     await Assert.rejects(
       PerChainEpochsSteps.runAwaitOperatorUnseated(context(), seating(OutpostChainCodename.ETHEREUM), signal),
       /the ETHEREUM schedule window no longer seats chainop/
@@ -765,13 +765,13 @@ describe("seating", () => {
   })
 
   test("the unseated verify reads the window once", async () => {
-    const read = windowOf([["x"], ["y"]])
+    const read = windowOf([["x", "y"]])
     await PerChainEpochsSteps.runVerifyOperatorUnseated(context(), seating(OutpostChainCodename.SOLANA, 0), signal)
     Assert.equal(read.mock.callCount(), 1)
   })
 
   test("the unseated verify fails when a group seats the operator", async () => {
-    windowOf([["x"], [Operator]])
+    windowOf([["x", Operator]])
     await Assert.rejects(
       PerChainEpochsSteps.runVerifyOperatorUnseated(context(), seating(OutpostChainCodename.SOLANA, 0), signal),
       /the SOLANA schedule window seats chainop, which does not serve the chain/
@@ -783,31 +783,31 @@ describe("seating", () => {
     await PerChainEpochsSteps.runVerifyOperatorUnseated(context(), seating(OutpostChainCodename.SOLANA, 0), signal)
   })
 
-  test("the rotation verify passes once the chain advanced its budget with the operator unseated", async () => {
+  test("the stays-unseated verify passes once the chain advanced its budget with the operator unseated", async () => {
     const indices = [10, 12, 14]
-    windowOf([["x"], ["y"]])
+    windowOf([["x", "y"]])
     mock.method(Steps.contracts.sysio.epoch, "readCurrentEpochIndex", async () => indices.shift())
     pollImmediately()
-    await PerChainEpochsSteps.runVerifyUnseatedForRotation(context(), seating(OutpostChainCodename.ETHEREUM, 4), signal)
+    await PerChainEpochsSteps.runVerifyStaysUnseated(context(), seating(OutpostChainCodename.ETHEREUM, 4), signal)
     Assert.equal(indices.length, 0)
   })
 
-  test("the rotation verify fails the moment a group seats the operator again", async () => {
-    windowOf([["x"], [Operator]])
+  test("the stays-unseated verify fails the moment a group seats the operator again", async () => {
+    windowOf([["x", Operator]])
     mock.method(Steps.contracts.sysio.epoch, "readCurrentEpochIndex", async () => 10)
     await Assert.rejects(
-      PerChainEpochsSteps.runVerifyUnseatedForRotation(context(), seating(OutpostChainCodename.ETHEREUM, 4), signal),
+      PerChainEpochsSteps.runVerifyStaysUnseated(context(), seating(OutpostChainCodename.ETHEREUM, 4), signal),
       /the ETHEREUM schedule window seated chainop again after it left the chain/
     )
   })
 
-  test("the rotation verify fails when the chain does not advance its budget, its chain kept due", async () => {
+  test("the stays-unseated verify fails when the chain does not advance its budget, its chain kept due", async () => {
     pollOnce()
     const pumped = recordPump()
-    windowOf([["x"], ["y"]])
+    windowOf([["x", "y"]])
     mock.method(Steps.contracts.sysio.epoch, "readCurrentEpochIndex", async () => 10)
     await Assert.rejects(
-      PerChainEpochsSteps.runVerifyUnseatedForRotation(context(), seating(OutpostChainCodename.ETHEREUM, 4), signal),
+      PerChainEpochsSteps.runVerifyStaysUnseated(context(), seating(OutpostChainCodename.ETHEREUM, 4), signal),
       /the ETHEREUM consensus advances 4 epoch\(s\) past 10 with chainop unseated/
     )
     Assert.deepEqual(pumped(), [OutpostChainCodename.ETHEREUM])
@@ -837,44 +837,43 @@ describe("reseating", () => {
     Assert.equal(step.runner, PerChainEpochsSteps.runAwaitOperatorReseated)
   })
 
-  test("a seat resident at the snapshot is not a new seat", () => {
-    const state = epochStateRow(OutpostChainCodename.SOLANA, 10, SolanaSec, [["x"], [Operator], ["y"]])
+  test("a seat serving the snapshot's own epoch is not a new seat", () => {
+    const state = epochStateRow(OutpostChainCodename.SOLANA, 10, SolanaSec, [["x", Operator, "y"]])
     Assert.equal(PerChainEpochsSteps.newSeatEpoch(state, Operator, 10), undefined)
   })
 
-  test("a seat in a group appended after the snapshot names the epoch it serves", () => {
-    const state = epochStateRow(OutpostChainCodename.SOLANA, 12, SolanaSec, [["x"], [Operator], ["y"]])
-    Assert.equal(PerChainEpochsSteps.newSeatEpoch(state, Operator, 10), 13)
+  test("the group seating the operator in an epoch after the snapshot names that epoch", () => {
+    const state = epochStateRow(OutpostChainCodename.SOLANA, 12, SolanaSec, [["x", Operator, "y"]])
+    Assert.equal(PerChainEpochsSteps.newSeatEpoch(state, Operator, 10), 12)
   })
 
-  test("the cursor offsets the epoch each slot serves", () => {
-    const state = epochStateRow(OutpostChainCodename.SOLANA, 12, SolanaSec, [[Operator], ["x"], ["y"]], 1)
-    Assert.equal(PerChainEpochsSteps.newSeatEpoch(state, Operator, 7), 11)
-    Assert.equal(PerChainEpochsSteps.newSeatEpoch(state, Operator, 9), undefined)
+  test("a group without the operator is no seat, whatever its epoch", () => {
+    const state = epochStateRow(OutpostChainCodename.SOLANA, 12, SolanaSec, [["x", "y", "z"]])
+    Assert.equal(PerChainEpochsSteps.newSeatEpoch(state, Operator, 10), undefined)
   })
 
   test("a chain without a schedule has no new seat", () => {
     Assert.equal(PerChainEpochsSteps.newSeatEpoch(undefined, Operator, 7), undefined)
   })
 
-  test("the await resolves once a group appended after the snapshot seats the operator", async () => {
+  test("the await resolves once a group serving an epoch after the snapshot seats the operator", async () => {
     const states = [
-      epochStateRow(OutpostChainCodename.SOLANA, 10, SolanaSec, [[Operator], ["x"], ["y"]]),
-      epochStateRow(OutpostChainCodename.SOLANA, 13, SolanaSec, [["x"], ["y"], [Operator]])
+      epochStateRow(OutpostChainCodename.SOLANA, 10, SolanaSec, [[Operator, "x", "y"]]),
+      epochStateRow(OutpostChainCodename.SOLANA, 11, SolanaSec, [[Operator, "x", "y"]])
     ]
     mock.method(Steps.contracts.sysio.epoch, "readEpochState", async () => states.shift() ?? states[0])
     await PerChainEpochsSteps.runAwaitOperatorReseated(reseatContext(), input, signal)
     Assert.equal(states.length, 0)
   })
 
-  test("a window that only holds the resident seat keeps the await waiting", async () => {
+  test("a group that only serves the snapshot's epoch keeps the await waiting", async () => {
     pollOnce()
     mock.method(Steps.contracts.sysio.epoch, "readEpochState", async () =>
-      epochStateRow(OutpostChainCodename.SOLANA, 10, SolanaSec, [[Operator], ["x"], ["y"]])
+      epochStateRow(OutpostChainCodename.SOLANA, 10, SolanaSec, [[Operator, "x", "y"]])
     )
     await Assert.rejects(
       PerChainEpochsSteps.runAwaitOperatorReseated(reseatContext(), input, signal),
-      /a SOLANA group appended after epoch 10 seats chainop/
+      /a SOLANA group serving an epoch after 10 seats chainop/
     )
   })
 

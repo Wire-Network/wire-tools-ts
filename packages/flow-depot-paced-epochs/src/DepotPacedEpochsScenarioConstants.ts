@@ -6,8 +6,8 @@ import {
 /**
  * Constants for the depot-paced-epochs flow. Ethereum runs at its mainnet minimum of 60 s and
  * Solana at 30 s, each with the default traffic wait and late-delivery window (half its minimum),
- * nine bootstrapped batch operators in three groups of three (a strict majority of a group's seats
- * is two) and the economic clock at 120 s. Every wait derives from the chain it waits on through
+ * three bootstrapped batch operators in one group of three (a strict majority of its seats is two)
+ * and the economic clock at 120 s. Every wait derives from the chain it waits on through
  * `ProtocolTiming`.
  */
 export namespace DepotPacedEpochsScenarioConstants {
@@ -29,13 +29,12 @@ export namespace DepotPacedEpochsScenarioConstants {
    */
   export const EconomicEpochDurationSec = 120
 
-  /** Bootstrapped batch operators: 9, so each chain's window holds three groups of three. */
-  export const BatchOperatorCount = 9
   /**
-   * Groups of each chain's rotating window. The flow stops a member of the NEXT group and holds the
-   * group after it, which only a rotating window has.
+   * Bootstrapped batch operators: 3, one group of three on each chain. Its seats play both parts of
+   * the late delivery: two of them decide the member's epoch, and the same two, held stopped, keep
+   * the epoch after it from being relayed to the outpost.
    */
-  export const BatchOperatorGroupCount = 3
+  export const BatchOperatorCount = 3
 
   // ── Idle ──────────────────────────────────────────────────────────────────
 
@@ -122,13 +121,25 @@ export namespace DepotPacedEpochsScenarioConstants {
   // ── Majority and a late delivery ──────────────────────────────────────────
 
   /**
-   * Epochs of Ethereum allowed for the late member's group to come next on duty: at most one
-   * advance per resident group.
+   * Epochs of Ethereum allowed for the member's group to come next on duty with its advance a relay
+   * stop away: the group is the chain's one group, so it is the next decided epoch, with margin.
    */
   export const NextOnDutyBudgetEpochs = 4
 
-  /** Epochs of Ethereum allowed for the stopped member's epoch to open and be decided. */
+  /**
+   * Epochs of Ethereum allowed for the member's epoch to open once its relay is stopped: the epoch
+   * before it waits for its `due_at`, which the keep-due pump brings within one minimum.
+   */
+  export const DutyEpochBudgetEpochs = 2
+
+  /** Epochs of Ethereum allowed for the member's epoch, once open, to be decided. */
   export const MajorityBudgetEpochs = 2
+
+  /**
+   * Epochs of Ethereum allowed for the decided member's epoch, given traffic once the group's other
+   * seats are held, to be due: its traffic wait, or what is left of its minimum.
+   */
+  export const DutyEpochDueBudgetEpochs = 2
 
   /** Epochs of Ethereum allowed for the epoch after it to open. */
   export const NextEpochBudgetEpochs = 2

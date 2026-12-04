@@ -36,10 +36,10 @@ const execFileAsync = promisify(execFile)
  */
 export interface EthereumOutpostInitialRoster {
   /**
-   * Batch-operator ETH addresses, one group per depot window slot in slot
-   * order: `groups[k]` serves epoch `1 + k` and its length is that epoch's
-   * consensus threshold (WNE-27). The construction-time roster can only
-   * reproduce the depot's SHAPE; the seeded one IS the depot's window.
+   * Batch-operator ETH addresses of the chain's one group, which serves every
+   * epoch; its length is the consensus threshold (WNE-27). The
+   * construction-time roster can only reproduce the depot's SHAPE; the seeded
+   * one IS the depot's group.
    */
   groups: string[][]
   /** The depot's global `epoch_duration_sec`; must be positive. */
@@ -293,9 +293,8 @@ export class EthereumOutpostBootstrapper {
    *
    * Routed through `OutpostManager.execute` as the deployer (the manager's
    * post-handoff admin), exactly like `deployLocal.ts` wires the other
-   * `restricted` setters. Every window slot is installed, so slot `k` serves
-   * epoch `1 + k`, and a fixed schedule's one group every epoch, as a delivered
-   * window would.
+   * `restricted` setters. The window's one group is installed and serves
+   * every epoch, as a delivered window would.
    *
    * @param seed - the depot's window as EVM addresses + the slot serving epoch 1.
    */

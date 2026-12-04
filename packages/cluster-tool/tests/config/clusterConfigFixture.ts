@@ -49,7 +49,6 @@ export const PersistedFixture: ClusterConfig = {
   economicStartTime: null,
   syndicationChallengeWindowSec: 60,
   operatorsPerEpoch: null,
-  batchOpGroups: null,
   epochRetentionEnvelopeLogCount: null,
   warmupEpochs: 1,
   cooldownEpochs: 1,

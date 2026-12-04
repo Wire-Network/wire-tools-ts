@@ -5,7 +5,6 @@ import {
   ClusterBuildPhase,
   ClusterBuildPhaseGroup,
   FlowScenario,
-  MinBatchOperatorGroups,
   NodeConfig,
   ProtocolTiming,
   Report,
@@ -47,8 +46,7 @@ export class FixedBatchOpGroupScenario extends FlowScenario {
     syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     batchOperatorCount: Constants.BatchOperatorCount,
-    operatorsPerEpoch: Constants.GroupSize,
-    batchOpGroups: MinBatchOperatorGroups
+    operatorsPerEpoch: Constants.GroupSize
   }
 
   plan(cluster: ClusterBuild): void {

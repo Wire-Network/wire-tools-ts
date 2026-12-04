@@ -62,12 +62,12 @@ function action(chainCode, success = 1, type = "ACTION_TYPE_WITHDRAW_REMIT") {
   return { action: { action_type: type, chain_code: String(chainCode) }, success }
 }
 
-/** An `epochstate` row of `chain` at `index` with `groupCount` groups. */
-function epochState(chain, index, groupCount) {
+/** An `epochstate` row of `chain` at `index` with its one group. */
+function epochState(chain, index) {
   return {
     chain_code: String(SlugName.from(chain)),
     current_epoch_index: index,
-    batch_op_groups: Array.from({ length: groupCount }, (_, slot) => [`batchop.${slot}`])
+    batch_op_groups: [["batchop.a", "batchop.b", "batchop.c"]]
   }
 }
 
@@ -360,60 +360,47 @@ describe("termination", () => {
   })
 })
 
-describe("post-eviction rotation", () => {
+describe("post-eviction epochs", () => {
   const cursors = { [OutpostChainCodename.ETHEREUM]: 3, [OutpostChainCodename.SOLANA]: 40 }
 
-  test("each chain's target is a full window of its OWN group count past its own start", () => {
-    const targets = TerminationSteps.rotationTargets(
+  test("each chain's target is PostEvictionEpochs of its OWN chain past its own start", () => {
+    const targets = TerminationSteps.postEvictionTargets(
       {
-        [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10, 3),
-        [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20, 5)
+        [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10),
+        [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20)
       },
       cursors
     )
     Assert.deepEqual(targets, {
-      [OutpostChainCodename.ETHEREUM]: { groupCount: 3, targetEpoch: 13 },
-      [OutpostChainCodename.SOLANA]: { groupCount: 5, targetEpoch: 45 }
+      [OutpostChainCodename.ETHEREUM]: 10 + Constants.PostEvictionEpochs,
+      [OutpostChainCodename.SOLANA]: 40 + Constants.PostEvictionEpochs
     })
   })
 
   test("a chain without an epochstate row fails with an assertion, not a TypeError", () => {
     Assert.throws(
       () =>
-        TerminationSteps.rotationTargets(
-          { [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10, 3) },
+        TerminationSteps.postEvictionTargets(
+          { [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10) },
           cursors
         ),
       /epochstate has no SOLANA row/
     )
   })
 
-  test("a chain whose window holds a single group fails", () => {
-    Assert.throws(
-      () =>
-        TerminationSteps.rotationTargets(
-          {
-            [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10, 3),
-            [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20, 1)
-          },
-          cursors
-        ),
-      /the SOLANA window has 1 group\(s\)/
-    )
-  })
-
-  test("the deadline is the slowest chain's full rotation plus the final envelope's epoch", () => {
-    const config = {
-        outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 60, [OutpostChainCodename.SOLANA]: 150 }
-      },
-      deadline = TerminationSteps.rotationDeadlineMs(config, {
-        [OutpostChainCodename.ETHEREUM]: 5,
-        [OutpostChainCodename.SOLANA]: 2
-      })
-    Assert.equal(deadline, ProtocolTiming.effectiveEpochsMs(60, 5 + Constants.RotationFinalEnvelopeEpochs))
+  test("the deadline is the slowest chain's post-eviction epochs plus the final envelope's epoch", () => {
+    const epochs = Constants.PostEvictionEpochs + Constants.FinalEnvelopeEpochs
     Assert.equal(
-      TerminationSteps.rotationDeadlineMs(config, { [OutpostChainCodename.ETHEREUM]: 2, [OutpostChainCodename.SOLANA]: 2 }),
-      ProtocolTiming.effectiveEpochsMs(150, 2 + Constants.RotationFinalEnvelopeEpochs)
+      TerminationSteps.postEvictionDeadlineMs({
+        outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 60, [OutpostChainCodename.SOLANA]: 150 }
+      }),
+      ProtocolTiming.effectiveEpochsMs(150, epochs)
+    )
+    Assert.equal(
+      TerminationSteps.postEvictionDeadlineMs({
+        outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 90, [OutpostChainCodename.SOLANA]: 30 }
+      }),
+      ProtocolTiming.effectiveEpochsMs(90, epochs)
     )
   })
 
@@ -440,50 +427,51 @@ describe("post-eviction rotation", () => {
     Assert.deepEqual(windows, [[["c"], ["d"], ["e"]], [["f"], ["g"], ["h"]]])
   })
 
-  test("a chain without an outbound envelope, or one publishing no window, fails", () => {
+  test("a chain without an outbound envelope fails; an envelope publishing no group yields none", () => {
     Assert.throws(
       () => TerminationSteps.publishedWindows([outbound(OutpostChainCodename.ETHEREUM, [[["a"]]])], OutpostChainCodename.SOLANA),
       /missing outbound envelope for chain SOLANA/
     )
-    Assert.throws(
-      () => TerminationSteps.publishedWindows([outbound(OutpostChainCodename.SOLANA, [])], OutpostChainCodename.SOLANA),
-      /no published SOLANA group window at epoch 9/
+    Assert.deepEqual(
+      TerminationSteps.publishedWindows([outbound(OutpostChainCodename.SOLANA, [])], OutpostChainCodename.SOLANA),
+      []
     )
   })
 
   describe("published groups", () => {
-    const standing = new Set(["a", "b", "c", "d", "e", "f"]),
-      window = [["a", "b"], ["c", "d"], ["e", "f"]]
+    const standing = new Set(["a", "b", "c", "d"]),
+      window = [["a", "b", "c"]]
 
-    test("a full window of standing operators without the evicted one passes", () => {
-      TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, window, 3, 2, Doomed, standing)
+    test("one full group of standing operators without the evicted one passes", () => {
+      TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, window, 3, Doomed, standing)
     })
 
-    test("each chain is held to its own window: a chain with fewer groups is not judged by another's count", () => {
-      const twoGroups = window.slice(0, 2)
-      TerminationSteps.assertPublishedGroups(OutpostChainCodename.SOLANA, twoGroups, 2, 2, Doomed, standing)
+    test("a window holding other than one group fails", () => {
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.SOLANA, twoGroups, 3, 2, Doomed, standing),
-        /the published SOLANA window lost a group/
+        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.SOLANA, [["a", "b", "c"], ["d", "a", "b"]], 3, Doomed, standing),
+        /the published SOLANA window does not hold one group/
+      )
+      Assert.throws(
+        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.SOLANA, [], 3, Doomed, standing),
+        /the published SOLANA window does not hold one group/
       )
     })
 
     test("an unfilled seat, the evicted operator, a repeat or a stranger fails", () => {
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a"], ["c", "d"], ["e", "f"]], 3, 2, Doomed, standing),
+        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b"]], 3, Doomed, standing),
         /did not fill every ETHEREUM seat/
       )
       Assert.throws(
-        () =>
-          TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", Doomed], ["c", "d"], ["e", "f"]], 3, 2, Doomed, standing),
+        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b", Doomed]], 3, Doomed, standing),
         /the evicted operator re-entered a published ETHEREUM group/
       )
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b"], ["a", "d"], ["e", "f"]], 3, 2, Doomed, standing),
-        /the published ETHEREUM groups repeat an operator/
+        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b", "a"]], 3, Doomed, standing),
+        /the published ETHEREUM group repeats an operator/
       )
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b"], ["c", "x"], ["e", "f"]], 3, 2, Doomed, standing),
+        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b", "x"]], 3, Doomed, standing),
         /a ETHEREUM replacement is not a standing operator/
       )
     })

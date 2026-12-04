@@ -102,37 +102,26 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
     )
   })
 
-  it("seats EVERY batch operator, at the address of the EM key its identity step materialized", () => {
+  it("seats EVERY batch operator of the group, at the address of the EM key its identity step materialized", () => {
     // The whole point of WNE-41 on a cluster: these are the addresses the
     // daemons sign `epochIn` with, and `isActiveOperator` is fail-closed.
-    const ctx = context({
-        batchOperatorCount: 6,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 2
-      }),
+    const ctx = context({ batchOperatorCount: 5 }),
       addresses = seedBatchOperators(ctx),
       roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
-    // Order is the depot's business — `schbatchgps` interleaves before
-    // partitioning — so this asserts MEMBERSHIP, which is what authorization
-    // depends on.
+    // Order is the depot's business, so this asserts MEMBERSHIP, which is what
+    // authorization depends on.
     expect(roster.groups.flat().sort()).toEqual([...addresses].sort())
   })
 
   it("walks the batch-operator LABEL sequence, not the key store's insertion order", () => {
-    const ctx = context({
-        batchOperatorCount: 6,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 2
-      }),
-      // Inserted f … a — the roster still reads a … f, interleaved as the depot does.
+    const ctx = context({ batchOperatorCount: 6, operatorsPerEpoch: 3 }),
+      // Inserted f … a — the group still seats a … c, the first three labels.
       addresses = seedBatchOperators(
         ctx,
         [...Constants.batchOperatorLabels(6)].reverse()
       )
-    expect(EthereumOutpostSteps.resolveInitialRoster(ctx).groups[0]).toEqual([
-      addresses[0],
-      addresses[2],
-      addresses[4]
+    expect(EthereumOutpostSteps.resolveInitialRoster(ctx).groups).toEqual([
+      [addresses[0], addresses[1], addresses[2]]
     ])
   })
 
@@ -150,7 +139,7 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
     expect(seated).not.toContain(producer.ethereum.address)
   })
 
-  it("seats the default fixed schedule as ONE group of every batch operator", () => {
+  it("seats the default schedule as ONE group of every batch operator", () => {
     const ctx = context({ batchOperatorCount: 3 }),
       addresses = seedBatchOperators(ctx),
       roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
@@ -158,7 +147,7 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
     expect([...roster.groups[0]].sort()).toEqual([...addresses].sort())
   })
 
-  it("leaves a standby past a fixed schedule's one group OUT of the roster", () => {
+  it("leaves a standby past the one group OUT of the roster", () => {
     const ctx = context({ batchOperatorCount: 4, operatorsPerEpoch: 3 }),
       addresses = seedBatchOperators(ctx),
       roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
@@ -167,50 +156,15 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
     expect(roster.groups[0]).not.toContain(addresses[3])
   })
 
-  it("sizes group 0 by the depot's operators-per-epoch (the consensus threshold)", () => {
+  it("sizes the group by the depot's operators-per-epoch (the consensus threshold)", () => {
     // `OPPInbound` derives its threshold from `batchOpGroups[0].length`, so a
-    // group 0 wider than the depot's active group would demand deliveries that
-    // never come and stall the epoch.
-    const ctx = context({
-      batchOperatorCount: 9,
-      operatorsPerEpoch: 3,
-      batchOpGroups: 3
-    })
+    // group wider than the depot's would demand deliveries that never come and
+    // stall the epoch.
+    const ctx = context({ batchOperatorCount: 9, operatorsPerEpoch: 3 })
     seedBatchOperators(ctx)
     const roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
-    expect(roster.groups).toHaveLength(3)
-    roster.groups.forEach(group => expect(group).toHaveLength(3))
-  })
-
-  it("seats every scheduled operator across the window's slots, once", () => {
-    // 9 operators, 3 groups of 3: the whole roster is scheduled, so every
-    // address lands in exactly one slot — slot `k` serving epoch `1 + k`.
-    const ctx = context({
-        batchOperatorCount: 9,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 3
-      }),
-      addresses = seedBatchOperators(ctx),
-      roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
-    expect(roster.groups.flat()).toContain(addresses[8])
-    expect(new Set(roster.groups.flat()).size).toBe(9)
-  })
-
-  it("interleaves the pool the way `schbatchgps` does", () => {
-    // The depot shuffles evens-then-odds before partitioning, so group 0 is
-    // [0, 2, 4] rather than [0, 1, 2]. Reproducing it keeps the initial
-    // grouping the same SHAPE the depot installs on its first attestation.
-    const ctx = context({
-        batchOperatorCount: 9,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 3
-      }),
-      addresses = seedBatchOperators(ctx)
-    expect(EthereumOutpostSteps.resolveInitialRoster(ctx).groups[0]).toEqual([
-      addresses[0],
-      addresses[2],
-      addresses[4]
-    ])
+    expect(roster.groups).toHaveLength(1)
+    expect(roster.groups[0]).toHaveLength(3)
   })
 
   it("throws when a batch operator's identity was never materialized", () => {
@@ -236,42 +190,29 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
   })
 })
 
-describe("EthereumOutpostSteps.partitionLikeDepot", () => {
+describe("EthereumOutpostSteps.seatLikeDepot", () => {
   const pool = (count: number) =>
     Array.from({ length: count }, (_unused, index) => `0x${index}`)
 
-  it("trims to batch_operator_minimum_active before grouping", () => {
-    // 9 addresses but the depot only schedules 6: group 0's length is the
-    // consensus threshold, so the untrimmed pool must not widen it.
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(9), 3, 2, 6)
-    expect(groups[0]).toHaveLength(3)
-    expect(groups.flat()).toHaveLength(6)
+  it("seats the first operators_per_epoch of the pool", () => {
+    expect(EthereumOutpostSteps.seatLikeDepot(pool(5), 3)).toEqual([
+      "0x0",
+      "0x1",
+      "0x2"
+    ])
   })
 
-  it("leaves operators past the scheduled window OUT — the depot leaves them ungrouped too", () => {
-    // Under WNE-27 a slot authorizes its members for the epoch it serves, so a
-    // seat for an unscheduled operator would authorize it for an epoch the
-    // depot never scheduled it for. It stays ACTIVE and ungrouped, as on the
-    // depot, until a rotation schedules it.
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(8), 3, 2, 6)
-    expect(groups).toHaveLength(2)
-    expect(groups[0]).toHaveLength(3)
-    expect(groups.flat()).not.toContain("0x6")
-    expect(groups.flat()).not.toContain("0x7")
+  it("leaves operators past the group OUT — the depot leaves them standing by too", () => {
+    // Under WNE-27 a seat authorizes its member for every epoch, so a seat for
+    // a standby would authorize it for epochs the depot never seated it for.
+    const group = EthereumOutpostSteps.seatLikeDepot(pool(8), 3)
+    expect(group).toHaveLength(3)
+    expect(group).not.toContain("0x3")
+    expect(group).not.toContain("0x7")
   })
 
-  it("emits exactly batch_op_groups groups when the pool fills them", () => {
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(9), 3, 3, 9)
-    expect(groups).toHaveLength(3)
-    expect(groups[0]).toEqual(["0x0", "0x2", "0x4"])
-  })
-
-  it("never emits an EMPTY group — the contract rejects one", () => {
-    // A pool short of `batchOpGroups * operatorsPerEpoch` yields fewer groups
-    // rather than padded ones; `_installInitialRoster` reverts on an empty one.
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(3), 3, 3, 3)
-    expect(groups.every(group => group.length > 0)).toBe(true)
-    expect(groups.flat()).toHaveLength(3)
+  it("seats the whole pool when it is the group's size", () => {
+    expect(EthereumOutpostSteps.seatLikeDepot(pool(3), 3)).toEqual(pool(3))
   })
 })
 

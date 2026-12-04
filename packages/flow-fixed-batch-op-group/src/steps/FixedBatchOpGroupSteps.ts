@@ -6,7 +6,7 @@ import { getLogger } from "@wireio/shared"
 import { OutpostChainCodename, OutpostChainCodenames } from "@wireio/cluster-tool-shared"
 import {
   ClusterBuildStep,
-  MinBatchOperatorGroups,
+  FixedScheduleGroups,
   Steps,
   outputKey,
   type ClusterBuildContext,
@@ -67,7 +67,7 @@ export namespace FixedBatchOpGroupSteps {
     Assert.ok(state != null, `the ${chain} chain has no epochstate row`)
     Assert.strictEqual(
       state.batch_op_groups.length,
-      MinBatchOperatorGroups,
+      FixedScheduleGroups,
       `the ${chain} schedule holds ${state.batch_op_groups.length} groups, not a fixed schedule's one`
     )
     Assert.ok(
@@ -125,7 +125,7 @@ export namespace FixedBatchOpGroupSteps {
   ): boolean {
     return (
       state != null &&
-      state.batch_op_groups.length === MinBatchOperatorGroups &&
+      state.batch_op_groups.length === FixedScheduleGroups &&
       sameMembers(state.batch_op_groups[0], group) &&
       state.next_group.length === 0
     )

@@ -44,7 +44,6 @@ const stubConfig: ClusterConfig = {
   syndicationChallengeWindowSec: 60,
   solanaSlotsPerEpoch: DefaultSolanaSlotsPerEpoch,
   operatorsPerEpoch: null,
-  batchOpGroups: null,
   epochRetentionEnvelopeLogCount: null,
   warmupEpochs: 0,
   cooldownEpochs: 0,

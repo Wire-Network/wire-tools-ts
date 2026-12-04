@@ -259,12 +259,6 @@ const ClusterConfigShape = z.object({
    */
   operatorsPerEpoch: z.number().nullable().default(null),
   /**
-   * `batch_op_groups` (group COUNT) override, or `null` for the default, one
-   * group (a fixed schedule). `null` (not absence) so the slot round-trips
-   * through JSON persistence.
-   */
-  batchOpGroups: z.number().nullable().default(null),
-  /**
    * `epoch_retention_envelope_log_count` override, or `null` for the bootstrap
    * default. `null` (not absence) so the slot round-trips through JSON.
    */

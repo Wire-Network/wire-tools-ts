@@ -98,7 +98,7 @@ private key or secret reference is ever written to it.
 | `operators[].keys.solana` | `{ type: "ED", publicKey, address }` | The Solana key and its base58 address — `BATCH` / `UNDERWRITER` |
 | `chains` | object | One entry per outpost chain, keyed by its `sysio.chains` code: `ETHEREUM` and `SOLANA`, both required |
 | `chains.<chain>.epochDurationSec` | integer > 0 | The chain's minimum consensus epoch duration in seconds, the least time between two of its envelopes (its `sysio.epoch::epochcfg.epoch_duration_sec`) |
-| `chains.<chain>.batchOperatorGroups.groups` | array of arrays of WIRE names | The chain's batch-operator window in slot order; each member is the `accountName` of a `BATCH` entry in `operators` |
+| `chains.<chain>.batchOperatorGroups.groups` | array of arrays of WIRE names | The chain's batch-operator schedule, its one group; each member is the `accountName` of a `BATCH` entry in `operators` |
 | `chains.<chain>.batchOperatorGroups.activeGroupIndex` | integer ≥ 0 | Index into the chain's `groups` of its first active group |
 
 Public keys are Wire-canonical (`PUB_<type>_…`); each key slot accepts only its own key type.
@@ -106,11 +106,9 @@ Public keys are Wire-canonical (`PUB_<type>_…`); each key slot accepts only it
 
 ### Semantics
 
-- A chain's `groups[k]` serves that chain's epoch `k + 1`; a fixed schedule's one group (production's
-  shape) serves every epoch. The chain's genesis advance (epoch 0 → 1) does not move its window; a
-  rotating window first slides on the chain's 1 → 2 advance.
-- `activeGroupIndex` is `0` when the file is written: the front of a chain's window is always its
-  current group.
+- A chain's `groups` holds its one group, which serves every epoch (`sysio.epoch::setconfig` refuses
+  any other group count). The format mirrors `epochstate.batch_op_groups`.
+- `activeGroupIndex` is always `0`.
 - A chain's schedule seats only the batch operators that joined it (`sysio.opreg::joinchain`); the
   bootstrap joins every bootstrapped batch operator to every outpost chain, so each chain's groups
   draw on the same roster in their own order.

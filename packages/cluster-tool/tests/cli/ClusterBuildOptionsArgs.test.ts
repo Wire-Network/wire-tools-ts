@@ -814,12 +814,11 @@ describe("register → parse round-trip", () => {
     // The slashing-flow shape: scenario defaults set the epoch-group + termination
     // overrides; they MUST survive registration → the defaulted argv → the reverse
     // parse. A field absent from buildOptionShape is silently dropped on this path
-    // — the exact gap this guards (batchOpGroups reached ClusterBuildOptions but
-    // never the config until it was registered as a shape leaf).
+    // — the exact gap this guards (a ClusterBuildOptions field reaches the config
+    // only once it is registered as a shape leaf).
     const registered = register({
         ...RequiredPaths,
         operatorsPerEpoch: 3,
-        batchOpGroups: 2,
         epochRetentionEnvelopeLogCount: 200,
         terminateMaxConsecutiveMisses: 5,
         terminateMaxPercentMisses24h: 99,
@@ -838,7 +837,6 @@ describe("register → parse round-trip", () => {
 
     const options = toClusterBuildOptions(argv)
     expect(options.operatorsPerEpoch).toBe(3)
-    expect(options.batchOpGroups).toBe(2)
     expect(options.epochRetentionEnvelopeLogCount).toBe(200)
     expect(options.terminateMaxConsecutiveMisses).toBe(5)
     expect(options.terminateMaxPercentMisses24h).toBe(99)

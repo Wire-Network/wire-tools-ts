@@ -5,7 +5,7 @@ const {
   EthereumSyndicationTool,
   WireSyndicationTool,
   ClusterBuild,
-  MinBatchOperatorGroups,
+  MinimumOperatorsPerEpoch,
   OutputStore
 } = require("@wireio/cluster-tool")
 const { EthereumHappyScenario } = require("../lib/EthereumHappyScenario.js")
@@ -176,9 +176,8 @@ test("the post-settlement wait keeps Ethereum alone due: nothing is queued on ei
     [Constants.ETHEREUM_CHAIN_CODENAME]
   )
 })
-test("the round trip runs the depot's smallest window: one one-relay group, a fixed schedule", () => {
+test("the round trip runs the depot's smallest schedule: one group of one relay", () => {
   const { defaults } = new EthereumHappyScenario()
-  Assert.equal(defaults.batchOpGroups, MinBatchOperatorGroups)
-  Assert.equal(defaults.operatorsPerEpoch, 1)
-  Assert.equal(defaults.batchOperatorCount, MinBatchOperatorGroups)
+  Assert.equal(defaults.operatorsPerEpoch, MinimumOperatorsPerEpoch)
+  Assert.equal(defaults.batchOperatorCount, MinimumOperatorsPerEpoch)
 })
