@@ -1,6 +1,5 @@
 import * as Path from "node:path"
 import * as Fs from "node:fs"
-import { createHash } from "node:crypto"
 import { NestedError } from "@wireio/shared"
 
 import {
@@ -16,6 +15,8 @@ import {
 import {
   ApiPaths,
   endpointsTypeToKey,
+  envelopeStorageChecksum,
+  envelopeStorageKey,
   readEnvelopeRecordsFromDir,
   type LoadEnvelopeRecordsRequest,
   type LoadEnvelopeRecordsResponse
@@ -31,23 +32,11 @@ import { asOption } from "@3fv/prelude-ts"
 // ---------------------------------------------------------------------------
 
 /**
- * Number of hex characters retained from the sha256 checksum when forming the
- * envelope filename. A shorter value makes filenames readable; widening it
- * lowers the chance of accidental collision at the cost of longer keys.
- * The same truncation is used for the `checksum` field echoed back in
- * `EnvelopeListEntry` — keep the two in lockstep.
- */
-const ChecksumHexChars = 16
-
-/**
  * Number of checksum hex chars fed into the BigInt metadata field. Must stay
  * ≤ 15 to fit in a `uint64` after the `0x` prefix — the protobuf field is
  * `uint64`, so widening this will produce serialization failures.
  */
 const MetadataChecksumHexChars = 12
-
-/** Zero-pad width applied to `epoch_index` when forming storage keys. */
-const EpochIndexPadWidth = 8
 
 /** Extensions used by the on-disk envelope storage layout. */
 namespace StorageFile {
@@ -84,21 +73,13 @@ export namespace OPPRoutes {
         const envelopeBytes = Buffer.from(envelopeData, "base64")
 
         // 2. Data checksum (sha256 of the raw envelope bytes, truncated)
-        const checksum = createHash("sha256")
-          .update(envelopeBytes)
-          .digest("hex")
-          .substring(0, ChecksumHexChars)
+        const checksum = envelopeStorageChecksum(envelopeBytes)
 
         // 3. Parse epoch index from the envelope for the filename prefix
         const envelope = Envelope.fromBinary(envelopeBytes)
-        const epochIndex = String(envelope.epochIndex).padStart(
-          EpochIndexPadWidth,
-          "0"
-        )
 
         // 4. Compose the canonical storage key
-        const endpointsKey = endpointsTypeToKey(endpointsType)
-        const baseKey = `${epochIndex}-${endpointsKey}-${checksum}`
+        const baseKey = envelopeStorageKey(envelope.epochIndex, endpointsType, checksum)
         const dataFile = Path.join(
           oppStoragePath,
           `${baseKey}${StorageFile.Data}`

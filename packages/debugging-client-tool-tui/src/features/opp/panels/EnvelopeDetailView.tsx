@@ -5,12 +5,13 @@ import {
   type AttestationEntry,
   type Envelope
 } from "@wireio/opp-typescript-models"
-import type { DebugOPPEnvelopeRecord } from "../../../store/opp/OPPTypes.js"
 import {
+  AttestationDecodeKind,
   decodeAttestation,
   jsonSafe,
   type DecodedAttestation
-} from "../util/AttestationCodec.js"
+} from "@wireio/debugging-shared"
+import type { DebugOPPEnvelopeRecord } from "../../../store/opp/OPPTypes.js"
 import { attestationCountFor } from "../util/EpochSummary.js"
 
 export interface EnvelopeDetailViewProps {
@@ -106,7 +107,7 @@ function attestationTypeName(type: AttestationType | number): string {
  */
 function renderExpansion(att: AttestationEntry): React.ReactNode {
   const decoded: DecodedAttestation = decodeAttestation(att)
-  if (decoded.kind === "decoded") {
+  if (decoded.kind === AttestationDecodeKind.decoded) {
     const body = JSON.stringify(
       jsonSafe(decoded.value),
       null,

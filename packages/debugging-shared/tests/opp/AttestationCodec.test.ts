@@ -1,13 +1,18 @@
 import {
-  AttestationType,
-  BatchOperatorGroups,
-  type AttestationEntry
-} from "@wireio/opp-typescript-models"
-import {
+  AttestationDecodeKind,
   AttestationDecoders,
+  attestationBytes,
   decodeAttestation,
   jsonSafe
-} from "@wireio/debugging-client-tool-tui/features/opp/util/AttestationCodec.js"
+} from "@wireio/debugging-shared"
+import {
+  AttestationType,
+  BatchOperatorGroups,
+  DesyndicateLIQ,
+  LIQYield,
+  SyndicateLIQ,
+  type AttestationEntry
+} from "@wireio/opp-typescript-models"
 
 /**
  * Encode a small `BatchOperatorGroups` as protobuf bytes — used to drive a
@@ -30,6 +35,14 @@ describe("AttestationDecoders registry", () => {
     )
   })
 
+  it.each([
+    [AttestationType.SYNDICATE_LIQ, SyndicateLIQ],
+    [AttestationType.LIQ_YIELD, LIQYield],
+    [AttestationType.DESYNDICATE_LIQ, DesyndicateLIQ]
+  ])("registers the syndication message for %s", (type, message) => {
+    expect(AttestationDecoders[type]).toBe(message)
+  })
+
   it("does not register a decoder for UNSPECIFIED", () => {
     expect(AttestationDecoders[AttestationType.UNSPECIFIED]).toBeUndefined()
   })
@@ -38,6 +51,7 @@ describe("AttestationDecoders registry", () => {
     Object.values(AttestationDecoders).forEach(decoder => {
       expect(typeof decoder?.fromBinary).toBe("function")
       expect(typeof decoder?.typeName).toBe("string")
+      expect(Array.isArray(decoder?.fields)).toBe(true)
     })
   })
 })
@@ -51,8 +65,8 @@ describe("decodeAttestation", () => {
         data: bytes
       }
     const result = decodeAttestation(entry)
-    expect(result.kind).toBe("decoded")
-    if (result.kind !== "decoded") return
+    expect(result.kind).toBe(AttestationDecodeKind.decoded)
+    if (result.kind !== AttestationDecodeKind.decoded) return
     expect(result.typeName).toBe(BatchOperatorGroups.typeName)
   })
 
@@ -64,7 +78,7 @@ describe("decodeAttestation", () => {
         data: Buffer.from(bytes).toString("base64")
       }
     const result = decodeAttestation(entry)
-    expect(result.kind).toBe("decoded")
+    expect(result.kind).toBe(AttestationDecodeKind.decoded)
   })
 
   it("falls back to `raw` when no decoder is registered for the type", () => {
@@ -74,8 +88,8 @@ describe("decodeAttestation", () => {
       data: new Uint8Array()
     }
     const result = decodeAttestation(entry)
-    expect(result.kind).toBe("raw")
-    if (result.kind !== "raw") return
+    expect(result.kind).toBe(AttestationDecodeKind.raw)
+    if (result.kind !== AttestationDecodeKind.raw) return
     expect(result.reason).toMatch(/no decoder/)
   })
 
@@ -91,7 +105,7 @@ describe("decodeAttestation", () => {
         data: new Uint8Array([0x0a])
       }
       expect(decodeAttestation(entry)).toEqual({
-        kind: "raw",
+        kind: AttestationDecodeKind.raw,
         reason: `no decoder registered for AttestationType=${type}`,
         entry
       })
@@ -102,7 +116,7 @@ describe("decodeAttestation", () => {
           dataSize: bytes.length,
           data: bytes
         }).kind
-      ).toBe("decoded")
+      ).toBe(AttestationDecodeKind.decoded)
     }
   )
 
@@ -113,8 +127,8 @@ describe("decodeAttestation", () => {
       data: new Uint8Array([0xff, 0xff, 0xff, 0xff])
     }
     const result = decodeAttestation(entry)
-    expect(result.kind).toBe("raw")
-    if (result.kind !== "raw") return
+    expect(result.kind).toBe(AttestationDecodeKind.raw)
+    if (result.kind !== AttestationDecodeKind.raw) return
     expect(result.reason).toMatch(/decode failed/)
   })
 
@@ -132,7 +146,30 @@ describe("decodeAttestation", () => {
         data: bufferShape
       }
     const result = decodeAttestation(entry)
-    expect(result.kind).toBe("decoded")
+    expect(result.kind).toBe(AttestationDecodeKind.decoded)
+  })
+})
+
+describe("attestationBytes", () => {
+  it("returns bytes as they are, decodes base64 and rebuilds Buffer JSON", () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    expect(attestationBytes(bytes)).toBe(bytes)
+    expect(attestationBytes("AQID")).toEqual(bytes)
+    expect(attestationBytes({ type: "Buffer", data: [1, 2, 3] })).toEqual(bytes)
+  })
+
+  it("returns undefined for any other shape", () => {
+    expect(attestationBytes(42)).toBeUndefined()
+    expect(attestationBytes({ type: "Buffer", data: "nope" })).toBeUndefined()
+  })
+})
+
+describe("decodeAttestation of a syndication", () => {
+  it("decodes a SYNDICATE_LIQ payload", () => {
+    const value = SyndicateLIQ.create({ chainCode: 7n, sequence: 3n, totalSyndicated: 1_000n }),
+      bytes = SyndicateLIQ.toBinary(value),
+      result = decodeAttestation({ type: AttestationType.SYNDICATE_LIQ, dataSize: bytes.length, data: bytes })
+    expect(result).toEqual({ kind: AttestationDecodeKind.decoded, typeName: SyndicateLIQ.typeName, value })
   })
 })
 
