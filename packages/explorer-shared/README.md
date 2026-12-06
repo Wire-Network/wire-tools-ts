@@ -1,0 +1,229 @@
+# @wireio/explorer-shared
+
+The library behind the **WIRE platform explorer**. It reads contracts and transactions on
+the three chains a WIRE cluster runs (Ethereum, Solana and the WIRE depot) and decodes
+them into readable form: function names and arguments, sender, value, fees, events, errors
+and the full call tree.
+
+- **Used by:** [`@wireio/explorer-tool-cli`](../explorer-tool-cli/README.md) (`wire-explorer`,
+  `wex`), and later a visual app.
+- **Module format:** CommonJS.
+- **Talks to:** an Ethereum JSON-RPC node (anvil), a Solana RPC node
+  (`solana-test-validator`) and a WIRE `nodeop` with `chain_api_plugin` and
+  `trace_api_plugin`.
+- **Writes nothing.** Every call is a read; the library never signs or sends a transaction.
+
+---
+
+## Layers
+
+The package has two layers.
+
+- **Generic.** Each chain backend takes an endpoint and the interface files you give it: an
+  Ethereum ABI, an Anchor IDL or a WIRE contract ABI. It knows nothing about WIRE, so it
+  works on any contract.
+- **Platform.** Reads a cluster's own contracts from its configuration, labels our
+  addresses, resolves Ethereum proxies to their implementation ABI, and decodes OPP
+  envelopes inside arguments. It is built from the generic layer.
+
+## Generic layer
+
+### One inspector per chain
+
+`ChainInspector.create(chain, { endpoint, interfaces })` returns the backend for a
+`ChainKind` from `@wireio/opp-typescript-models` (`EVM`, `SVM` or `WIRE`). Every backend
+offers the same three reads:
+
+| Method | Ethereum | Solana | WIRE |
+|---|---|---|---|
+| `state(target, options)` | Calls every view function without arguments, or one call: `{ call: "balanceOf(0x…)" }` | Decodes every account the program owns (at most `limit` of each type), or one account | Reads every table in the contract's ABI, or one (`table`, `scope`) |
+| `activity(window, options)` | Scans the window's blocks; traces each transaction (`debug_traceTransaction`, `callTracer`) to find those that reach a target through an inner call or an event. `directOnly` skips the tracing | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
+| `transaction(id)` | Transaction, receipt and call trace | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
+
+`activity` is an async iterable. When the window ends in the future (`follow`), it keeps
+polling (`pollIntervalMs`, default 2 s) until the window ends or the `signal` aborts.
+
+### What a decoded transaction holds
+
+`DecodedTransaction` is the same shape on every chain: chain, id, block or slot, time,
+status, sender, fee, error, balance changes and details, plus a tree of `DecodedCall`s.
+Each call holds its kind, target, function, selector, named and typed arguments, accounts
+(Solana), value, result, error, events, details and child calls.
+
+| Chain | Calls | Events | Errors |
+|---|---|---|---|
+| Ethereum | The `callTracer` frame tree (`call`, `delegatecall`, `staticcall`, `create`…). Without tracing, the top-level call alone | Each frame's logs, decoded with any ABI that knows the topic | `Error(string)`, `Panic(uint256)` with its reason, or a custom error from the ABIs |
+| Solana | Top-level instructions with their inner instructions (CPIs) nested by stack height | `Program data:` logs decoded with the IDL | `AnchorError` from the logs, an IDL error code, an Anchor framework code, or the runtime's own error |
+| WIRE | Input actions with their inline actions and notifications, from `action_ordinal` / `creator_action_ordinal` | — | `decode_error` when the node could not decode an action. Failed WIRE transactions are never traced, so they cannot be shown |
+
+Anything without an interface is still shown, raw: an unknown selector or discriminator, an
+undecodable event, the action data as hex.
+
+### Interfaces and labels
+
+`ContractInterface.load(file)` reads an interface file and works out which kind it is: an
+Ethereum ABI (a bare ABI array or a Hardhat artifact), an Anchor IDL, or a WIRE ABI.
+`InterfaceResolver` holds the interfaces and binds them to addresses:
+
+```ts
+const interfaces = new InterfaceResolver()
+  .add(ContractInterface.load("SyndicationPool.json"), "0x5FbDB2315678afecb367f032d93F642f64180aa3")
+```
+
+On Ethereum, an event or error is decoded with any loaded ABI that knows it, so events a
+library contract emits still decode. The WIRE backend fetches an account's ABI from the
+node (`get_raw_abi`) when none is bound. `bind(contractInterface, address)` binds an
+interface added earlier to one more address: the platform layer binds each proxy's
+interface to its implementation, so the implementation's `DELEGATECALL` frames decode too.
+
+`interfaces.addressBook` holds the labels shown in place of bare addresses. A label is
+used wherever its address appears: as a call target, an event emitter, the sender, and
+as a value. Every backend runs its decoded transactions and state through
+`labelTransaction` / `labelState`, which give each argument, account, result, event
+field, error field and state entry whose value is a known address a `label` beside its
+`value` (the value itself stays the address). A qualified label joins its parts with
+`AddressBook.joinLabel` (`liqsol_core:global_state`).
+
+Each backend also names its chain's built-in addresses, unless the book already names
+them:
+
+- Ethereum: the precompiles, `precompile:<name>` (`precompile:modexp`). A call to one is
+  shown as a call of that name with its raw `input` and `output`, without a selector.
+- Solana: the system, compute budget, stake, address lookup table, SPL Token, Token-2022
+  and associated token account programs (`system`, `spl-token-2022`, …, as the RPC names
+  the programs it parses), the sysvars (`sysvar:rent`) and the stake config
+  (`stake:config`).
+
+### Time windows
+
+`TimeWindow.resolve({ from, to, duration })` turns spellings into a window. It takes any
+two of the three:
+
+| Spelling | Example |
+|---|---|
+| Wall clock today, local time | `18:35`, `18:35:10`, `6:35pm` |
+| ISO 8601 | `2026-12-04T18:35:00Z` |
+| Relative to now | `-10m`, `now` |
+| Duration | `30s`, `5m`, `1h30m`, `250ms`, `2d` |
+
+`{ duration: "5m" }` is the next five minutes (`follow` is set); `{ from: "18:35", to:
+"18:45" }` is a past window.
+
+### Rendering
+
+`ExplorerRenderer.transaction(format, transaction, options)` and
+`ExplorerRenderer.state(format, state, options)` print the decoded model (and
+`ExplorerRenderer.contracts` a list of contracts, see below):
+
+- `OutputFormat.text`: an indented tree with labelled addresses and formatted amounts.
+  Hex longer than a 32-byte word is shortened unless `fullValues`; `color` adds terminal
+  colours.
+- `OutputFormat.json`: the same model with bigints as decimal strings and the chain by
+  name. This is the contract a visual app reads.
+
+## Platform layer
+
+### The cluster's contracts
+
+`ClusterContractRegistry.create(clusterPath)` reads `<clusterPath>/cluster-config.json`
+and lists the cluster's contracts on each chain as `ClusterContract`s (chain, label,
+address, aliases, interface and, for a proxy, its implementation):
+
+| Chain | Contracts | Interfaces |
+|---|---|---|
+| Ethereum | The deployment address files (`outpost-addrs.json`, `liqeth-addrs.json`) | The wire-ethereum build artifacts. A proxy's EIP-1967 implementation is read from the node and matched to an artifact by bytecode (at least 90% equal); without a match, the highest version of the artifact name is used. Every artifact is loaded, so an event or error from any contract decodes. The implementation is labelled `<proxy>:implementation` and bound to the proxy's interface. |
+| Solana | The four wire-solana programs | Their IDLs. Labelled: each program's single-seed PDAs (`liqsol_core:outpost_global_state`), the outpost's accounts `SolanaLiqSyndicationTool.deriveBasePdas` derives (`liqsol_core:bucket_token_account`, its user records, the transfer hook's meta list, the OPP config and buffer) and the cluster's mints (`mint:LIQSOL`). |
+| WIRE | Every system contract account | The ABI the node returns (`get_raw_abi`) |
+
+The registry provides one `InterfaceResolver` with every interface and label, and each
+chain's endpoint. `find(query)` looks a contract up by address, label or alias.
+
+It also labels the external wallets linked to WIRE accounts
+(`ClusterContractDiscovery.readLinkedWallets`): every row of `sysio.authex::links` whose
+key is an Ethereum (`PUB_EM_`) or Solana (`PUB_ED_`) key labels the address that key
+derives with the linked account. The batch operators' outpost keys therefore show as
+`batchop.a`, and a user's linked wallet as their WIRE account. A key linked to several
+accounts takes the lowest-keyed row's account. A contract's or PDA's name wins over a
+wallet label. When the WIRE node does not answer, the registry logs a warning and labels no
+wallets.
+
+### OPP payloads
+
+`OppEnricher.enrich(transaction)` adds a decoded value to each argument that carries OPP
+bytes, by the rules in `OppPayloadRules`:
+
+| Chain | Function or event | Argument | Decoded as |
+|---|---|---|---|
+| Ethereum | `epochIn` | `envelopeData` | Envelope |
+| Ethereum | `OPPEnvelope` | `data` | Envelope |
+| Ethereum | `OutboundMessage` | `message` | Message |
+| Ethereum | `publishOutboundEnvelope` | `messages` | Message list |
+| Ethereum | `addAttestation`, `handleInternalAttestation` | `data` | Attestation of `attestationType` |
+| Solana | `epoch_in` | `chunk_data` | Envelope, when the chunk holds all `total_bytes` |
+| WIRE | `sysio.msgch::deliver` | `data` | Envelope |
+| WIRE | `sysio.msgch::queueout` | `data` | Attestation of `attest_type` |
+
+`OppValue` turns the generated protobuf messages into readable values: enum names, bytes
+as hex, and each attestation decoded by its type (or kept as hex with the reason when it
+cannot be).
+
+### Compositions
+
+- `PlatformActivity.stream(registry, window, options)` reads the window on every chain
+  (or the chosen `chains` and `contracts`) and yields one decoded, enriched timeline: in
+  time order for a past window, in arrival order when followed. Stopping early aborts
+  every chain's reading.
+- `PlatformTrace.transaction(registry, id)` finds the chain from the id's form (`0x` + 64
+  hex digits for Ethereum, 64 hex digits for WIRE, a base58 signature for Solana) and
+  returns the decoded, enriched transaction.
+
+`ExplorerRenderer.contracts(format, contracts)` prints a registry's contracts as aligned
+text or JSON.
+
+### Following a transaction through OPP
+
+`OppFollower.follow(registry, transaction, { maxHops })` returns an `OppTrace`: the
+transaction, then one `OppHop` per envelope its data crossed a chain in, and the payloads
+it could not follow with the reason. Each hop holds the envelope (epoch, direction,
+checksum, time, attestation types, batch operators) and the destination chain's
+transactions that delivered it and, on Solana, dispatched it.
+
+1. **Where the data went.** `OppEnricher.payloads(transaction)` lists the transaction's
+   OPP payloads, undecoded, with their member's other arguments. An envelope it delivers
+   or emits is followed directly. An attestation or message it queued is looked up in the
+   cluster's OPP store (`OppEnvelopeStore`, read from `<cluster>/data/opp-debugging/`) by
+   type and bytes, which gives the envelope that carried it.
+2. **Who delivered it.** An envelope is identified by its storage checksum, the leading
+   16 hex digits of the sha256 of its bytes (`envelopeStorageChecksum` in
+   `@wireio/debugging-shared`, the same key the debugging server files it under).
+   `OppDeliveryRoutes` names each chain's receiving contract and member; the destination
+   contract's transactions from a minute before the envelope's epoch timestamp to one
+   protocol hop after it (`ProtocolTiming.SingleHopBudgetMs`) are matched by checksum.
+3. **Solana chunks.** Solana deliveries arrive in `epoch_in` chunks. A sender's chunks
+   for one epoch are put in `chunk_index` order and joined before hashing; the terminal
+   call (`chunk_index == total_chunks`, no data) belongs to the same delivery. The
+   epoch's later `dispatch_attestations` cranks are listed as dispatches.
+4. **Further hops.** With `maxHops` above 1, the next hop starts from the deliveries and
+   dispatches just found, for example the outbound envelope an Ethereum `epochIn` emitted
+   when it reached consensus. An envelope already followed is not followed again.
+
+| Chain | Receives with | Separate dispatch |
+|---|---|---|
+| Ethereum | `OPPInbound.epochIn(envelopeData)` | none: it runs inside the delivery that reaches consensus |
+| Solana | `liqsol_core.epoch_in(chunk_data)`, chunked | `dispatch_attestations(epoch_index)` |
+| WIRE | `sysio.msgch::deliver(data)` | none: it runs inline in the delivery that reaches consensus |
+
+A trace can only reach what the cluster recorded: an attestation whose envelope the store
+does not hold is reported as not followed, and a delivery older than the chain keeps (a
+restarted anvil's traces, a small Solana ledger) is not found.
+`ExplorerRenderer.trace(format, trace)` prints the trace as text or JSON.
+
+## Development
+
+```bash
+pnpm --filter @wireio/explorer-shared build
+pnpm --filter @wireio/explorer-shared test
+```
+
+The tests replace each node's RPC with fixtures built by the chain's own encoders
+(ethers, Anchor's Borsh coders, sdk-core's serializer), so they need no running cluster.

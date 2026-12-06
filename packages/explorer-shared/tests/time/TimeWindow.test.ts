@@ -1,0 +1,154 @@
+import { TimeWindow } from "@wireio/explorer-shared"
+
+/** 2026-12-04 18:40:00.000, local time. */
+const Now = new Date(2026, 11, 4, 18, 40, 0, 0)
+const MinuteMs = 60_000
+
+/** The local time of day of `Now` at `hours:minutes:seconds`. */
+function today(hours: number, minutes = 0, seconds = 0): Date {
+  const instant = new Date(Now)
+  instant.setHours(hours, minutes, seconds, 0)
+  return instant
+}
+
+describe("TimeWindow", () => {
+  describe("parseDuration", () => {
+    it("adds every part of a compound duration", () => {
+      expect(TimeWindow.parseDuration("1h30m")).toBe(90 * MinuteMs)
+      expect(TimeWindow.parseDuration("1.5s")).toBe(1_500)
+      expect(TimeWindow.parseDuration("250ms")).toBe(250)
+      expect(TimeWindow.parseDuration(" 2D ")).toBe(2 * TimeWindow.DurationUnitMs.d)
+    })
+
+    it("refuses a spelling that is not a duration", () => {
+      expect(() => TimeWindow.parseDuration("5 minutes")).toThrow(/is not a duration/)
+      expect(() => TimeWindow.parseDuration("")).toThrow(/is not a duration/)
+    })
+  })
+
+  describe("parseInstant", () => {
+    it("reads now", () => {
+      expect(TimeWindow.parseInstant(" NOW ", Now)).toEqual(Now)
+    })
+
+    it("reads offsets into the past and the future", () => {
+      expect(TimeWindow.parseInstant("-10m", Now)).toEqual(new Date(Now.getTime() - 10 * MinuteMs))
+      expect(TimeWindow.parseInstant("+30s", Now)).toEqual(new Date(Now.getTime() + 30_000))
+    })
+
+    it("reads a 24-hour time of day as today, local time", () => {
+      expect(TimeWindow.parseInstant("18:35", Now)).toEqual(today(18, 35))
+      expect(TimeWindow.parseInstant("18:35:10", Now)).toEqual(today(18, 35, 10))
+      expect(TimeWindow.parseInstant("7", Now)).toEqual(today(7))
+    })
+
+    it("reads am and pm", () => {
+      expect(TimeWindow.parseInstant("6:35pm", Now)).toEqual(today(18, 35))
+      expect(TimeWindow.parseInstant("12:05 PM", Now)).toEqual(today(12, 5))
+      expect(TimeWindow.parseInstant("12am", Now)).toEqual(today(0))
+      expect(TimeWindow.parseInstant("6:35am", Now)).toEqual(today(6, 35))
+    })
+
+    it("refuses an hour or minute the clock does not have", () => {
+      expect(() => TimeWindow.parseInstant("13pm", Now)).toThrow(/has no hour 13/)
+      expect(() => TimeWindow.parseInstant("25:00", Now)).toThrow(/has no hour 25/)
+      expect(() => TimeWindow.parseInstant("18:61", Now)).toThrow(/is not a time of day/)
+    })
+
+    it("reads ISO 8601", () => {
+      expect(TimeWindow.parseInstant("2026-12-04T18:35:00Z", Now)).toEqual(
+        new Date(Date.UTC(2026, 11, 4, 18, 35))
+      )
+    })
+
+    it("refuses an unreadable instant", () => {
+      expect(() => TimeWindow.parseInstant("yesterday", Now)).toThrow(/is not an instant/)
+    })
+  })
+
+  describe("resolve", () => {
+    it("runs a duration alone from now, following new activity", () => {
+      expect(TimeWindow.resolve({ duration: "5m" }, Now)).toEqual({
+        from: Now,
+        to: new Date(Now.getTime() + 5 * MinuteMs),
+        follow: true
+      })
+    })
+
+    it("bounds a past window by from and to, without following", () => {
+      expect(TimeWindow.resolve({ from: "6:35pm", to: "18:38" }, Now)).toEqual({
+        from: today(18, 35),
+        to: today(18, 38),
+        follow: false
+      })
+    })
+
+    it("ends a window with a start and a duration after the duration", () => {
+      expect(TimeWindow.resolve({ from: "18:35", duration: "10m" }, Now)).toEqual({
+        from: today(18, 35),
+        to: today(18, 45),
+        follow: true
+      })
+    })
+
+    it("starts a window with an end and a duration before the end", () => {
+      expect(TimeWindow.resolve({ to: "18:30", duration: "10m" }, Now)).toEqual({
+        from: today(18, 20),
+        to: today(18, 30),
+        follow: false
+      })
+    })
+
+    it("runs a window with only a start until now", () => {
+      expect(TimeWindow.resolve({ from: "-10m" }, Now)).toEqual({
+        from: new Date(Now.getTime() - 10 * MinuteMs),
+        to: Now,
+        follow: false
+      })
+    })
+
+    it("refuses all three bounds", () => {
+      expect(() => TimeWindow.resolve({ from: "18:00", to: "18:10", duration: "5m" }, Now)).toThrow(
+        /at most two/
+      )
+    })
+
+    it("refuses a window with neither a start nor a duration", () => {
+      expect(() => TimeWindow.resolve({ to: "18:10" }, Now)).toThrow(/a start \(from\) or a duration/)
+    })
+
+    it("refuses a window that ends before it starts", () => {
+      expect(() => TimeWindow.resolve({ from: "18:30", to: "18:20" }, Now)).toThrow(
+        /ends .* before it starts/
+      )
+    })
+  })
+
+  describe("contains", () => {
+    const window = { from: today(18, 35), to: today(18, 45), follow: false }
+
+    it("includes both bounds", () => {
+      expect(TimeWindow.contains(window, today(18, 35))).toBe(true)
+      expect(TimeWindow.contains(window, today(18, 45))).toBe(true)
+      expect(TimeWindow.contains(window, today(18, 40))).toBe(true)
+    })
+
+    it("excludes instants outside", () => {
+      expect(TimeWindow.contains(window, today(18, 34, 59))).toBe(false)
+      expect(TimeWindow.contains(window, today(18, 45, 1))).toBe(false)
+    })
+  })
+
+  describe("units", () => {
+    it("knows the length of every duration unit", () => {
+      expect(Object.keys(TimeWindow.DurationUnitMs).toSorted()).toEqual(
+        Object.values(TimeWindow.DurationUnit).toSorted()
+      )
+    })
+
+    it("spells every enum member as its value", () => {
+      Object.entries(TimeWindow.DurationUnit).forEach(([key, value]) => expect(value).toBe(key))
+      Object.entries(TimeWindow.Meridiem).forEach(([key, value]) => expect(value).toBe(key))
+    })
+  })
+})

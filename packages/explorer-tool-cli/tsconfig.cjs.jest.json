@@ -1,0 +1,17 @@
+{
+  "extends": "../../etc/tsconfig/tsconfig.base.jest.json",
+  "compilerOptions": {
+    "rootDir": "tests",
+    "outDir": "lib/test-cjs",
+    "composite": true,
+    "incremental": true,
+    "paths": {
+      "@wireio/explorer-tool-cli": ["./src"],
+      "@wireio/explorer-tool-cli/*": ["./src/*"]
+    }
+  },
+  "references": [
+    { "path": "./tsconfig.cjs.json" }
+  ],
+  "include": ["tests"]
+}

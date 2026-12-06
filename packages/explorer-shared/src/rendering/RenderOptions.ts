@@ -1,0 +1,51 @@
+import type { ClusterContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type { OutputFormat } from "./OutputFormat.js"
+
+/** How to render. */
+export interface RenderOptions {
+  /** Text: colour the output (ANSI). */
+  color?: boolean
+  /** Text: print long byte values in full instead of shortened. */
+  fullValues?: boolean
+  /** JSON: indent each document; otherwise one document per line. */
+  pretty?: boolean
+}
+
+/** {@link RenderOptions} with every member resolved. */
+export interface RenderConfig extends Required<RenderOptions> {}
+
+/** A format backend (implemented privately per format). */
+export interface ExplorerRendererBackend {
+  /** The format it renders. */
+  readonly format: OutputFormat
+  /**
+   * Render one decoded transaction.
+   *
+   * @param transaction - The transaction.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  transaction(transaction: DecodedTransaction, config: RenderConfig): string
+  /**
+   * Render a contract's state.
+   *
+   * @param state - The state.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  state(state: ContractState, config: RenderConfig): string
+  /**
+   * Render a list of contracts.
+   * @param contracts - The contracts, grouped by chain in their order.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  contracts(contracts: ClusterContract[], config: RenderConfig): string
+  /**
+   * Render a transaction followed through OPP.
+   * @param trace - The transaction and its hops.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  trace(trace: OppTrace, config: RenderConfig): string
+}

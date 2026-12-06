@@ -1,0 +1,357 @@
+# @wireio/explorer-tool-cli
+
+`wex` (also installed as `wire-explorer`) is the command line of the **WIRE platform
+explorer**. It reads contracts and transactions on Ethereum, Solana and the WIRE depot
+and prints them as readable text or JSON: functions and their arguments, sender, value,
+fees, events, errors and the inner call tree.
+
+- **Library:** all reading and decoding lives in
+  [`@wireio/explorer-shared`](../explorer-shared/README.md); this package is the command
+  line around it.
+- **Writes nothing.** Every command is a read. `wex` never signs or sends a transaction.
+- **Output:** command data goes to stdout and diagnostics to stderr, so
+  `wex … --json | jq` works.
+
+---
+
+## Install and tab completion
+
+`wex` runs from this package's build. Put it on your `PATH` once, then install the
+completion script for your shell:
+
+```bash
+pnpm --filter @wireio/explorer-tool-cli build
+ln -s "$PWD/packages/explorer-tool-cli/bin/wire-explorer" ~/.local/bin/wex   # from wire-tools-ts
+
+wex completion >> ~/.bashrc      # zsh: wex completion >> ~/.zshrc
+exec $SHELL                      # or open a new terminal
+```
+
+`wex` needs Node 24.9 or later, like the rest of wire-tools-ts. If the `node` first on
+your `PATH` is older (an older nvm default, for example), install a wrapper instead of the
+link, naming a Node 24 binary:
+
+```bash
+printf '#!/usr/bin/env bash\nexec %s %s "$@"\n' \
+  "$HOME/.nvm/versions/node/v24.21.0/bin/node" "$PWD/packages/explorer-tool-cli/bin/wire-explorer" \
+  > ~/.local/bin/wex && chmod 0755 ~/.local/bin/wex
+```
+
+Tab then completes commands (`wex h<Tab>` → `history`), flags (`wex state --ch<Tab>`) and
+the values of choice flags (`--chain <Tab>` → `EVM SVM WIRE`). The script is printed for
+bash or zsh according to `$SHELL`, and it completes the name `wex`.
+
+Help is built in: `wex --help` lists the commands, and `wex <command> --help` lists that
+command's flags with worked examples.
+
+## Commands
+
+`wex` has two kinds of command:
+
+- **Generic commands** (`state`, `history`, `tx`) read any contract through one node. You
+  name the chain, the node and the interface files.
+- **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
+  cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
+  and the three nodes itself.
+
+## Generic commands
+
+Each generic command reads one chain through one node. The connection flags are shared:
+
+| Flag | Meaning |
+|---|---|
+| `--chain EVM\|SVM\|WIRE` | The chain the node serves. |
+| `--rpc <url>` | The node's RPC URL: anvil, `solana-test-validator`, or a `nodeop` with `chain_api_plugin` and `trace_api_plugin`. |
+| `--abi <file>` | An interface file to decode with, repeatable: an Ethereum ABI or Hardhat artifact, an Anchor IDL, or a WIRE ABI. `--abi <address>=<file>` binds it to an address. |
+
+The first `--abi` file that names no address is bound to the command's `--address`, so
+`--address 0x… --abi Pool.json` needs no `0x…=` prefix. A Hardhat artifact or an Anchor
+IDL that carries its own address binds to that address. On WIRE, an account without a
+bound ABI is decoded with the ABI the node returns for it.
+
+### `wex state` — current state
+
+```bash
+# Ethereum: every view function that takes no arguments, read at one block
+wex state --chain EVM --rpc http://127.0.0.1:8545 \
+  --address 0x5FbDB2315678afecb367f032d93F642f64180aa3 --abi OPPInbound.json
+
+# Ethereum: one call
+wex state --chain EVM --rpc http://127.0.0.1:8545 \
+  --address 0x5FbD… --abi LiqEthToken.json --call 'balanceOf(0xf39F…)'
+
+# Solana: every account the program owns, at most 5 of each type
+wex state --chain SVM --rpc http://127.0.0.1:8899 \
+  --address <program id> --abi liqsol_core.json --limit 5
+
+# WIRE: one table in one scope
+wex state --chain WIRE --rpc http://127.0.0.1:8888 \
+  --address sysio.epoch --table epochstate
+```
+
+| Flag | Chain | Meaning |
+|---|---|---|
+| `--address` | all | The contract address, program id or account, or WIRE account. |
+| `--call 'fn(a, b)'` | EVM | Read one function instead of every argument-less view. |
+| `--account <pubkey>` | SVM | Decode one account instead of every account the program owns. |
+| `--table` / `--scope` | WIRE | Read one table (scope defaults to the contract account). |
+| `--limit <n>` | SVM, WIRE | At most this many accounts per type, or rows per table. |
+
+### `wex history` — transactions in a time window
+
+```bash
+# What reached the outpost between 18:35 and 18:45 today (local time)
+wex history --chain EVM --rpc http://127.0.0.1:8545 \
+  --address 0x5FbD… --abi OPPInbound.json --from 18:35 --to 18:45
+
+# The next 5 minutes on the depot, printed as they happen
+wex history --chain WIRE --rpc http://127.0.0.1:8888 --address sysio.msgch --for 5m
+
+# The last 10 minutes of a Solana program, as JSON Lines
+wex history --chain SVM --rpc http://127.0.0.1:8899 \
+  --address <program id> --abi liqsol_core.json --from -10m --to now --json
+```
+
+A window takes any two of `--from`, `--to` and `--for`:
+
+| Spelling | Example |
+|---|---|
+| Wall clock today, local time | `18:35`, `18:35:10`, `6:35pm` |
+| ISO 8601 | `2026-12-04T18:35:00Z` |
+| Relative to now | `-10m`, `now` |
+| Length (`--for`) | `30s`, `5m`, `1h30m` |
+
+`--for` alone is the next stretch from now. A window that ends in the future is
+**followed**: new transactions print as their blocks arrive until the window ends.
+Ctrl-C stops a followed window and exits 130; a second Ctrl-C exits at once.
+
+| Flag | Chain | Meaning |
+|---|---|---|
+| `--address` | all | A contract to show transactions of, repeatable. Required on Solana. Without it, Ethereum and WIRE show every transaction in the window. |
+| `--direct-only` | EVM | Only transactions sent straight to an `--address`. By default every transaction in the window is traced, so one that reaches the address through an inner call or event is shown too. |
+| `--include-onblock` | WIRE | Keep each block's `onblock` transaction. |
+| `--poll-ms <ms>` | all | How often a followed window checks for new blocks (default 2000). |
+
+### `wex tx` — one decoded transaction
+
+```bash
+wex tx 0x9c1f… --chain EVM --rpc http://127.0.0.1:8545 --abi OPPInbound.json --abi SyndicationPool.json
+wex tx 5Kq3… --chain SVM --rpc http://127.0.0.1:8899 --abi liqsol_core.json
+wex tx 3f2a… --chain WIRE --rpc http://127.0.0.1:8888
+```
+
+The id is a transaction hash (Ethereum), a signature (Solana) or a transaction id (WIRE).
+On Ethereum an event or error is decoded with any loaded ABI that knows it, so pass every
+ABI the transaction may touch.
+
+## Platform commands
+
+Each platform command takes the cluster directory with `-d <cluster-path>`, or reads
+`$WIRE_CLUSTER_PATH` when the flag is not given. From the cluster's `cluster-config.json`,
+`wex` builds a list of its contracts:
+
+- **Ethereum:** every contract in the cluster's deployment address files. A proxy is
+  decoded with its implementation's ABI: `wex` reads the EIP-1967 implementation slot and
+  matches the implementation's bytecode against the wire-ethereum build artifacts, so
+  `LiqEthToken` is decoded as `LiqEthTokenV4` rather than `V1`.
+- **Solana:** the four wire-solana programs with their IDLs, plus labels for the
+  `liqsol_core` PDAs, the outpost's token accounts and records, and the cluster's mints.
+- **WIRE:** every system contract account, decoded with the ABI the node returns.
+
+Every address in the output is shown by name where the cluster knows it: as a call
+target, a sender, an event emitter, and as an argument, account or state value, where the
+name is printed before the address (`recipient  address  batchop.a 0x001C…`). Besides the
+contracts, `wex` names:
+
+- each proxy's implementation (`SyndicationPool:implementation`), decoded with the
+  proxy's ABI;
+- every Ethereum address and Solana account linked to a WIRE account in
+  `sysio.authex::links`, by that account: the batch operators' outpost keys show as
+  `batchop.a`, `batchop.b`, …;
+- the Ethereum precompiles (`precompile:modexp`, called with its raw input and output);
+- Solana's own programs and sysvars (`system`, `spl-token-2022`,
+  `spl-associated-token-account`, `sysvar:rent`).
+
+The generic commands name the precompiles and Solana's programs too, and any address
+whose ABI `--abi` binds. OPP payloads are
+decoded wherever they appear: Ethereum `epochIn` and `OPPEnvelope`, Solana `epoch_in` (a
+single-chunk envelope) and WIRE `sysio.msgch::deliver` / `queueout`.
+
+### `wex contracts` — the cluster's contracts
+
+```bash
+wex contracts -d /tmp/wire-cluster
+wex contracts -d /tmp/wire-cluster --chain EVM --json
+```
+
+Each line shows the contract's name, its address, the interface that decodes it, a proxy's
+implementation address, and the other names `wex` accepts for it (an artifact version, a
+WIRE contract's short name).
+
+### `wex activity` — one timeline across the chains
+
+```bash
+# The next 5 minutes on all three chains, printed as they happen
+wex activity -d /tmp/wire-cluster --for 5m
+
+# Everything the cluster's contracts did between 18:35 and 18:45, in time order
+wex activity -d /tmp/wire-cluster --from 18:35 --to 18:45
+
+# Two contracts, the last 10 minutes, as JSON Lines
+wex activity -d /tmp/wire-cluster --contract OPPInbound --contract sysio.msgch --from -10m --to now --json
+```
+
+A past window is sorted by time across the chains. A followed window prints each
+transaction as its chain reports it. The window flags and `--direct-only`,
+`--include-onblock` and `--poll-ms` work as for `history`.
+
+| Flag | Meaning |
+|---|---|
+| `--chain EVM\|SVM\|WIRE` | Only this chain, repeatable. Default: all three. |
+| `--contract <name>` | Only this contract, by name, alias or address, repeatable. Default: every contract of each chain. |
+
+### `wex inspect` — one contract by name
+
+```bash
+# An Ethereum contract's views, read through its proxy's ABI
+wex inspect OPPInbound -d /tmp/wire-cluster
+
+# A WIRE table, then the contract's transactions in the last 10 minutes
+wex inspect sysio.epoch -d /tmp/wire-cluster --table epochstate --from -10m --to now
+```
+
+`inspect` prints the contract's current state, as `state` would. It takes the same
+`--call`, `--account`, `--table`, `--scope` and `--limit` flags. When a window is given,
+the contract's decoded transactions in it follow the state.
+
+### `wex trace` — one transaction, any chain
+
+```bash
+wex trace 0x9c1f… -d /tmp/wire-cluster       # Ethereum: 0x + 64 hex digits
+wex trace 3f2a… -d /tmp/wire-cluster         # WIRE: 64 hex digits
+wex trace 5Kq3… -d /tmp/wire-cluster         # Solana: a base58 signature
+```
+
+`trace` works out the chain from the form of the id; `--chain` names it when the id alone
+does not say. The transaction is decoded with every interface the cluster has, so an event
+emitted by a library contract and an OPP envelope inside an argument are both readable.
+
+#### Following the data to the next chain
+
+```bash
+# The envelope that carried this delivery's data, and every delivery of it on WIRE
+wex trace 2f2b… -d /tmp/wire-cluster --follow
+
+# Two hops: the envelope this epochIn delivered to Ethereum, then the envelope
+# Ethereum sent back to WIRE when that delivery reached consensus
+wex trace 0x0dbc… -d /tmp/wire-cluster --follow --hops 2
+```
+
+`--follow` prints the transaction, then one block per hop:
+
+```text
+hop 1  OPP envelope  epoch 1  WIRE → EVM  dd7030ca7c861fd0  2026-12-04 22:30:04.000
+  attestations  OPERATORS, BATCH_OPERATOR_GROUPS
+  batch operators  batchop.a, batchop.c, batchop.b
+  delivered by 3 transactions on EVM
+    EVM 0x1805…  block 400  2026-12-04 22:30:07.000  success
+      …the delivery that did the most, decoded in full…
+    also  0x0dbc…  block 400  2026-12-04 22:30:07.000  0x980a…  success
+    also  0x92e5…  block 400  2026-12-04 22:30:07.000  0x6277…  success
+```
+
+| Flag | Meaning |
+|---|---|
+| `--follow` | Follow the transaction's data through OPP: the envelope that carried it (one it delivered or emitted, or the stored envelope of an attestation it queued) and the destination chain's transactions that delivered it. On Solana, the epoch's `dispatch_attestations` cranks are listed as well. |
+| `--hops <n>` | How many hops to follow (default 1). Each hop starts from the transactions the hop before found. Requires `--follow`. |
+
+Envelopes are matched by the sha256 of their bytes, the key the cluster's OPP store
+(`<cluster>/data/opp-debugging/`) files them under. An attestation the store holds no
+envelope for is listed under `not followed` with the reason.
+
+## Watching a platform test
+
+A flow's cluster runs only while the flow does, so point `wex` at it during the run. Start
+the flow and its heartbeat with the two canonical scripts (`scripts/run-flow.mjs` and
+`scripts/flow-heartbeat-monitor.mjs`) and a fresh `--cluster-path`, then use that path as
+`-d`. This sequence was run against `flow-ethereum-round-trip` (an Ethereum syndication,
+its arrival on the depot, and its redemption back to Ethereum):
+
+```bash
+C=/tmp/wire-flow-round-trip          # the flow's --cluster-path
+
+# 1. The cluster's contracts, once bootstrap reaches epoch 1
+wex contracts -d $C
+
+# 2. Everything on all three chains as it happens (Ctrl-C to stop)
+wex activity -d $C --for 10m
+
+# 3. The user's syndication on Ethereum
+wex activity -d $C --chain EVM --contract SyndicationPool --from -10m --to now
+#    → EVM 0xc926…  call SyndicationPool syndicate  (Syndicated, addAttestation SYNDICATE_LIQ)
+
+# 4. Where it went: the envelope that carried it and the depot's handling
+wex trace 0xc926… -d $C --follow
+#    → hop 1  OPP envelope  epoch 2  EVM → WIRE
+#      sysio.msgch::deliver → evalcons → sysio.synd::onsynd → sysio.liq::mint → closeenv → sysio.bond::requestkeep
+
+# 5. The redemption on the depot, followed to the Ethereum payout and Ethereum's reply
+wex activity -d $C --chain WIRE --contract sysio.synd --from -10m --to now
+wex trace cf1c… -d $C --follow --hops 2
+#    → desyndicate → sysio.liq::burn → emitdesynd → sysio.msgch::queueout DESYNDICATE_LIQ
+#      hop 1  OPP envelope  epoch 3  WIRE → EVM: epochIn → SyndicationPool.OPPAttestationIn
+#             → Desyndicated(recipient, requestId) → LiqEthToken.transfer(recipient, net of fee)
+#      hop 2  OPP envelope  epoch 3  EVM → WIRE: the outpost's next reply to the depot
+```
+
+Each `trace` prints the whole transaction first (every call, argument, event and inline
+action, decoded), then the hops. Add `--json` to any command to feed another tool.
+
+## Output
+
+| Flag | Meaning |
+|---|---|
+| `--json` | JSON instead of text. Bigints are decimal strings. `history`, `activity` and `inspect` print one document per line. |
+| `--color` / `--no-color` | Terminal colours in text. Default: on when stdout is a terminal. |
+| `--full` | Print hex values longer than 32 bytes in full instead of shortened. |
+| `--log-level <level>` | Diagnostics on stderr: `trace`, `debug`, `info` (default), `warn`, `error`, `fatal`. |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The command finished, including a history that found no transactions. |
+| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, a contract name is not the cluster's, or the transaction was not found. |
+| 2 | The command line is not valid: an unknown command or flag, a missing required flag, or a platform command without `-d` or `$WIRE_CLUSTER_PATH`. |
+| 130 | Interrupted with Ctrl-C. |
+
+## Limits
+
+- **Failed WIRE transactions** never reach a block or the trace store, so `wex` cannot
+  show them. Failed Ethereum and Solana transactions are fully decoded.
+- **Ethereum history traces every transaction** with `debug_traceTransaction`. anvil
+  supports it; a node without it falls back to receipt logs for each transaction.
+- **Solana history keeps what the validator keeps.** A `solana-test-validator` started
+  with a small `--limit-ledger-size` forgets old signatures.
+- **A restarted anvil has no traces of its earlier transactions.** anvil reloads its
+  state but not its trace history, so a transaction from before the restart is decoded
+  from its receipt: the top-level call and its events, without inner calls.
+- **A Solana envelope split across several `epoch_in` chunks** is shown chunk by chunk;
+  only a single-chunk envelope is decoded inline. `trace --follow` does join a sender's
+  chunks to match them to their envelope.
+- **`trace --follow` reaches only what the cluster recorded.** An attestation is followed
+  through the envelope the OPP store holds for it, and a delivery is found only while its
+  chain still keeps the transaction.
+
+## Development
+
+```bash
+pnpm --filter @wireio/explorer-tool-cli build
+pnpm --filter @wireio/explorer-tool-cli test        # jest: arguments, commands, context, a stand-in cluster
+pnpm --filter @wireio/explorer-tool-cli test:unit   # node:test: the built bin, real yargs, a stub WIRE node
+```
+
+The jest suites stub the inspector and record yargs flag registration (yargs 18 is
+ESM-only, so jest cannot load it). `test:unit` runs the built `bin/wire-explorer` as a
+child process against a `node:http` stand-in for a WIRE node on a port from the bind
+registry.

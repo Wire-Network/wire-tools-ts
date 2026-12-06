@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+const Path = require("path")
+const Assert = require("assert")
+const Fs = require("fs")
+
+// The CLI entry — lib/cjs/cli/main.js; `main` reads the process's own argv.
+const mainFile = Path.resolve(__dirname, "..", "lib", "cjs", "cli", "main.js")
+
+Assert.ok(Fs.existsSync(mainFile), `Main file not found @ ${mainFile}; run pnpm --filter @wireio/explorer-tool-cli build`)
+
+require(mainFile).main().then(exitCode => {
+  process.exitCode = exitCode
+})

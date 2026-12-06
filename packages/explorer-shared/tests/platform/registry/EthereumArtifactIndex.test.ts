@@ -1,0 +1,63 @@
+import Fs from "node:fs"
+import Os from "node:os"
+import Path from "node:path"
+
+import { EthereumArtifactIndex, type EthereumArtifact } from "@wireio/explorer-shared"
+
+import { writeArtifact } from "./registryFixtures.js"
+
+/** An artifact with nothing but a name and code. */
+function artifact(contractName: string, deployedBytecode: string): EthereumArtifact {
+  return { contractName, file: `${contractName}.json`, abi: [], deployedBytecode }
+}
+
+describe("EthereumArtifactIndex", () => {
+  let ethereumPath: string
+  beforeEach(() => {
+    ethereumPath = Fs.mkdtempSync(Path.join(Os.tmpdir(), "explorer-artifacts-"))
+  })
+  afterEach(() => Fs.rmSync(ethereumPath, { recursive: true, force: true }))
+
+  it("indexes artifacts by contract name, skipping debug files and preferring non-test copies", () => {
+    const file = writeArtifact(ethereumPath, "outpost", "Pool", "0x01")
+    writeArtifact(ethereumPath, "test", "Pool", "0x02")
+    Fs.writeFileSync(file.replace(".json", EthereumArtifactIndex.DebugSuffix), "{}")
+    const index = EthereumArtifactIndex.load(ethereumPath)
+    expect(index.size).toBe(1)
+    expect(index.has("Pool")).toBe(true)
+    expect(index.get("Pool")).toMatchObject({ contractName: "Pool", file, deployedBytecode: "0x01" })
+    expect(index.get("Pool")).toBe(index.get("Pool"))
+    expect(index.get("Missing")).toBeUndefined()
+  })
+
+  it("is empty for a checkout that was never compiled", () => {
+    expect(EthereumArtifactIndex.load(ethereumPath).size).toBe(0)
+  })
+
+  it("splits contract names into a base name and an upgrade version", () => {
+    expect(EthereumArtifactIndex.baseName("LiqEthTokenV4")).toBe("LiqEthToken")
+    expect(EthereumArtifactIndex.version("LiqEthTokenV4")).toBe(4)
+    expect(EthereumArtifactIndex.baseName("OPPInbound")).toBe("OPPInbound")
+    expect(EthereumArtifactIndex.version("OPPInbound")).toBe(0)
+    expect(EthereumArtifactIndex.nameOf("/a/Pool.sol/Pool.json")).toBe("Pool")
+    expect(EthereumArtifactIndex.preference(`/a${EthereumArtifactIndex.TestSegment}Pool.json`)).toBeGreaterThan(
+      EthereumArtifactIndex.preference("/a/outpost/Pool.json")
+    )
+  })
+
+  it("scores code by the share of equal bytes at equal length", () => {
+    expect(EthereumArtifactIndex.similarity("0x0102", "0x0102")).toBe(1)
+    expect(EthereumArtifactIndex.similarity("0x0102", "0x0103")).toBe(0.5)
+    expect(EthereumArtifactIndex.similarity("0x0102", "0x010203")).toBe(0)
+    expect(EthereumArtifactIndex.similarity("0x", "0x")).toBe(0)
+  })
+
+  it("chooses the artifact whose code matches, else the highest version", () => {
+    const v3 = artifact("TokenV3", `0x${"aa".repeat(20)}`),
+      v4 = artifact("TokenV4", `0x${"bb".repeat(20)}`),
+      nearlyV3 = `0x${"aa".repeat(19)}cc`
+    expect(EthereumArtifactIndex.choose([v3, v4], nearlyV3)).toBe(v3)
+    expect(EthereumArtifactIndex.choose([v3, v4])).toBe(v4)
+    expect(EthereumArtifactIndex.choose([v3, v4], `0x${"dd".repeat(20)}`)).toBe(v4)
+  })
+})

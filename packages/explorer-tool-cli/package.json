@@ -1,0 +1,46 @@
+{
+  "name": "@wireio/explorer-tool-cli",
+  "version": "0.1.0",
+  "description": "WIRE platform explorer command line (wire-explorer / wex): read contract state, transaction history and decoded transactions on the WIRE depot and the Ethereum and Solana outposts",
+  "private": false,
+  "type": "commonjs",
+  "publishConfig": {
+    "access": "public"
+  },
+  "types": "lib/cjs/index.d.ts",
+  "main": "lib/cjs/index.js",
+  "bin": {
+    "wire-explorer": "bin/wire-explorer",
+    "wex": "bin/wire-explorer"
+  },
+  "files": [
+    "bin",
+    "lib/cjs",
+    "README.md"
+  ],
+  "scripts": {
+    "compile": "tsc -b tsconfig.json",
+    "compile:watch": "tsc -b tsconfig.json -w",
+    "build": "pnpm run compile",
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest",
+    "clean": "rm -rf lib",
+    "test:unit": "node --test tests/node/*.test.mjs"
+  },
+  "dependencies": {
+    "@wireio/cluster-tool": "workspace:*",
+    "@wireio/explorer-shared": "workspace:*",
+    "@wireio/opp-typescript-models": "^1.0.56",
+    "@wireio/shared": "^1.0.109",
+    "lodash": "^4.17.23",
+    "source-map-support": "^0.5.21",
+    "ts-pattern": "^5.9.0",
+    "yargs": "^18.0.0"
+  },
+  "devDependencies": {
+    "@types/lodash": "^4.17.24",
+    "@types/node": "25.5.0",
+    "@types/yargs": "^17.0.35",
+    "ts-jest": "^29.4.6",
+    "typescript": "^6.0.2"
+  }
+}

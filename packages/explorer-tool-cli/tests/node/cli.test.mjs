@@ -1,0 +1,220 @@
+// Smoke tests of the built wex (run by `test:unit` after the build): the shipped
+// bin, the real yargs parser, exit codes, the stdout data channel, and a decode
+// against a node:http stand-in for a WIRE node on a registry-issued port.
+import Assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import Fs from "node:fs"
+import Http from "node:http"
+import { createRequire } from "node:module"
+import Os from "node:os"
+import Path from "node:path"
+import { after, before, describe, it } from "node:test"
+
+const require = createRequire(import.meta.url),
+  { BindConfigProvider, Localhost, toURL } = require("@wireio/cluster-tool"),
+  PackagePath = Path.resolve(import.meta.dirname, "..", ".."),
+  WexBin = Path.join(PackagePath, "bin", "wire-explorer"),
+  Sandbox = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-cli-test-")),
+  RunTimeoutMs = 60_000,
+  TransactionId = "ab".repeat(32),
+  BlockId = `0000000c${"0".repeat(56)}`
+
+/** The node's chain info: head and last irreversible block 12. */
+const Info = {
+  server_version: "00000000",
+  chain_id: "c".repeat(64),
+  head_block_num: 12,
+  last_irreversible_block_num: 12,
+  last_irreversible_block_id: BlockId,
+  head_block_id: BlockId,
+  head_block_time: "2026-12-04T18:35:00.000",
+  head_block_producer: "sysio",
+  virtual_block_cpu_limit: 1,
+  virtual_block_net_limit: 1,
+  block_cpu_limit: 1,
+  block_net_limit: 1
+}
+
+/** A traced transfer whose params the node decoded; its contract's ABI is not served. */
+const Trace = {
+  id: TransactionId,
+  block_num: 12,
+  block_time: "2026-12-04T18:35:00.000",
+  actions: [
+    {
+      receiver: "sysio.token",
+      account: "sysio.token",
+      name: "transfer",
+      data: "",
+      params: { from: "alice", to: "bob", quantity: "1.0000 WIRE", memo: "hi" },
+      action_ordinal: 1,
+      creator_action_ordinal: 0,
+      authorization: [{ actor: "alice", permission: "active" }]
+    }
+  ]
+}
+
+/** The environment every run gets: the test's own, without a cluster path to fall back to. */
+const RunEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "WIRE_CLUSTER_PATH"))
+
+/** Run the wex bin with `args`; resolves its exit status and output. */
+function run(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [WexBin, ...args], { cwd: Sandbox, env: RunEnvironment }),
+      stdout = [],
+      stderr = []
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill("SIGKILL")
+    }, RunTimeoutMs)
+    child.stdout.on("data", chunk => stdout.push(chunk))
+    child.stderr.on("data", chunk => stderr.push(chunk))
+    child.once("error", error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once("close", status => {
+      clearTimeout(timer)
+      const output = { status, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") }
+      if (timedOut) reject(new Error(`wex ${args.join(" ")} did not exit within ${RunTimeoutMs} ms: ${output.stderr}`))
+      else resolve(output)
+    })
+  })
+}
+
+describe("wex", () => {
+  let server, rpcUrl
+
+  before(async () => {
+    const port = await BindConfigProvider.findAvailable(BindConfigProvider.DefaultBiosHttp)
+    await BindConfigProvider.clearPortLocks()
+    rpcUrl = toURL(port)
+    server = Http.createServer((request, response) => {
+      const chunks = []
+      request.on("data", chunk => chunks.push(chunk))
+      request.on("end", () => {
+        const body = chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          answer = (status, json) => {
+            response.writeHead(status, { "content-type": "application/json" })
+            response.end(JSON.stringify(json))
+          }
+        if (request.url === "/v1/chain/get_info") answer(200, Info)
+        else if (request.url === "/v1/trace_api/get_transaction_trace" && body.id === TransactionId) answer(200, Trace)
+        else answer(404, { code: 404, message: "Not Found", error: { what: `no ${request.url}` } })
+      })
+    })
+    await new Promise(resolve => server.listen(port, Localhost, resolve))
+  })
+
+  after(async () => {
+    await new Promise(resolve => server.close(resolve))
+    Fs.rmSync(Sandbox, { recursive: true, force: true })
+  })
+
+  it("lists its commands and exits 0", async () => {
+    const { status, stdout } = await run(["--help"])
+    Assert.equal(status, 0)
+    for (const command of ["wex state", "wex history", "wex tx <id>", "wex contracts", "wex activity", "wex inspect <contract>", "wex trace <id>"])
+      Assert.match(stdout, new RegExp(command))
+    Assert.match(stdout, /Platform commands \(contracts, activity, inspect, trace\) read a whole cluster/)
+  })
+
+  it("shows examples in a command's help and the completion hint in the main help", async () => {
+    const main = await run(["--help"]),
+      state = await run(["state", "--help"])
+    Assert.match(main.stdout, /wex completion >> ~\/\.bashrc/)
+    Assert.match(state.stdout, /Examples:/)
+    Assert.match(state.stdout, /sysio\.epoch --table epochstate/)
+  })
+
+  it("prints a completion script and completes commands, flags and choices", async () => {
+    const script = await run(["completion"]),
+      commands = await run(["--get-yargs-completions", "wex", ""]),
+      choices = await run(["--get-yargs-completions", "wex", "state", "--chain", ""])
+    Assert.equal(script.status, 0)
+    Assert.match(script.stdout, /--get-yargs-completions/)
+    Assert.deepEqual(
+      commands.stdout
+        .split("\n")
+        .filter(line => /^(state|history|tx|contracts|activity|inspect|trace|completion)\b/.test(line))
+        .map(line => line.split(":")[0])
+        .sort(),
+      ["activity", "completion", "contracts", "history", "inspect", "state", "trace", "tx"]
+    )
+    Assert.match(choices.stdout, /EVM/)
+    Assert.match(choices.stdout, /WIRE/)
+  })
+
+  it("exits 2 on an unknown command or a missing required flag", async () => {
+    Assert.equal((await run(["bogus"])).status, 2)
+    const missing = await run(["state", "--chain", "WIRE", "--address", "sysio.token"])
+    Assert.equal(missing.status, 2)
+    Assert.match(missing.stderr, /Missing required argument: rpc \(wex --help lists the commands\)/)
+    Assert.doesNotMatch(missing.stderr, /state failed/)
+  })
+
+  it("decodes a WIRE transaction as text on stdout, diagnostics on stderr", async () => {
+    const { status, stdout, stderr } = await run(["tx", TransactionId, "--chain", "WIRE", "--rpc", rpcUrl, "--no-color"])
+    Assert.equal(status, 0, stderr)
+    Assert.match(stdout, new RegExp(`^WIRE ${TransactionId}  block 12 `))
+    Assert.match(stdout, /action {2}sysio\.token {2}sysio\.token::transfer/)
+    Assert.match(stdout, /quantity {2}\? {2}1\.0000 WIRE/)
+    Assert.match(stdout, /blockStatus irreversible\n/)
+    Assert.doesNotMatch(stdout, /\(debug\)|\(info\)/)
+  })
+
+  it("prints the same transaction as JSON with --json", async () => {
+    const { status, stdout } = await run(["tx", TransactionId, "--chain", "WIRE", "--rpc", rpcUrl, "--json"]),
+      decoded = JSON.parse(stdout)
+    Assert.equal(status, 0)
+    Assert.equal(decoded.chain, "WIRE")
+    Assert.equal(decoded.sender.address, "alice")
+    Assert.equal(decoded.calls[0].function, "sysio.token::transfer")
+  })
+
+  it("exits 1 when the node does not hold the transaction", async () => {
+    const { status, stdout, stderr } = await run(["tx", "cd".repeat(32), "--chain", "WIRE", "--rpc", rpcUrl])
+    Assert.equal(status, 1)
+    Assert.equal(stdout, "")
+    Assert.match(stderr, /\[wex\] tx failed/)
+  })
+
+  it("shows a platform command's examples in its help", async () => {
+    const trace = await run(["trace", "--help"])
+    Assert.equal(trace.status, 0)
+    Assert.match(trace.stdout, /Examples:/)
+    Assert.match(trace.stdout, /wex trace 0x9c1f… -d \/tmp\/wire-cluster/)
+    Assert.match(trace.stdout, /--cluster-path/)
+  })
+
+  it("exits 2 when a platform command names no cluster", async () => {
+    const { status, stderr } = await run(["contracts"])
+    Assert.equal(status, 2)
+    Assert.match(stderr, /name the cluster with -d <cluster-path> or \$WIRE_CLUSTER_PATH \(wex --help lists the commands\)/)
+  })
+
+  it("reads a relative instant after --from and --to as the flag's value", async () => {
+    const { status, stderr } = await run(["activity", "--from", "-10m", "--to", "-1m"])
+    Assert.equal(status, 2)
+    Assert.doesNotMatch(stderr, /Unknown arguments/)
+    Assert.match(stderr, /name the cluster with -d <cluster-path>/)
+  })
+
+  it("exits 2 when trace is given --hops without --follow, or a hop count below 1", async () => {
+    const id = `0x${"ab".repeat(32)}`,
+      withoutFollow = await run(["trace", id, "-d", Sandbox, "--hops", "2"]),
+      noHops = await run(["trace", id, "-d", Sandbox, "--follow", "--hops", "0"])
+    Assert.equal(withoutFollow.status, 2)
+    Assert.match(withoutFollow.stderr, /hops -> follow/)
+    Assert.equal(noHops.status, 2)
+    Assert.match(noHops.stderr, /--hops must be a whole number of at least 1, got 0/)
+  })
+
+  it("exits 1 when the cluster directory holds no cluster", async () => {
+    const { status, stdout, stderr } = await run(["contracts", "-d", Sandbox])
+    Assert.equal(status, 1)
+    Assert.equal(stdout, "")
+    Assert.match(stderr, /\[wex\] contracts failed/)
+  })
+})

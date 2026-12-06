@@ -1,0 +1,487 @@
+import { styleText } from "node:util"
+
+import { ChainKind } from "@wireio/opp-typescript-models"
+import { formatUnits } from "ethers"
+import { isPlainObject, sortBy, uniq } from "lodash"
+import { match, P } from "ts-pattern"
+
+import {
+  DecodedValue,
+  TransactionStatus,
+  type BalanceChange,
+  type ClusterContract,
+  type ContractReference,
+  type ContractState,
+  type DecodedArgument,
+  type DecodedCall,
+  type DecodedError,
+  type DecodedEvent,
+  type DecodedTransaction,
+  type NativeAmount,
+  type OppHop,
+  type OppTrace,
+  type OppUnresolvedPayload,
+  type StateEntry
+} from "../../model/index.js"
+import { OutputFormat } from "../OutputFormat.js"
+import type { ExplorerRendererBackend, RenderConfig } from "../RenderOptions.js"
+
+/** A `styleText` format. */
+type StyleFormat = Parameters<typeof styleText>[0]
+
+/** The style of each part of the text (external `node:util` style names). */
+const Styles = {
+  heading: "bold",
+  success: "green",
+  failure: "red",
+  function: "cyan",
+  event: "magenta",
+  label: "yellow",
+  muted: "dim"
+} as const satisfies Record<string, StyleFormat>
+
+/** The words that title each part of the text. */
+const Labels = {
+  block: "block",
+  sender: "sender",
+  fee: "fee",
+  value: "value",
+  raw: "raw",
+  error: "error",
+  arguments: "args",
+  accounts: "accounts",
+  returns: "returns",
+  events: "events",
+  balanceChanges: "balance changes",
+  contracts: "contracts",
+  proxy: "proxy of",
+  aliases: "also",
+  noInterface: "no interface",
+  hop: "hop",
+  envelope: "OPP envelope",
+  epoch: "epoch",
+  attestations: "attestations",
+  noAttestations: "none",
+  batchOperators: "batch operators",
+  notStored: "not in the cluster's OPP store",
+  deliveredBy: "delivered by",
+  dispatchedBy: "dispatched by",
+  noDelivery: "no delivery found",
+  transaction: "transaction",
+  on: "on",
+  alsoDelivered: "also",
+  unresolved: "not followed"
+} as const
+
+/** Appended to a noun counting more than one. */
+const PluralSuffix = "s"
+
+/** Spaces per tree level. */
+const IndentWidth = 2
+/** The widest value printed on its argument's line; wider ones nest below it. */
+const InlineWidth = 96
+/** Hex strings up to this length (a 32-byte word) print in full. */
+const MaxHexChars = 66
+/** Hex digits kept at the start of a shortened hex string. */
+const ShortHexHead = 34
+/** Hex digits kept at the end of a shortened hex string. */
+const ShortHexTail = 8
+/** A hex string. */
+const HexPattern = /^0x[0-9a-fA-F]*$/
+/** Separator between columns. */
+const ColumnGap = "  "
+/** Separator between inline items. */
+const ItemSeparator = ", "
+/** Separator between details on one line. */
+const DetailSeparator = " · "
+/** The mark of a shortened value. */
+const Ellipsis = "…"
+/** The marker of a list item printed on its own line. */
+const ListMarker = "- "
+/** Arrow between a balance before and after. */
+const ChangeArrow = " → "
+/** The sign of a balance increase. */
+const PositiveSign = "+"
+/** Width of a two-digit date / time field. */
+const DateFieldWidth = 2
+/** Width of the milliseconds field. */
+const MillisecondWidth = 3
+/** The character date / time fields are padded with. */
+const DateFieldPad = "0"
+
+/**
+ * Text: a transaction as an indented tree — header, sender, fee and details,
+ * then each call with its arguments, accounts, value, result, error, events and
+ * nested calls, then balance changes. Values print in full unless a hex string
+ * is longer than a 32-byte word (then shortened, unless `fullValues`).
+ */
+export const TextExplorerRenderer: ExplorerRendererBackend = {
+  format: OutputFormat.text,
+
+  transaction(transaction: DecodedTransaction, config: RenderConfig): string {
+    const status = transaction.status === TransactionStatus.success
+      ? paint(config, Styles.success, transaction.status)
+      : paint(config, Styles.failure, transaction.status)
+    return [
+      [
+        paint(config, Styles.heading, `${ChainKind[transaction.chain]} ${transaction.id}`),
+        `${Labels.block} ${transaction.block}`,
+        localTime(transaction.time),
+        status
+      ].join(ColumnGap),
+      ...indented(1, [
+        `${Labels.sender}${ColumnGap}${reference(config, transaction.sender)}`,
+        ...(transaction.fee != null ? [`${Labels.fee}${ColumnGap}${amount(transaction.fee)}`] : []),
+        ...detailLines(config, transaction.details),
+        ...(transaction.error != null ? errorLines(config, transaction.error) : []),
+        ...transaction.calls.flatMap(call => callLines(config, call)),
+        ...balanceLines(config, transaction.balanceChanges)
+      ])
+    ].join("\n")
+  },
+
+  state(state: ContractState, config: RenderConfig): string {
+    return [
+      [
+        paint(config, Styles.heading, `${ChainKind[state.chain]} ${reference(config, state.target)}`),
+        `${Labels.block} ${state.block}`
+      ].join(ColumnGap),
+      ...indented(
+        1,
+        state.entries.flatMap(entry => entryLines(config, entry))
+      )
+    ].join("\n")
+  },
+
+  trace(trace: OppTrace, config: RenderConfig): string {
+    return [
+      TextExplorerRenderer.transaction(trace.origin, config),
+      ...trace.hops.map(hop => hopLines(config, hop).join("\n")),
+      ...(trace.unresolved.length > 0 ? [unresolvedLines(config, trace.unresolved).join("\n")] : [])
+    ].join("\n\n")
+  },
+
+  contracts(contracts: ClusterContract[], config: RenderConfig): string {
+    return uniq(contracts.map(({ chain }) => chain))
+      .flatMap(chain => contractLines(config, contracts.filter(contract => contract.chain === chain)))
+      .join("\n")
+  }
+}
+
+/**
+ * One chain's contracts as aligned columns: label, address (when it is not the
+ * label), the interface that decodes it, then a proxy's implementation and the
+ * other names the contract goes by.
+ */
+function contractLines(config: RenderConfig, contracts: ClusterContract[]): string[] {
+  const addressOf = (contract: ClusterContract) => (contract.address === contract.label ? "" : contract.address),
+    interfaceOf = (contract: ClusterContract) => contract.interfaceName ?? contract.interfaceSource ?? Labels.noInterface,
+    labelWidth = Math.max(0, ...contracts.map(contract => contract.label.length)),
+    addressWidth = Math.max(0, ...contracts.map(contract => addressOf(contract).length)),
+    interfaceWidth = Math.max(0, ...contracts.map(contract => interfaceOf(contract).length))
+  return [
+    paint(config, Styles.heading, `${ChainKind[contracts[0].chain]}${ColumnGap}${contracts.length} ${Labels.contracts}`),
+    ...indented(
+      1,
+      contracts.map(contract =>
+        [
+          paint(config, Styles.label, contract.label.padEnd(labelWidth)),
+          ...(addressWidth > 0 ? [addressOf(contract).padEnd(addressWidth)] : []),
+          paint(config, Styles.function, interfaceOf(contract).padEnd(interfaceWidth)),
+          ...(contract.implementation != null ? [`${Labels.proxy} ${contract.implementation}`] : []),
+          ...(contract.aliases.length > 0
+            ? [paint(config, Styles.muted, `${Labels.aliases} ${contract.aliases.join(ItemSeparator)}`)]
+            : [])
+        ]
+          .join(ColumnGap)
+          .trimEnd()
+      )
+    )
+  ]
+}
+
+/**
+ * One hop: the envelope (epoch, direction, checksum, time), its attestations
+ * and batch operators, then its deliveries — the one with the most calls and
+ * events in full, the others one line each — and its dispatches in full.
+ */
+function hopLines(config: RenderConfig, hop: OppHop): string[] {
+  const { envelope } = hop,
+    [main, ...others] = sortBy(hop.deliveries, transaction => -effectCount(transaction)),
+    destination = ChainKind[envelope.to]
+  return [
+    [
+      paint(config, Styles.heading, `${Labels.hop} ${hop.depth}`),
+      paint(config, Styles.event, Labels.envelope),
+      `${Labels.epoch} ${envelope.epochIndex}`,
+      `${ChainKind[envelope.from]}${ChangeArrow}${destination}`,
+      envelope.checksum,
+      localTime(envelope.time)
+    ].join(ColumnGap),
+    ...indented(1, [
+      `${Labels.attestations}${ColumnGap}${envelope.attestations.length === 0 ? Labels.noAttestations : envelope.attestations.join(ItemSeparator)}`,
+      envelope.stored
+        ? `${Labels.batchOperators}${ColumnGap}${envelope.batchOperators.join(ItemSeparator)}`
+        : paint(config, Styles.muted, Labels.notStored),
+      ...(main == null
+        ? [paint(config, Styles.failure, Labels.noDelivery)]
+        : [
+            `${Labels.deliveredBy} ${counted(hop.deliveries.length, Labels.transaction)} ${Labels.on} ${destination}`,
+            ...indented(1, TextExplorerRenderer.transaction(main, config).split("\n")),
+            ...indented(1, others.map(other => `${Labels.alsoDelivered}${ColumnGap}${summaryLine(config, other)}`))
+          ]),
+      ...(hop.dispatches.length === 0
+        ? []
+        : [
+            `${Labels.dispatchedBy} ${counted(hop.dispatches.length, Labels.transaction)} ${Labels.on} ${destination}`,
+            ...hop.dispatches.flatMap(dispatch => indented(1, TextExplorerRenderer.transaction(dispatch, config).split("\n")))
+          ])
+    ])
+  ]
+}
+
+/** The payloads a trace could not follow, one line each. */
+function unresolvedLines(config: RenderConfig, unresolved: OppUnresolvedPayload[]): string[] {
+  return [
+    paint(config, Styles.heading, Labels.unresolved),
+    ...indented(
+      1,
+      unresolved.map(
+        ({ depth, transaction, member, payload, reason }) =>
+          `${Labels.hop} ${depth}${ColumnGap}${transaction}${ColumnGap}${member}${ColumnGap}${payload}: ${reason}`
+      )
+    )
+  ]
+}
+
+/** A transaction on one line: chain, id, block, time, sender, status. */
+function summaryLine(config: RenderConfig, transaction: DecodedTransaction): string {
+  return [
+    transaction.id,
+    `${Labels.block} ${transaction.block}`,
+    localTime(transaction.time),
+    reference(config, transaction.sender),
+    transaction.status
+  ].join(ColumnGap)
+}
+
+/** How much a transaction did: its calls and events, nested ones included. */
+function effectCount(transaction: DecodedTransaction): number {
+  return callEffectCount(transaction.calls)
+}
+
+/** The calls and events of a call list, nested ones included. */
+function callEffectCount(calls: DecodedCall[]): number {
+  return calls.reduce((total, call) => total + 1 + call.events.length + callEffectCount(call.calls), 0)
+}
+
+/** `n noun`, plural unless one. */
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : PluralSuffix}`
+}
+
+/** One call and everything under it. */
+function callLines(config: RenderConfig, call: DecodedCall): string[] {
+  const selector = call.selector != null ? paint(config, Styles.muted, `[${call.selector}]`) : ""
+  return [
+    [call.kind, reference(config, call.to), paint(config, Styles.function, call.function), selector]
+      .filter(part => part !== "")
+      .join(ColumnGap),
+    ...indented(1, [
+      ...section(config, Labels.arguments, argumentLines(config, call.arguments)),
+      ...section(config, Labels.accounts, argumentLines(config, call.accounts)),
+      ...(call.value != null && call.value.value > 0n
+        ? [`${Labels.value}${ColumnGap}${amount(call.value)}`]
+        : []),
+      ...section(config, Labels.returns, argumentLines(config, call.result)),
+      ...(call.error != null ? errorLines(config, call.error) : []),
+      ...section(config, Labels.events, call.events.flatMap(event => eventLines(config, event))),
+      ...detailLines(config, call.details),
+      ...call.calls.flatMap(child => callLines(config, child))
+    ])
+  ]
+}
+
+/** An event and its arguments. */
+function eventLines(config: RenderConfig, event: DecodedEvent): string[] {
+  return [
+    [
+      paint(config, Styles.event, event.name),
+      paint(config, Styles.muted, reference(config, event.emitter))
+    ].join(ColumnGap),
+    ...indented(1, [
+      ...argumentLines(config, event.arguments),
+      ...(event.raw != null ? [`${Labels.raw}${ColumnGap}${value(config, event.raw)}`] : [])
+    ])
+  ]
+}
+
+/** An error: name, code and message, then its arguments. */
+function errorLines(config: RenderConfig, error: DecodedError): string[] {
+  const code = error.code != null ? ` (${error.code})` : "",
+    message = error.message != null ? `: ${error.message}` : ""
+  return [
+    paint(config, Styles.failure, `${Labels.error}${ColumnGap}${error.name}${code}${message}`),
+    ...indented(1, [
+      ...argumentLines(config, error.arguments),
+      ...(error.raw != null ? [`${Labels.raw}${ColumnGap}${value(config, error.raw)}`] : [])
+    ])
+  ]
+}
+
+/** Arguments as aligned `name  type  value` rows; wide values nest below their row. */
+function argumentLines(config: RenderConfig, args: DecodedArgument[]): string[] {
+  const nameWidth = Math.max(0, ...args.map(arg => arg.name.length)),
+    typeWidth = Math.max(0, ...args.map(arg => arg.type.length))
+  return args.flatMap(arg => {
+    const head = `${arg.name.padEnd(nameWidth)}${ColumnGap}${paint(config, Styles.muted, arg.type.padEnd(typeWidth))}`,
+      text = labelledValue(config, arg.value, arg.label),
+      enrichment =
+        arg.enrichment != null
+          ? indented(1, [
+              paint(config, Styles.label, arg.enrichment.kind),
+              ...indented(1, valueBlock(config, arg.enrichment.value))
+            ])
+          : []
+    return [
+      ...(text.length <= InlineWidth
+        ? [`${head}${ColumnGap}${text}`]
+        : [head, ...indented(1, valueBlock(config, arg.value))]),
+      ...enrichment
+    ]
+  })
+}
+
+/** A state entry: its kind, name and address, then its value or error. */
+function entryLines(config: RenderConfig, entry: StateEntry): string[] {
+  const head = [
+      entry.kind,
+      paint(config, Styles.function, entry.name),
+      ...(entry.address != null ? [paint(config, Styles.muted, entry.address)] : [])
+    ].join(ColumnGap),
+    text = entry.value != null ? labelledValue(config, entry.value, entry.label) : ""
+  return [
+    ...(entry.value != null && text.length <= InlineWidth
+      ? [`${head}${ColumnGap}${text}`]
+      : [head, ...indented(1, entry.value != null ? valueBlock(config, entry.value) : [])]),
+    ...(entry.error != null ? indented(1, errorLines(config, entry.error)) : [])
+  ]
+}
+
+/**
+ * Details: on one line when they fit, else one per line. A number's type reads
+ * as its unit (`gasUsed 52000 gas`); a text fact stands alone (`blockStatus pending`).
+ */
+function detailLines(config: RenderConfig, details: DecodedArgument[]): string[] {
+  const items = details.map(detail =>
+      match(detail.value as unknown)
+        .with(P.union(P.bigint, P.number), () => `${detail.name} ${value(config, detail.value)} ${paint(config, Styles.muted, detail.type)}`)
+        .otherwise(() => `${detail.name} ${value(config, detail.value)}`)
+    ),
+    line = items.join(DetailSeparator)
+  return items.length === 0 ? [] : line.length <= InlineWidth ? [line] : items
+}
+
+/** Balance changes: account, before → after, and the signed change. */
+function balanceLines(config: RenderConfig, changes: BalanceChange[]): string[] {
+  return section(
+    config,
+    Labels.balanceChanges,
+    changes.map(change => {
+      const delta = change.after.value - change.before.value
+      return [
+        reference(config, change.account),
+        `${amount(change.before)}${ChangeArrow}${amount(change.after)}`,
+        `(${delta > 0n ? PositiveSign : ""}${amount({ ...change.after, value: delta })})`
+      ].join(ColumnGap)
+    })
+  )
+}
+
+/** A titled section, or nothing when it has no lines. */
+function section(config: RenderConfig, title: string, lines: string[]): string[] {
+  return lines.length === 0 ? [] : [paint(config, Styles.heading, title), ...indented(1, lines)]
+}
+
+/** A value on one line. */
+function value(config: RenderConfig, decoded: DecodedValue): string {
+  return match(decoded as unknown)
+    .with(P.string, text => hex(config, text))
+    .with(P.union(P.bigint, P.number, P.boolean), scalar => String(scalar))
+    .with(P.array(), list =>
+      `[${(list as DecodedValue[]).map(item => value(config, item)).join(ItemSeparator)}]`
+    )
+    .otherwise(record =>
+      `{ ${Object.entries(record as Record<string, DecodedValue>)
+        .map(([name, member]) => `${name}: ${value(config, member)}`)
+        .join(ItemSeparator)} }`
+    )
+}
+
+/** A value on one line, its label first when it has one (as an address reads in a {@link reference}). */
+function labelledValue(config: RenderConfig, decoded: DecodedValue, label: string): string {
+  const text = value(config, decoded)
+  return label == null ? text : reference(config, { address: text, label })
+}
+
+/** A value over several lines: records one member per line, lists one item per line. */
+function valueBlock(config: RenderConfig, decoded: DecodedValue): string[] {
+  return match(decoded as unknown)
+    .with(P.array(), list =>
+      (list as DecodedValue[]).flatMap(item => {
+        const text = value(config, item)
+        return text.length <= InlineWidth
+          ? [`${ListMarker}${text}`]
+          : [ListMarker.trimEnd(), ...indented(1, valueBlock(config, item))]
+      })
+    )
+    .with(P.when(isPlainObject), record =>
+      Object.entries(record as Record<string, DecodedValue>).flatMap(([name, member]) => {
+        const text = value(config, member)
+        return text.length <= InlineWidth
+          ? [`${name}: ${text}`]
+          : [`${name}:`, ...indented(1, valueBlock(config, member))]
+      })
+    )
+    .otherwise(() => [value(config, decoded)])
+}
+
+/** A string, shortening hex longer than a 32-byte word unless `fullValues`. */
+function hex(config: RenderConfig, text: string): string {
+  if (config.fullValues || text.length <= MaxHexChars || !HexPattern.test(text)) return text
+  const bytes = (text.length - DecodedValue.HexPrefix.length) / DecodedValue.HexDigitsPerByte
+  return `${text.slice(0, ShortHexHead)}${Ellipsis}${text.slice(-ShortHexTail)} (${bytes} bytes)`
+}
+
+/** An amount with its symbol. */
+function amount(native: NativeAmount): string {
+  return `${formatUnits(native.value, native.decimals)} ${native.symbol}`
+}
+
+/** An address with its label. */
+function reference(config: RenderConfig, ref: ContractReference): string {
+  return ref.label != null && ref.label !== ref.address
+    ? `${paint(config, Styles.label, ref.label)} ${ref.address}`
+    : ref.address
+}
+
+/** Lines indented by `levels`. */
+function indented(levels: number, lines: string[]): string[] {
+  const pad = " ".repeat(levels * IndentWidth)
+  return lines.map(line => `${pad}${line}`)
+}
+
+/** A time as local `YYYY-MM-DD HH:mm:ss.SSS`. */
+function localTime(time: Date): string {
+  const field = (part: number, width = DateFieldWidth) => String(part).padStart(width, DateFieldPad)
+  return (
+    `${time.getFullYear()}-${field(time.getMonth() + 1)}-${field(time.getDate())} ` +
+    `${field(time.getHours())}:${field(time.getMinutes())}:${field(time.getSeconds())}` +
+    `.${field(time.getMilliseconds(), MillisecondWidth)}`
+  )
+}
+
+/** Text in a style when colouring. */
+function paint(config: RenderConfig, style: StyleFormat, text: string): string {
+  return config.color ? styleText(style, text, { validateStream: false }) : text
+}

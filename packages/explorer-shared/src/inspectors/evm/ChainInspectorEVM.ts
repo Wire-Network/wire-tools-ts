@@ -1,0 +1,1069 @@
+import Assert from "node:assert"
+import { setTimeout as delay } from "node:timers/promises"
+
+import { Either } from "@3fv/prelude-ts"
+import { ChainKind } from "@wireio/opp-typescript-models"
+import { getLogger, NestedError } from "@wireio/shared"
+import { ethers } from "ethers"
+import { match, P } from "ts-pattern"
+
+import {
+  AddressBook,
+  type ContractInterfaceEVM,
+  type InterfaceResolver
+} from "../../interfaces/index.js"
+import {
+  CallKind,
+  DecodedEvent,
+  DecodedValue,
+  StateEntryKind,
+  TransactionStatus,
+  type ContractReference,
+  type ContractState,
+  type DecodedArgument,
+  type DecodedCall,
+  type DecodedError,
+  type DecodedTransaction,
+  type DecodedValueRecord,
+  type NativeAmount,
+  type StateEntry
+} from "../../model/index.js"
+import { TimeWindow } from "../../time/index.js"
+import {
+  ChainInspector,
+  type ActivityOptions,
+  type StateOptions
+} from "../ChainInspector.js"
+
+const log = getLogger(__filename)
+
+/**
+ * The Ethereum backend of {@link ChainInspector}: decodes with ethers v6
+ * `Interface`s, traces each transaction's call tree with the `callTracer` of
+ * `debug_traceTransaction` (anvil, geth) so internal calls, the events each call
+ * emitted and the call that reverted are all visible, and falls back to the
+ * receipt alone on a node without the debug API.
+ */
+export class ChainInspectorEVM implements ChainInspector {
+  /** The chain. */
+  readonly chain = ChainKind.EVM
+  /** The interfaces and labels decoding uses. */
+  readonly interfaces: InterfaceResolver
+  private readonly provider: ethers.JsonRpcProvider
+  private traceUnsupported = false
+
+  /**
+   * @param context - The anvil / geth RPC endpoint and the interfaces. Its
+   *   address book learns the precompiles' labels (`precompile:modexp`), unless
+   *   it already names those addresses.
+   */
+  constructor(context: ChainInspector.Context) {
+    this.interfaces = context.interfaces
+    this.provider = new ethers.JsonRpcProvider(context.endpoint, undefined, {
+      staticNetwork: true
+    })
+    Object.entries(ChainInspectorEVM.Precompiles).forEach(([address, name]) =>
+      this.interfaces.addressBook.setDefault(ChainKind.EVM, address, ChainInspectorEVM.precompileLabel(name))
+    )
+  }
+
+  /** @inheritDoc */
+  close(): void {
+    this.provider.destroy()
+  }
+
+  /** @inheritDoc */
+  async state(target: string, options: StateOptions = {}): Promise<ContractState> {
+    const contractInterface = this.interfaces.forAddress(ChainKind.EVM, target)
+    Assert.ok(
+      contractInterface != null,
+      `ChainInspectorEVM: no ABI for ${target} — give one with --abi`
+    )
+    const block = await this.provider.getBlockNumber(),
+      fragments =
+        options.call != null
+          ? [ChainInspectorEVM.assertFunction(contractInterface, options.call)]
+          : ChainInspectorEVM.viewFunctions(contractInterface),
+      callArguments =
+        options.call != null
+          ? ChainInspectorEVM.parseCallArguments(
+              fragments[0],
+              ChainInspectorEVM.parseCall(options.call).arguments
+            )
+          : [],
+      entries = await Promise.all(
+        fragments.map(fragment =>
+          this.readView(contractInterface, target, fragment, callArguments, block)
+        )
+      )
+    return this.interfaces.addressBook.labelState({
+      chain: ChainKind.EVM,
+      target: this.reference(target),
+      block,
+      entries
+    })
+  }
+
+  /** @inheritDoc */
+  async *activity(
+    window: TimeWindow,
+    options: ActivityOptions = {}
+  ): AsyncIterable<DecodedTransaction> {
+    const {
+        targets = [],
+        directOnly = false,
+        pollIntervalMs = ChainInspector.DefaultPollIntervalMs,
+        signal
+      } = options,
+      targetKeys = new Set(targets.map(target => target.toLowerCase()))
+    let next = await this.firstBlockAtOrAfter(window.from)
+    while (!signal?.aborted) {
+      const head = await this.provider.getBlockNumber()
+      for (; next <= head; next++) {
+        const block = await this.provider.getBlock(next, true)
+        if (block.timestamp * ChainInspectorEVM.MsPerSecond > window.to.getTime())
+          return
+        for (const transaction of block.prefetchedTransactions) {
+          const fetched = await this.fetch(transaction.hash, block, false)
+          if (await this.touches(fetched, targetKeys, directOnly))
+            yield this.decode(await this.withTrace(fetched))
+        }
+      }
+      if (!window.follow || Date.now() > window.to.getTime()) return
+      await delay(pollIntervalMs, undefined, { signal }).catch(error => {
+        log.debug(`[explorer] Ethereum follow wait ended: ${error}`)
+      })
+    }
+  }
+
+  /** @inheritDoc */
+  async transaction(id: string): Promise<DecodedTransaction> {
+    return this.decode(await this.withTrace(await this.fetch(id)))
+  }
+
+  /** The transaction, its receipt, its block and (optionally) its call trace. */
+  private async fetch(
+    hash: string,
+    knownBlock?: ethers.Block,
+    trace = true
+  ): Promise<ChainInspectorEVM.FetchedTransaction> {
+    const [transaction, receipt] = await Promise.all([
+      this.provider.getTransaction(hash),
+      this.provider.getTransactionReceipt(hash)
+    ])
+    Assert.ok(transaction != null, `ChainInspectorEVM: no transaction ${hash}`)
+    Assert.ok(receipt != null, `ChainInspectorEVM: transaction ${hash} is not mined`)
+    const block = knownBlock ?? (await this.provider.getBlock(receipt.blockNumber)),
+      fetched = { transaction, receipt, block }
+    return trace ? this.withTrace(fetched) : fetched
+  }
+
+  /** `fetched` with its call trace, traced now when it has none yet. */
+  private async withTrace(
+    fetched: ChainInspectorEVM.FetchedTransaction
+  ): Promise<ChainInspectorEVM.FetchedTransaction> {
+    return fetched.frame != null || this.traceUnsupported
+      ? fetched
+      : { ...fetched, frame: await this.traceCalls(fetched.transaction.hash) }
+  }
+
+  /** The `callTracer` call tree of a transaction, or `undefined` without the debug API. */
+  private async traceCalls(hash: string): Promise<ChainInspectorEVM.CallFrame> {
+    return this.provider
+      .send(ChainInspectorEVM.TraceMethod, [hash, ChainInspectorEVM.CallTracerOptions])
+      .then(frame => frame as ChainInspectorEVM.CallFrame)
+      .catch(error => {
+        this.traceUnsupported = true
+        log.warn(
+          `[explorer] ${ChainInspectorEVM.TraceMethod} unavailable (${error instanceof Error ? error.message : String(error)}); decoding from receipts only`
+        )
+        return undefined
+      })
+  }
+
+  /** Whether a transaction touches any of the target addresses (all, when none). */
+  private async touches(
+    fetched: ChainInspectorEVM.FetchedTransaction,
+    targetKeys: ReadonlySet<string>,
+    directOnly: boolean
+  ): Promise<boolean> {
+    if (targetKeys.size === 0) return true
+    const { transaction, receipt } = fetched,
+      direct = [
+        transaction.to,
+        receipt.contractAddress,
+        ...receipt.logs.map(entry => entry.address)
+      ].some(address => address != null && targetKeys.has(address.toLowerCase()))
+    if (direct || directOnly) return direct
+    const traced = await this.withTrace(fetched)
+    return ChainInspectorEVM.frameAddresses(traced.frame).some(address =>
+      targetKeys.has(address)
+    )
+  }
+
+  /** The first block whose timestamp is at or after `time` (head + 1 when none is yet). */
+  private async firstBlockAtOrAfter(time: Date): Promise<number> {
+    const target = Math.floor(time.getTime() / ChainInspectorEVM.MsPerSecond),
+      head = await this.provider.getBlockNumber(),
+      timestampOf = async (number: number) =>
+        (await this.provider.getBlock(number)).timestamp
+    if ((await timestampOf(head)) < target) return head + 1
+    let low = 0,
+      high = head
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2)
+      if ((await timestampOf(middle)) < target) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+
+  /** A decoded transaction from its fetched parts. */
+  private decode(fetched: ChainInspectorEVM.FetchedTransaction): DecodedTransaction {
+    const { transaction, receipt, block, frame } = fetched,
+      status =
+        receipt.status === ChainInspectorEVM.ReceiptSuccess
+          ? TransactionStatus.success
+          : TransactionStatus.failed,
+      root =
+        frame != null
+          ? this.decodeFrame(frame, receipt)
+          : this.decodeTopLevel(transaction, receipt),
+      rootWithLogs = ChainInspectorEVM.hasFrameLogs(frame)
+        ? root
+        : { ...root, events: receipt.logs.map(entry => this.decodeLog(entry)) },
+      fee = receipt.gasUsed * receipt.gasPrice
+    return this.interfaces.addressBook.labelTransaction({
+      chain: ChainKind.EVM,
+      id: transaction.hash,
+      block: receipt.blockNumber,
+      time: new Date(block.timestamp * ChainInspectorEVM.MsPerSecond),
+      status,
+      sender: this.reference(transaction.from),
+      fee: ChainInspectorEVM.ether(fee),
+      calls: [rootWithLogs],
+      ...(rootWithLogs.error != null && { error: rootWithLogs.error }),
+      balanceChanges: [],
+      details: [
+        detail(ChainInspectorEVM.GasUsedName, ChainInspectorEVM.GasType, receipt.gasUsed),
+        detail(ChainInspectorEVM.GasLimitName, ChainInspectorEVM.GasType, transaction.gasLimit),
+        detail(ChainInspectorEVM.GasPriceName, ChainInspectorEVM.WeiType, receipt.gasPrice),
+        detail(ChainInspectorEVM.NonceName, ChainInspectorEVM.Uint64Type, BigInt(transaction.nonce)),
+        detail(ChainInspectorEVM.IndexName, ChainInspectorEVM.Uint32Type, BigInt(receipt.index))
+      ]
+    })
+  }
+
+  /** The root call of a transaction decoded without a trace. */
+  private decodeTopLevel(
+    transaction: ethers.TransactionResponse,
+    receipt: ethers.TransactionReceipt
+  ): DecodedCall {
+    const { to: directTarget } = transaction,
+      { contractAddress } = receipt,
+      to = directTarget ?? contractAddress,
+      kind = directTarget == null ? CallKind.create : CallKind.call,
+      decoded =
+        kind === CallKind.create
+          ? ChainInspectorEVM.creation()
+          : this.decodeInput(to, transaction.data)
+    return {
+      kind,
+      from: this.reference(transaction.from),
+      to: this.reference(to),
+      ...decoded.call,
+      ...(transaction.value > 0n && {
+        value: ChainInspectorEVM.ether(transaction.value)
+      }),
+      result: [],
+      ...(receipt.status !== ChainInspectorEVM.ReceiptSuccess && {
+        error: { name: ChainInspectorEVM.RevertedName, arguments: [] }
+      }),
+      events: [],
+      calls: [],
+      details: [detail(ChainInspectorEVM.GasUsedName, ChainInspectorEVM.GasType, receipt.gasUsed)]
+    }
+  }
+
+  /** One `callTracer` frame, its events and its sub-calls, decoded. */
+  private decodeFrame(
+    frame: ChainInspectorEVM.CallFrame,
+    receipt: ethers.TransactionReceipt
+  ): DecodedCall {
+    const kind = ChainInspectorEVM.callKind(frame.type),
+      isCreation = kind === CallKind.create || kind === CallKind.create2,
+      { to: frameTarget } = frame,
+      { contractAddress } = receipt,
+      to = frameTarget ?? contractAddress,
+      decoded = isCreation
+        ? ChainInspectorEVM.creation()
+        : this.decodeInput(to, frame.input),
+      value = frame.value == null ? 0n : BigInt(frame.value),
+      error =
+        frame.error == null
+          ? undefined
+          : this.decodeRevert(frame.output, frame.revertReason, frame.error, to)
+    return {
+      kind,
+      from: this.reference(frame.from),
+      to: this.reference(to),
+      ...decoded.call,
+      ...(value > 0n && { value: ChainInspectorEVM.ether(value) }),
+      result: this.frameResult(to, decoded, frame, error),
+      ...(error != null && { error }),
+      events: (frame.logs ?? []).map(entry => this.decodeLog(entry)),
+      calls: (frame.calls ?? []).map(child => this.decodeFrame(child, receipt)),
+      details:
+        frame.gasUsed == null ? [] : [detail(ChainInspectorEVM.GasUsedName, ChainInspectorEVM.GasType, BigInt(frame.gasUsed))]
+    }
+  }
+
+  /**
+   * A frame's return values: decoded with the function that ran, a
+   * precompile's raw output, or none (the frame failed or nothing decoded it).
+   */
+  private frameResult(
+    to: string,
+    decoded: ChainInspectorEVM.DecodedInput,
+    frame: ChainInspectorEVM.CallFrame,
+    error: DecodedError
+  ): DecodedArgument[] {
+    const { output } = frame
+    if (error != null || output == null) return []
+    return match(decoded)
+      .with({ fragment: P.nonNullable }, ({ contractInterface, fragment }) =>
+        this.decodeResult(contractInterface, fragment, output)
+      )
+      .otherwise(() =>
+        ChainInspectorEVM.precompileName(to) == null
+          ? []
+          : [{ name: ChainInspectorEVM.PrecompileOutputName, type: ChainInspectorEVM.BytesType, value: output }]
+      )
+  }
+
+  /**
+   * Call data decoded with the first interface that knows its selector; a
+   * precompile's raw input is named after the precompile instead.
+   */
+  private decodeInput(address: string, data: string): ChainInspectorEVM.DecodedInput {
+    const precompile = ChainInspectorEVM.precompileName(address)
+    if (precompile != null) return ChainInspectorEVM.precompileInput(precompile, data)
+    if (data == null || data === DecodedValue.HexPrefix)
+      return {
+        call: {
+          function: ChainInspectorEVM.NativeTransferFunction,
+          arguments: [],
+          accounts: []
+        }
+      }
+    const selector = data.slice(0, ChainInspectorEVM.SelectorHexLength),
+      found = this.interfaces
+        .ofChain(ChainKind.EVM, address)
+        .map(contractInterface => {
+          const fragment = contractInterface.abi.getFunction(selector)
+          return fragment == null
+            ? undefined
+            : Either.try(() => contractInterface.abi.decodeFunctionData(fragment, data))
+                .map(values => ({ contractInterface, fragment, values }))
+                .getOrElse(undefined)
+        })
+        .find(candidate => candidate != null)
+    return found == null
+      ? {
+          call: {
+            function: selector,
+            selector,
+            arguments: [
+              {
+                name: ChainInspectorEVM.RawDataName,
+                type: ChainInspectorEVM.BytesType,
+                value: data
+              }
+            ],
+            accounts: []
+          }
+        }
+      : {
+          contractInterface: found.contractInterface,
+          fragment: found.fragment,
+          call: {
+            function: found.fragment.name,
+            selector,
+            arguments: ChainInspectorEVM.decodeParams(
+              found.fragment.inputs,
+              found.values
+            ),
+            accounts: []
+          }
+        }
+  }
+
+  /** A call's return data decoded with its fragment's outputs. */
+  private decodeResult(
+    contractInterface: ContractInterfaceEVM,
+    fragment: ethers.FunctionFragment,
+    output: string
+  ): DecodedArgument[] {
+    return Either.try(() =>
+      ChainInspectorEVM.decodeParams(
+        fragment.outputs,
+        contractInterface.abi.decodeFunctionResult(fragment, output)
+      )
+    ).getOrElse([
+      {
+        name: ChainInspectorEVM.RawDataName,
+        type: ChainInspectorEVM.BytesType,
+        value: output
+      }
+    ])
+  }
+
+  /** An event decoded by its emitter's interface, else any interface with its topic. */
+  private decodeLog(entry: ChainInspectorEVM.LogEntry): DecodedEvent {
+    const [topic] = entry.topics,
+      emitter = this.reference(entry.address),
+      found = this.interfaces
+        .ofChain(ChainKind.EVM, entry.address)
+        .map(contractInterface =>
+          Either.try(() =>
+            contractInterface.abi.parseLog({
+              topics: [...entry.topics],
+              data: entry.data
+            })
+          ).getOrElse(null)
+        )
+        .find(description => description != null)
+    return found == null
+      ? {
+          emitter,
+          name: DecodedEvent.UnknownName,
+          arguments: entry.topics.slice(1).map((indexed, index) => ({
+            name: `${ChainInspectorEVM.TopicName}${index + 1}`,
+            type: ChainInspectorEVM.Bytes32Type,
+            value: indexed
+          })),
+          ...(topic != null && { signature: topic }),
+          raw: entry.data
+        }
+      : {
+          emitter,
+          name: found.name,
+          arguments: ChainInspectorEVM.decodeParams(found.fragment.inputs, found.args),
+          signature: found.topic
+        }
+  }
+
+  /** A revert decoded: `Error(string)`, `Panic(uint256)`, or a custom error of any interface. */
+  private decodeRevert(
+    output: string,
+    revertReason: string,
+    errorText: string,
+    address: string
+  ): DecodedError {
+    const selector = output?.slice(0, ChainInspectorEVM.SelectorHexLength),
+      payload = DecodedValue.HexPrefix + (output ?? "").slice(ChainInspectorEVM.SelectorHexLength)
+    if (output == null || output.length < ChainInspectorEVM.SelectorHexLength)
+      return {
+        name: errorText,
+        ...(revertReason != null && { message: revertReason }),
+        arguments: []
+      }
+    return match(selector)
+      .with(ChainInspectorEVM.ErrorStringSelector, () => ({
+        name: ChainInspectorEVM.ErrorStringName,
+        message: String(
+          ethers.AbiCoder.defaultAbiCoder().decode([ChainInspectorEVM.StringType], payload)[0]
+        ),
+        arguments: []
+      }))
+      .with(ChainInspectorEVM.PanicSelector, () => {
+        const code = BigInt(
+          ethers.AbiCoder.defaultAbiCoder().decode([ChainInspectorEVM.Uint256Type], payload)[0]
+        )
+        return {
+          name: ChainInspectorEVM.PanicName,
+          code: DecodedValue.HexPrefix + code.toString(DecodedValue.HexRadix),
+          message: ChainInspectorEVM.PanicReasons[Number(code)] ?? errorText,
+          arguments: []
+        }
+      })
+      .otherwise(() => this.decodeCustomError(output, errorText, address))
+  }
+
+  /** A custom error decoded by any interface that declares its selector. */
+  private decodeCustomError(
+    output: string,
+    errorText: string,
+    address: string
+  ): DecodedError {
+    const found = this.interfaces
+      .ofChain(ChainKind.EVM, address)
+      .map(contractInterface =>
+        Either.try(() => contractInterface.abi.parseError(output)).getOrElse(null)
+      )
+      .find(description => description != null)
+    return found == null
+      ? { name: ChainInspectorEVM.UnknownErrorName, message: errorText, arguments: [], raw: output }
+      : {
+          name: found.name,
+          message: errorText,
+          arguments: ChainInspectorEVM.decodeParams(found.fragment.inputs, found.args),
+          raw: output
+        }
+  }
+
+  /** One view function read at `block`, as a state entry. */
+  private async readView(
+    contractInterface: ContractInterfaceEVM,
+    target: string,
+    fragment: ethers.FunctionFragment,
+    callArguments: unknown[],
+    block: number
+  ): Promise<StateEntry> {
+    const data = contractInterface.abi.encodeFunctionData(fragment, callArguments)
+    return this.provider
+      .call({ to: target, data, blockTag: block })
+      .then(output => {
+        const outputs = ChainInspectorEVM.decodeParams(
+          fragment.outputs,
+          contractInterface.abi.decodeFunctionResult(fragment, output)
+        )
+        return {
+          kind: StateEntryKind.view,
+          name: fragment.name,
+          value:
+            outputs.length === 1
+              ? outputs[0].value
+              : Object.fromEntries(outputs.map(output => [output.name, output.value]))
+        }
+      })
+      .catch(error => {
+        log.debug(`[explorer] ${fragment.name}() on ${target} failed: ${error}`)
+        return {
+          kind: StateEntryKind.view,
+          name: fragment.name,
+          error: this.decodeRevert(
+            ChainInspectorEVM.revertData(error),
+            undefined,
+            error instanceof Error ? error.message : String(error),
+            target
+          )
+        }
+      })
+  }
+
+  /** An address as a labelled reference. */
+  private reference(address: string): ContractReference {
+    return this.interfaces.addressBook.reference(ChainKind.EVM, address)
+  }
+}
+
+/** A chain-specific fact as a {@link DecodedArgument}. */
+function detail(name: string, type: string, value: bigint): DecodedArgument {
+  return { name, type, value }
+}
+
+export namespace ChainInspectorEVM {
+  /** The detail name of gas used. */
+  export const GasUsedName = "gasUsed"
+  /** The detail name of a transaction's gas limit. */
+  export const GasLimitName = "gasLimit"
+  /** The detail name of the effective gas price. */
+  export const GasPriceName = "gasPrice"
+  /** The detail name of a transaction's nonce. */
+  export const NonceName = "nonce"
+  /** The detail name of a transaction's position in its block. */
+  export const IndexName = "index"
+  /** The detail type of a gas amount. */
+  export const GasType = "gas"
+  /** The detail type of a 64-bit count. */
+  export const Uint64Type = "uint64"
+  /** The detail type of a 32-bit count. */
+  export const Uint32Type = "uint32"
+  /** The debug RPC that traces one transaction. */
+  export const TraceMethod = "debug_traceTransaction"
+  /** The tracer configuration: every call frame, with the logs each emitted. */
+  export const CallTracerOptions = {
+    tracer: "callTracer",
+    tracerConfig: { withLog: true }
+  } as const
+  /** A receipt's success status. */
+  export const ReceiptSuccess = 1
+  /** Milliseconds in a second (block timestamps are seconds). */
+  export const MsPerSecond = 1_000
+  /** Hex characters of `0x` + a 4-byte selector. */
+  export const SelectorHexLength = 10
+  /** ETH's symbol. */
+  export const EtherSymbol = "ETH"
+  /** Wei per ETH, as decimals. */
+  export const EtherDecimals = 18
+  /** The function name of a call with no call data (a plain ETH transfer). */
+  export const NativeTransferFunction = "<native transfer>"
+  /** The function name of a contract creation. */
+  export const CreationFunction = "<create>"
+  /** The argument name of undecoded call / return data. */
+  export const RawDataName = "data"
+  /** The argument name prefix of an undecoded event's indexed topics. */
+  export const TopicName = "topic"
+  /** The error name of a failed top-level call decoded without a trace. */
+  export const RevertedName = "reverted"
+  /** The error name of a revert no interface decodes. */
+  export const UnknownErrorName = "<unknown error>"
+  /** Selector of the built-in `Error(string)`. */
+  export const ErrorStringSelector = "0x08c379a0"
+  /** Name of the built-in `Error(string)`. */
+  export const ErrorStringName = "Error"
+  /** Selector of the built-in `Panic(uint256)`. */
+  export const PanicSelector = "0x4e487b71"
+  /** Name of the built-in `Panic(uint256)`. */
+  export const PanicName = "Panic"
+  /** ABI type spellings this backend writes. */
+  export const BytesType = "bytes"
+  /** The ABI `bytes32` type. */
+  export const Bytes32Type = "bytes32"
+  /** The ABI `string` type. */
+  export const StringType = "string"
+  /** The ABI `uint256` type. */
+  export const Uint256Type = "uint256"
+  /** The type spelling of a wei amount detail. */
+  export const WeiType = "wei"
+  /** `ParamType.baseType` of a tuple. */
+  export const TupleBaseType = "tuple"
+  /** `ParamType.baseType` of an array. */
+  export const ArrayBaseType = "array"
+  /** The format of a parameter's type spelling. */
+  export const TypeFormat = "sighash"
+  /** Bytes in an Ethereum address. */
+  export const AddressBytes = 20
+  /** What a precompile's label says it is: `precompile:<name>`. */
+  export const PrecompileLabelKind = "precompile"
+  /** The argument name of a precompile's raw input. */
+  export const PrecompileInputName = "input"
+  /** The result name of a precompile's raw output. */
+  export const PrecompileOutputName = "output"
+
+  /**
+   * The precompiled contracts at the low addresses, by the address number each
+   * EIP assigns, named as the EIP names them (Frontier through Osaka: the
+   * BLS12-381 operations of EIP-2537 and P-256 verification of EIP-7951).
+   */
+  export const PrecompileNames: Readonly<Record<number, string>> = {
+    0x01: "ecrecover",
+    0x02: "sha256",
+    0x03: "ripemd160",
+    0x04: "identity",
+    0x05: "modexp",
+    0x06: "ecAdd",
+    0x07: "ecMul",
+    0x08: "ecPairing",
+    0x09: "blake2f",
+    0x0a: "pointEvaluation",
+    0x0b: "bls12G1Add",
+    0x0c: "bls12G1Msm",
+    0x0d: "bls12G2Add",
+    0x0e: "bls12G2Msm",
+    0x0f: "bls12PairingCheck",
+    0x10: "bls12MapFpToG1",
+    0x11: "bls12MapFp2ToG2",
+    0x100: "p256Verify"
+  }
+
+  /** {@link PrecompileNames} by lower-case address. */
+  export const Precompiles: Readonly<Record<string, string>> = Object.fromEntries(
+    Object.entries(PrecompileNames).map(([number, name]) => [
+      ethers.zeroPadValue(ethers.toBeHex(Number(number)), AddressBytes),
+      name
+    ])
+  )
+
+  /**
+   * The precompile at an address.
+   *
+   * @param address - An address, any case.
+   * @returns The precompile's name, or `undefined` for any other address.
+   */
+  export function precompileName(address: string): string {
+    return address == null ? undefined : Precompiles[address.toLowerCase()]
+  }
+
+  /**
+   * A precompile's label.
+   *
+   * @param name - The precompile's name.
+   * @returns `precompile:<name>`.
+   */
+  export function precompileLabel(name: string): string {
+    return AddressBook.joinLabel(PrecompileLabelKind, name)
+  }
+
+  /**
+   * A call to a precompile: named after it, its raw input as the one argument
+   * (a precompile takes bytes, not ABI call data, so it has no selector).
+   *
+   * @param name - The precompile's name.
+   * @param data - The call data.
+   * @returns The decoded input.
+   */
+  export function precompileInput(name: string, data: string): DecodedInput {
+    return {
+      call: {
+        function: name,
+        arguments: [{ name: PrecompileInputName, type: BytesType, value: data ?? DecodedValue.HexPrefix }],
+        accounts: []
+      }
+    }
+  }
+
+  /** Solidity's panic codes and what each means. */
+  export const PanicReasons: Readonly<Record<number, string>> = {
+    0x00: "generic compiler panic",
+    0x01: "assertion failed",
+    0x11: "arithmetic overflow or underflow",
+    0x12: "division or modulo by zero",
+    0x21: "invalid enum conversion",
+    0x22: "invalid storage byte array encoding",
+    0x31: "pop on an empty array",
+    0x32: "array index out of bounds",
+    0x41: "out of memory",
+    0x51: "call to an uninitialized internal function"
+  }
+
+  /** `callTracer` frame types (geth spelling) and the call kind each is. */
+  export const CallFrameKinds: Readonly<Record<string, CallKind>> = {
+    CALL: CallKind.call,
+    DELEGATECALL: CallKind.delegatecall,
+    STATICCALL: CallKind.staticcall,
+    CALLCODE: CallKind.callcode,
+    CREATE: CallKind.create,
+    CREATE2: CallKind.create2,
+    SELFDESTRUCT: CallKind.selfdestruct
+  }
+
+  /** One log as the `callTracer` (`withLog`) or a receipt carries it. */
+  export interface LogEntry {
+    /** The emitter. */
+    address: string
+    /** The topics, `topics[0]` the event signature. */
+    topics: ReadonlyArray<string>
+    /** The non-indexed data, as hex. */
+    data: string
+  }
+
+  /** One frame of a `callTracer` trace (geth JSON). */
+  export interface CallFrame {
+    /** `CALL`, `DELEGATECALL`, `STATICCALL`, `CREATE`, … */
+    type: string
+    /** The caller. */
+    from: string
+    /** The callee (the created address for a creation). */
+    to?: string
+    /** ETH sent, as hex. */
+    value?: string
+    /** Gas available, as hex. */
+    gas?: string
+    /** Gas used, as hex. */
+    gasUsed?: string
+    /** Call data, as hex. */
+    input: string
+    /** Return / revert data, as hex. */
+    output?: string
+    /** Why the frame failed (`execution reverted`, `out of gas`, …). */
+    error?: string
+    /** The decoded `Error(string)` reason, when the node supplies it. */
+    revertReason?: string
+    /** Sub-calls, in order. */
+    calls?: CallFrame[]
+    /** Logs this frame emitted, in order. */
+    logs?: LogEntry[]
+  }
+
+  /** A transaction's fetched parts. */
+  export interface FetchedTransaction {
+    /** The transaction. */
+    transaction: ethers.TransactionResponse
+    /** Its receipt. */
+    receipt: ethers.TransactionReceipt
+    /** Its block. */
+    block: ethers.Block
+    /** Its call trace, when traced. */
+    frame?: CallFrame
+  }
+
+  /** The decodable part of a {@link DecodedCall}. */
+  export interface DecodedInputCall {
+    /** The function name or raw selector. */
+    function: string
+    /** The 4-byte selector. */
+    selector?: string
+    /** The decoded arguments. */
+    arguments: DecodedArgument[]
+    /** Always empty on Ethereum. */
+    accounts: DecodedArgument[]
+  }
+
+  /** Call data decoded, with the interface and fragment that decoded it. */
+  export interface DecodedInput {
+    /** The decoded call fields. */
+    call: DecodedInputCall
+    /** The interface that decoded it. */
+    contractInterface?: ContractInterfaceEVM
+    /** The function fragment. */
+    fragment?: ethers.FunctionFragment
+  }
+
+  /** A `name(arg, …)` call spelling, split. */
+  export interface ParsedCall {
+    /** The function name. */
+    name: string
+    /** The argument spellings, top-level comma separated. */
+    arguments: string[]
+  }
+
+  /** The call-tree pattern of a `name(args)` spelling. */
+  export const CallPattern = /^\s*([A-Za-z_$][\w$]*)\s*(?:\((.*)\))?\s*$/s
+  /** Characters that open / close a nested argument. */
+  export const NestingOpeners = "([{"
+  /** Characters that close a nested argument. */
+  export const NestingClosers = ")]}"
+  /** The argument separator. */
+  export const ArgumentSeparator = ","
+  /** The quote of a string argument. */
+  export const Quote = '"'
+  /** The ABI `bool` type. */
+  export const BoolType = "bool"
+  /** The spelling of a true `bool` argument. */
+  export const TrueSpelling = "true"
+
+  /**
+   * A call kind from a `callTracer` frame type.
+   *
+   * @param type - The frame type.
+   * @returns The kind; `call` for an unknown type.
+   */
+  export function callKind(type: string): CallKind {
+    return CallFrameKinds[type?.toUpperCase()] ?? CallKind.call
+  }
+
+  /**
+   * An amount of wei as ETH.
+   *
+   * @param wei - The amount in wei.
+   * @returns The amount.
+   */
+  export function ether(wei: bigint): NativeAmount {
+    return { value: wei, symbol: EtherSymbol, decimals: EtherDecimals }
+  }
+
+  /**
+   * The decoded call fields of a contract creation.
+   *
+   * @returns The creation's input.
+   */
+  export function creation(): DecodedInput {
+    return {
+      call: { function: CreationFunction, arguments: [], accounts: [] }
+    }
+  }
+
+  /**
+   * ABI parameters and their decoded values as readable arguments.
+   *
+   * @param params - The fragment's inputs or outputs.
+   * @param values - The decoded `Result`.
+   * @returns The arguments, named by parameter (or position).
+   */
+  export function decodeParams(
+    params: ReadonlyArray<ethers.ParamType>,
+    values: ethers.Result
+  ): DecodedArgument[] {
+    return params.map((param, index) => ({
+      name: param.name || String(index),
+      type: param.format(TypeFormat),
+      value: toDecodedValue(param, values[index])
+    }))
+  }
+
+  /**
+   * One ABI value as a {@link DecodedValue}: tuples become records (lists when
+   * unnamed), arrays lists, integers `bigint`, everything else its ethers spelling.
+   *
+   * @param param - The value's ABI type.
+   * @param value - The ethers-decoded value.
+   * @returns The decoded value.
+   */
+  export function toDecodedValue(param: ethers.ParamType, value: unknown): DecodedValue {
+    return match(param.baseType)
+      .with(TupleBaseType, () => {
+        const members = param.components.map((component, index) =>
+          toDecodedValue(component, (value as ethers.Result)[index])
+        )
+        return param.components.every(component => component.name !== "")
+          ? (Object.fromEntries(
+              param.components.map((component, index) => [component.name, members[index]])
+            ) as DecodedValueRecord)
+          : members
+      })
+      .with(ArrayBaseType, () =>
+        Array.from(value as ethers.Result, item =>
+          toDecodedValue(param.arrayChildren, item)
+        )
+      )
+      .otherwise(() => DecodedValue.fromJson(value))
+  }
+
+  /**
+   * Every address a trace's frames call or emit from, lower-cased.
+   *
+   * @param frame - The root frame.
+   * @returns The addresses (with repeats).
+   */
+  export function frameAddresses(frame: CallFrame): string[] {
+    return frame == null
+      ? []
+      : [
+          frame.to,
+          ...(frame.logs ?? []).map(entry => entry.address),
+          ...(frame.calls ?? []).flatMap(frameAddresses)
+        ]
+          .filter(address => address != null)
+          .map(address => address.toLowerCase())
+  }
+
+  /**
+   * Whether any frame of a trace carries logs (the tracer honoured `withLog`).
+   *
+   * @param frame - The root frame.
+   * @returns `true` when at least one frame has logs.
+   */
+  export function hasFrameLogs(frame: CallFrame): boolean {
+    return (
+      frame != null &&
+      ((frame.logs ?? []).length > 0 || (frame.calls ?? []).some(hasFrameLogs))
+    )
+  }
+
+  /**
+   * The argument-less view / pure functions of an interface, in ABI order.
+   *
+   * @param contractInterface - The interface.
+   * @returns The functions.
+   */
+  export function viewFunctions(
+    contractInterface: ContractInterfaceEVM
+  ): ethers.FunctionFragment[] {
+    const fragments: ethers.FunctionFragment[] = []
+    contractInterface.abi.forEachFunction(fragment => {
+      if (fragment.constant && fragment.inputs.length === 0) fragments.push(fragment)
+    })
+    return fragments
+  }
+
+  /**
+   * The function a `name(args)` spelling names.
+   *
+   * @param contractInterface - The interface.
+   * @param call - The spelling.
+   * @returns The function fragment.
+   * @throws When the interface has no such function.
+   */
+  export function assertFunction(
+    contractInterface: ContractInterfaceEVM,
+    call: string
+  ): ethers.FunctionFragment {
+    const { name, arguments: spelled } = parseCall(call),
+      candidates: ethers.FunctionFragment[] = []
+    contractInterface.abi.forEachFunction(fragment => {
+      if (fragment.name === name && fragment.inputs.length === spelled.length)
+        candidates.push(fragment)
+    })
+    Assert.ok(
+      candidates.length === 1,
+      `ChainInspectorEVM: ${contractInterface.name} has ${candidates.length} functions ${name} taking ${spelled.length} argument(s)`
+    )
+    return candidates[0]
+  }
+
+  /**
+   * Split a `name(arg, …)` spelling into its name and top-level arguments.
+   *
+   * @param call - The spelling.
+   * @returns The name and argument spellings.
+   * @throws When the spelling is not a call.
+   */
+  export function parseCall(call: string): ParsedCall {
+    const parsed = CallPattern.exec(call)
+    Assert.ok(parsed != null, `ChainInspectorEVM: "${call}" is not a call (name(arg, …))`)
+    const [, name, argumentText = ""] = parsed
+    return { name, arguments: splitArguments(argumentText) }
+  }
+
+  /**
+   * Argument spellings as the values ethers encodes for `fragment`: `bool` from
+   * `true` / `false`, arrays and tuples from JSON, quoted strings unquoted,
+   * everything else as written (ethers parses integers and addresses).
+   *
+   * @param fragment - The function.
+   * @param spelled - The argument spellings.
+   * @returns The values.
+   */
+  export function parseCallArguments(
+    fragment: ethers.FunctionFragment,
+    spelled: string[]
+  ): unknown[] {
+    return fragment.inputs.map((param, index) => {
+      const text = spelled[index] ?? ""
+      return match(param.baseType)
+        .with(P.union(TupleBaseType, ArrayBaseType), () =>
+          Either.try(() => JSON.parse(text) as unknown)
+            .ifLeft(error => {
+              throw new NestedError(`ChainInspectorEVM: argument ${param.name || index} is not JSON`, {
+                cause: error,
+                context: { text }
+              })
+            })
+            .getOrThrow()
+        )
+        .with(BoolType, () => text === TrueSpelling)
+        .otherwise(() =>
+          text.startsWith(Quote) && text.endsWith(Quote) ? text.slice(1, -1) : text
+        )
+    })
+  }
+
+  /**
+   * Split argument text on its top-level commas (none inside brackets or quotes).
+   *
+   * @param text - The text between a call's parentheses.
+   * @returns The trimmed argument spellings; none for blank text.
+   */
+  export function splitArguments(text: string): string[] {
+    if (text.trim() === "") return []
+    const parts: string[] = []
+    let depth = 0,
+      quoted = false,
+      current = ""
+    Array.from(text).forEach(character => {
+      if (character === Quote) quoted = !quoted
+      if (!quoted && NestingOpeners.includes(character)) depth++
+      if (!quoted && NestingClosers.includes(character)) depth--
+      if (!quoted && depth === 0 && character === ArgumentSeparator) {
+        parts.push(current.trim())
+        current = ""
+      } else current += character
+    })
+    return [...parts, current.trim()]
+  }
+
+  /**
+   * The revert data an ethers call error carries, when it carries any.
+   *
+   * @param error - The error a failed `eth_call` threw.
+   * @returns The revert data, as hex, or `undefined`.
+   */
+  export function revertData(error: unknown): string {
+    return match(error)
+      .with({ data: P.string }, ({ data }) => data)
+      .with({ info: { error: { data: P.string } } }, ({ info }) => info.error.data)
+      .otherwise(() => undefined)
+  }
+}
