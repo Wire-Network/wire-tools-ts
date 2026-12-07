@@ -127,7 +127,16 @@ two of the three:
 
 `ClusterContractRegistry.create(clusterPath)` reads `<clusterPath>/cluster-config.json`
 and lists the cluster's contracts on each chain as `ClusterContract`s (chain, label,
-address, aliases, interface and, for a proxy, its implementation):
+address, aliases, interface and, for a proxy, its implementation).
+
+It first probes each chain's node (`ClusterContractRegistry.probeNodes`, one HTTP
+liveness check of each endpoint with the harness's `probeEndpoint`). A cluster none of
+whose nodes answers is refused: `cluster <path> is not running: no node answers (EVM <url>,
+SVM <url>, WIRE <url>)`. Nothing is read from a node that does not answer; one warning names
+it, and its chain's contracts come from the cluster's records alone (an Ethereum proxy is
+not resolved, and its artifact is matched by name). `assertEndpoint(chain)` gives a chain's
+endpoint to every reader and throws `the cluster's <chain> node (<url>) does not answer`
+for such a chain.
 
 | Chain | Contracts | Interfaces |
 |---|---|---|
@@ -136,7 +145,7 @@ address, aliases, interface and, for a proxy, its implementation):
 | WIRE | Every system contract account | The ABI the node returns (`get_raw_abi`) |
 
 The registry provides one `InterfaceResolver` with every interface and label, and each
-chain's endpoint. `find(query)` looks a contract up by address, label or alias.
+answering chain's endpoint. `find(query)` looks a contract up by address, label or alias.
 
 It also labels the external wallets linked to WIRE accounts
 (`ClusterContractDiscovery.readLinkedWallets`): every row of `sysio.authex::links` whose
@@ -144,8 +153,8 @@ key is an Ethereum (`PUB_EM_`) or Solana (`PUB_ED_`) key labels the address that
 derives with the linked account. The batch operators' outpost keys therefore show as
 `batchop.a`, and a user's linked wallet as their WIRE account. A key linked to several
 accounts takes the lowest-keyed row's account. A contract's or PDA's name wins over a
-wallet label. When the WIRE node does not answer, the registry logs a warning and labels no
-wallets.
+wallet label. When the WIRE node does not answer, or its `links` read fails, the registry
+logs a warning and labels no wallets.
 
 ### OPP payloads
 

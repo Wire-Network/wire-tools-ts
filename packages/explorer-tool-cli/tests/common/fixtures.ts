@@ -93,7 +93,7 @@ export function createFakeRegistry(contracts: ClusterContract[] = ClusterContrac
     config: { clusterPath: NoClusterPath },
     contracts,
     interfaces: new InterfaceResolver(),
-    endpoint: (chain: ChainKind) => ChainKind[chain],
+    assertEndpoint: (chain: ChainKind) => ChainKind[chain],
     ofChain: (chain: ChainKind) => contracts.filter(contract => contract.chain === chain),
     find: (query: string) =>
       contracts.filter(contract => [contract.label, contract.address, ...contract.aliases].includes(query))

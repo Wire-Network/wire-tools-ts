@@ -40,6 +40,12 @@ export namespace ClusterContractDiscovery {
     config: ClusterConfig
     /** The chain's RPC endpoint (read for Ethereum proxy implementations). */
     endpoint: string
+    /**
+     * Whether the chain's node answered the registry's probe. When it did not,
+     * nothing is read from it: no Ethereum proxy is resolved, and each address
+     * is matched to an artifact by name.
+     */
+    nodeAnswers: boolean
     /** Ethereum: the chain id (no network detection on a node that may be down). */
     ethereumChainId?: number
   }
@@ -98,16 +104,18 @@ export namespace ClusterContractDiscovery {
    * whose bytecode matches the code behind it.
    */
   async function discoverEVM(context: Context): Promise<ChainContracts> {
-    const { config, endpoint, ethereumChainId } = context,
+    const { config, endpoint, ethereumChainId, nodeAnswers } = context,
       deploymentsPath = ClusterConfigProvider.ethereumDeploymentsPath(config),
       named = EthereumAddressFiles.map(file => Path.join(deploymentsPath, file))
         .filter(file => Fs.existsSync(file))
         .flatMap(file => Object.entries(JSON.parse(Fs.readFileSync(file, "utf8")) as Record<string, string>)),
       byAddress = groupBy(named, ([, address]) => address.toLowerCase()),
       artifacts = EthereumArtifactIndex.load(config.ethereumPath),
-      provider = new ethers.JsonRpcProvider(endpoint, undefined, {
-        staticNetwork: ethereumChainId == null ? true : ethers.Network.from(ethereumChainId)
-      })
+      provider = nodeAnswers
+        ? new ethers.JsonRpcProvider(endpoint, undefined, {
+            staticNetwork: ethereumChainId == null ? true : ethers.Network.from(ethereumChainId)
+          })
+        : undefined
     try {
       const contracts = await Promise.all(
         Object.values(byAddress).map(entries =>
@@ -131,7 +139,7 @@ export namespace ClusterContractDiscovery {
           }))
       }
     } finally {
-      provider.destroy()
+      provider?.destroy()
     }
   }
 
@@ -145,15 +153,19 @@ export namespace ClusterContractDiscovery {
     return AddressBook.joinLabel(proxyLabel, ImplementationLabelKind)
   }
 
-  /** One Ethereum address: its proxy implementation, the artifact matching its code, and its label. */
+  /**
+   * One Ethereum address: its proxy implementation, the artifact matching its
+   * code, and its label. Without a node (`provider` absent) no proxy is
+   * resolved and the artifact is matched by name.
+   */
   async function discoverEthereumAddress(
     provider: ethers.JsonRpcProvider,
     artifacts: EthereumArtifactIndex,
     address: string,
     names: string[]
   ): Promise<DiscoveredContract> {
-    const implementation = await readImplementation(provider, address),
-      code = await readCode(provider, implementation ?? address),
+    const implementation = provider == null ? undefined : await readImplementation(provider, address),
+      code = provider == null ? undefined : await readCode(provider, implementation ?? address),
       candidates = names.filter(name => artifacts.has(name)).map(name => artifacts.get(name)),
       artifact = candidates.length === 0 ? undefined : EthereumArtifactIndex.choose(candidates, code),
       label = labelOf(names, artifact?.contractName),

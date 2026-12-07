@@ -177,6 +177,19 @@ whose ABI `--abi` binds. OPP payloads are
 decoded wherever they appear: Ethereum `epochIn` and `OPPEnvelope`, Solana `epoch_in` (a
 single-chunk envelope) and WIRE `sysio.msgch::deliver` / `queueout`.
 
+Before reading anything, `wex` checks that each chain's node answers. A cluster none of
+whose nodes answers, such as a flow's cluster after the flow has ended, fails at once with
+one line:
+
+```
+[wex] contracts failed: cluster /tmp/wire-flow is not running: no node answers (EVM http://127.0.0.1:10545, SVM http://127.0.0.1:10899, WIRE http://127.0.0.1:10888)
+```
+
+When only some nodes answer, `wex` warns once for each chain whose node does not, and
+lists that chain's contracts from the cluster's records only (an Ethereum proxy matched to
+its artifact by name). A command that has to read that chain fails with
+`the cluster's EVM node (http://127.0.0.1:10545) does not answer`.
+
 ### `wex contracts` — the cluster's contracts
 
 ```bash
@@ -271,7 +284,8 @@ envelope for is listed under `not followed` with the reason.
 
 ## Watching a platform test
 
-A flow's cluster runs only while the flow does, so point `wex` at it during the run. Start
+A flow's cluster runs only while the flow does, so point `wex` at it during the run;
+afterwards every command reports that the cluster is not running. Start
 the flow and its heartbeat with the two canonical scripts (`scripts/run-flow.mjs` and
 `scripts/flow-heartbeat-monitor.mjs`) and a fresh `--cluster-path`, then use that path as
 `-d`. This sequence was run against `flow-ethereum-round-trip` (an Ethereum syndication,
@@ -321,7 +335,7 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 | Code | Meaning |
 |---|---|
 | 0 | The command finished, including a history that found no transactions. |
-| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, a contract name is not the cluster's, or the transaction was not found. |
+| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, the cluster is not running or a node the command reads does not answer, a contract name is not the cluster's, or the transaction was not found. |
 | 2 | The command line is not valid: an unknown command or flag, a missing required flag, or a platform command without `-d` or `$WIRE_CLUSTER_PATH`. |
 | 130 | Interrupted with Ctrl-C. |
 

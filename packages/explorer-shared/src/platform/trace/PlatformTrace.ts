@@ -52,7 +52,7 @@ export namespace PlatformTrace {
    * @param id - The transaction hash, signature or id.
    * @param options - Its chain, and the inspector factory.
    * @returns The transaction, with OPP payloads decoded.
-   * @throws When the chain cannot be told from the id, or the node does not have the transaction.
+   * @throws When the chain cannot be told from the id, its node did not answer, or the node does not have the transaction.
    */
   export async function transaction(
     registry: ClusterContractRegistry,
@@ -60,7 +60,7 @@ export namespace PlatformTrace {
     options: Options = {}
   ): Promise<DecodedTransaction> {
     const { chain = chainOf(id), createInspector = ChainInspector.create } = options,
-      inspector = createInspector(chain, { endpoint: registry.endpoint(chain), interfaces: registry.interfaces })
+      inspector = createInspector(chain, { endpoint: registry.assertEndpoint(chain), interfaces: registry.interfaces })
     try {
       return OppEnricher.enrich(await inspector.transaction(id))
     } finally {

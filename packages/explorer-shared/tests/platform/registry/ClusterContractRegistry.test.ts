@@ -1,8 +1,9 @@
 import Fs from "node:fs"
+import Http from "node:http"
 import Os from "node:os"
 import Path from "node:path"
 
-import { toURL } from "@wireio/cluster-tool"
+import { BindConfigProvider, Localhost, toURL } from "@wireio/cluster-tool"
 import { ClusterContractRegistry } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 
@@ -17,6 +18,11 @@ import {
   type RegistryFixture
 } from "./registryFixtures.js"
 
+/** Declare which chains' nodes answer the registry's probe. */
+function stubAnsweringNodes(chains: readonly ChainKind[]): jest.SpyInstance {
+  return jest.spyOn(ClusterContractRegistry, "probeNodes").mockResolvedValue(new Set(chains))
+}
+
 describe("ClusterContractRegistry", () => {
   const operator = createEthereumLink()
   let fixture: RegistryFixture, registry: ClusterContractRegistry
@@ -24,6 +30,7 @@ describe("ClusterContractRegistry", () => {
     fixture = await createRegistryFixture()
     stubEthereumNode()
     stubWireNode([createLink(1, "batchop.a", operator.pubKey)])
+    stubAnsweringNodes(ClusterContractRegistry.Chains)
     registry = await ClusterContractRegistry.createFromConfig(fixture.config)
   })
   afterEach(() => {
@@ -40,9 +47,51 @@ describe("ClusterContractRegistry", () => {
 
   it("derives each chain's endpoint from the cluster's bind configuration", () => {
     const { bind } = fixture.config
-    expect(registry.endpoint(ChainKind.EVM)).toBe(toURL(bind.anvil.port, "127.0.0.1"))
-    expect(registry.endpoint(ChainKind.SVM)).toBe(toURL(bind.solana.ports.http, "127.0.0.1"))
-    expect(registry.endpoint(ChainKind.WIRE)).toBe(toURL(bind.nodeop.ports.producers[0].http, "127.0.0.1"))
+    expect(registry.assertEndpoint(ChainKind.EVM)).toBe(toURL(bind.anvil.port, Localhost))
+    expect(registry.assertEndpoint(ChainKind.SVM)).toBe(toURL(bind.solana.ports.http, Localhost))
+    expect(registry.assertEndpoint(ChainKind.WIRE)).toBe(toURL(bind.nodeop.ports.producers[0].http, Localhost))
+  })
+
+  it("refuses a cluster none of whose nodes answers, before reading anything", async () => {
+    jest.restoreAllMocks()
+    const { getStorage } = stubEthereumNode(),
+      links = stubWireNode()
+    stubAnsweringNodes([])
+    const { clusterPath, bind } = fixture.config
+    await expect(ClusterContractRegistry.createFromConfig(fixture.config)).rejects.toThrow(
+      `cluster ${clusterPath} is not running: no node answers (` +
+        `EVM ${toURL(bind.anvil.port, Localhost)}, ` +
+        `SVM ${toURL(bind.solana.ports.http, Localhost)}, ` +
+        `WIRE ${toURL(bind.nodeop.ports.producers[0].http, Localhost)})`
+    )
+    expect(getStorage).not.toHaveBeenCalled()
+    expect(links).not.toHaveBeenCalled()
+  })
+
+  it("reads nothing from a node that does not answer, and refuses to read its chain", async () => {
+    jest.restoreAllMocks()
+    const { getStorage, getCode } = stubEthereumNode(),
+      links = stubWireNode([createLink(1, "batchop.a", operator.pubKey)])
+    stubAnsweringNodes([ChainKind.SVM])
+    const partial = await ClusterContractRegistry.createFromConfig(fixture.config),
+      pool = partial.find("Pool")[0]
+    expect(getStorage).not.toHaveBeenCalled()
+    expect(getCode).not.toHaveBeenCalled()
+    expect(links).not.toHaveBeenCalled()
+    expect(pool).toMatchObject({ interfaceName: "PoolV2" })
+    expect(pool.implementation).toBeUndefined()
+    expect(partial.interfaces.addressBook.label(ChainKind.EVM, operator.address)).toBeUndefined()
+    expect(partial.assertEndpoint(ChainKind.SVM)).toBe(toURL(fixture.config.bind.solana.ports.http, Localhost))
+    expect(() => partial.assertEndpoint(ChainKind.EVM)).toThrow(
+      `the cluster's EVM node (${toURL(fixture.config.bind.anvil.port, Localhost)}) does not answer`
+    )
+    expect(() => partial.assertEndpoint(ChainKind.WIRE)).toThrow("the cluster's WIRE node")
+  })
+
+  it("describes a chain's node by its chain and endpoint", () => {
+    expect(ClusterContractRegistry.describeNode(ChainKind.SVM, "http://validator")).toBe(
+      "the cluster's SVM node (http://validator)"
+    )
   })
 
   it("labels contracts and other well-known addresses, and binds their interfaces", () => {
@@ -80,5 +129,28 @@ describe("ClusterContractRegistry", () => {
     } finally {
       Fs.rmSync(empty, { recursive: true, force: true })
     }
+  })
+})
+
+describe("ClusterContractRegistry.probeNodes", () => {
+  let server: Http.Server
+  afterEach(async () => {
+    await new Promise<void>(resolve => (server == null ? resolve() : server.close(() => resolve())))
+    server = undefined
+  })
+
+  it("finds the chains whose node answers HTTP, and not one whose port nothing listens on", async () => {
+    const answering = await BindConfigProvider.findAvailable(BindConfigProvider.DefaultAnvil),
+      silent = await BindConfigProvider.findAvailable(BindConfigProvider.DefaultSolanaRpc)
+    server = Http.createServer((_request, response) => response.writeHead(405).end())
+    await new Promise<void>(resolve => server.listen(answering, Localhost, resolve))
+    const answered = await ClusterContractRegistry.probeNodes(
+      new Map([
+        [ChainKind.EVM, toURL(answering, Localhost)],
+        [ChainKind.SVM, toURL(silent, Localhost)],
+        [ChainKind.WIRE, toURL(answering, Localhost)]
+      ])
+    )
+    expect([...answered]).toEqual([ChainKind.EVM, ChainKind.WIRE])
   })
 })

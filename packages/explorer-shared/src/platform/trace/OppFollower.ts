@@ -374,7 +374,7 @@ export namespace OppFollower {
     context: SearchContext
   ): Promise<DecodedTransaction[]> {
     const inspector = context.createInspector(route.chain, {
-      endpoint: registry.endpoint(route.chain),
+      endpoint: registry.assertEndpoint(route.chain),
       interfaces: registry.interfaces
     })
     try {

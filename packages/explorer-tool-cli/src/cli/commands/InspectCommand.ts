@@ -108,7 +108,7 @@ export function toInspectCommandOptions(args: InspectArgs, stdoutIsTTY: boolean)
  * @param context - The run.
  * @param options - Which cluster and contract, what to read, and how to print.
  * @param now - The current time the window's spellings resolve against.
- * @throws When the name refers to no contract of the cluster.
+ * @throws When the name refers to no contract of the cluster, or its chain's node did not answer.
  */
 export async function runInspect(
   context: ExplorerContext,
@@ -152,7 +152,7 @@ async function writeState(
   options: InspectCommandOptions
 ): Promise<void> {
   const { output } = options,
-    inspector = context.createInspector(contract.chain, registry.endpoint(contract.chain), registry.interfaces)
+    inspector = context.createInspector(contract.chain, registry.assertEndpoint(contract.chain), registry.interfaces)
   log.debug(`[wex] reading ${ChainKind[contract.chain]} ${contract.label} (${contract.address})`)
   try {
     context.write(

@@ -168,7 +168,7 @@ describe("OppFollower", () => {
       expect(hop.deliveries[0].calls[0].arguments[1].enrichment?.kind).toBe(OppValue.EnvelopeKind)
       expect(hop.dispatches).toEqual([])
       expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, {
-        endpoint: registry.endpoint(ChainKind.EVM),
+        endpoint: registry.assertEndpoint(ChainKind.EVM),
         interfaces: registry.interfaces
       })
       expect(ethereum.activity).toHaveBeenCalledWith(OppFollower.deliveryWindow(new Date(EpochTimestampMs), Now), {

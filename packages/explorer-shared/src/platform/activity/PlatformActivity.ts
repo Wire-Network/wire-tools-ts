@@ -84,7 +84,7 @@ export namespace PlatformActivity {
    * @param window - The window; followed when it ends in the future.
    * @param options - Chains, contracts and how each chain is read.
    * @returns The transactions: by time for a past window, as they arrive when followed.
-   * @throws When a contract name refers to no contract.
+   * @throws When a contract name refers to no contract, or a chain's node did not answer.
    */
   export async function* stream(
     registry: ClusterContractRegistry,
@@ -101,7 +101,7 @@ export namespace PlatformActivity {
       stopped = new AbortController(),
       signal = activity.signal == null ? stopped.signal : AbortSignal.any([activity.signal, stopped.signal]),
       inspectors = selections.map(({ chain }) =>
-        createInspector(chain, { endpoint: registry.endpoint(chain), interfaces: registry.interfaces })
+        createInspector(chain, { endpoint: registry.assertEndpoint(chain), interfaces: registry.interfaces })
       ),
       streams = selections.map(({ targets }, index) =>
         mapAsyncIterable(inspectors[index].activity(window, { ...activity, targets, signal }), transaction =>

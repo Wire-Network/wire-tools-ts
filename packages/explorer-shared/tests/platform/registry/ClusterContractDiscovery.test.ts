@@ -1,7 +1,14 @@
 import Fs from "node:fs"
 
 import { Keypair, PublicKey } from "@solana/web3.js"
-import { LiqsolPdaSeed, SolanaLiqSyndicationTool, SolanaOutpostProgramTool, WireClient } from "@wireio/cluster-tool"
+import {
+  LiqsolPdaSeed,
+  Localhost,
+  SolanaLiqSyndicationTool,
+  SolanaOutpostProgramTool,
+  toURL,
+  WireClient
+} from "@wireio/cluster-tool"
 import { ClusterContractDiscovery } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
@@ -31,9 +38,14 @@ describe("ClusterContractDiscovery", () => {
     fixture.cleanup()
   })
 
-  /** Discover `chain` in the fixture cluster. */
-  function discover(chain: ChainKind) {
-    return ClusterContractDiscovery.discover(chain, { config: fixture.config, endpoint: "http://127.0.0.1:1", ethereumChainId: 31_337 })
+  /** Discover `chain` in the fixture cluster, its node answering unless `nodeAnswers` is false. */
+  function discover(chain: ChainKind, nodeAnswers = true) {
+    return ClusterContractDiscovery.discover(chain, {
+      config: fixture.config,
+      endpoint: toURL(fixture.config.bind.anvil.port, Localhost),
+      nodeAnswers,
+      ethereumChainId: 31_337
+    })
   }
 
   describe("labelOf", () => {
@@ -67,7 +79,18 @@ describe("ClusterContractDiscovery", () => {
       expect(byAddress.get(TokenAddress).contractInterface).toBeUndefined()
     })
 
-    it("matches artifacts by name when the node does not answer", async () => {
+    it("reads nothing from a node that did not answer the probe, matching artifacts by name", async () => {
+      const { getStorage, getCode } = stubEthereumNode(),
+        { contracts, labels } = await discover(ChainKind.EVM, false),
+        pool = contracts.find(({ contract }) => contract.address === PoolAddress).contract
+      expect(getStorage).not.toHaveBeenCalled()
+      expect(getCode).not.toHaveBeenCalled()
+      expect(pool.interfaceName).toBe("PoolV2")
+      expect(pool.implementation).toBeUndefined()
+      expect(labels).toEqual([])
+    })
+
+    it("matches artifacts by name when an answering node's reads fail", async () => {
       jest.spyOn(ethers.JsonRpcProvider.prototype, "getStorage").mockRejectedValue(new Error("connection refused"))
       jest.spyOn(ethers.JsonRpcProvider.prototype, "getCode").mockRejectedValue(new Error("connection refused"))
       const { contracts } = await discover(ChainKind.EVM),
