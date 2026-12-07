@@ -326,7 +326,7 @@ but any nonzero value is rejected.
 
 ### 4.1 Running a flow
 
-Each `flow-*` package is a standalone scenario that bootstraps its own cluster. There are 15:
+Each `flow-*` package is a standalone scenario that bootstraps its own cluster. The runner discovers the packages automatically.
 
 | Flow | Flow | Flow |
 |---|---|---|
@@ -335,6 +335,8 @@ Each `flow-*` package is a standalone scenario that bootstraps its own cluster. 
 | `flow-emergency-stop` | `flow-node-owner-nft` | `flow-syndication-underwriting` |
 | `flow-emissions-soak` | `flow-operator-collateral-deposit` | `flow-governance-handoff` |
 | `flow-producer-registration` | `flow-syndication-plugin-underwriting` | `flow-syndication-plugin-underwriting-cap` |
+
+The plain SPL prototype is exercised by `flow-solana-spl-custody`. Bootstrap deploys `sysio.cust` with an empty mint allowlist. The flow creates local classic SPL mints and uses prototype builds of WIRE and Solana.
 
 Launch one with `scripts/run-flow.mjs` and watch it with `scripts/flow-heartbeat-monitor.mjs` (one monitor
 per run, pointed at the same cluster path):

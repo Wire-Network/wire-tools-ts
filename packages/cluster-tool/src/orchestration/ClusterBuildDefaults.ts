@@ -70,6 +70,8 @@ const JudgeAccountWireFunding = 0n
  * gift: the same two permissions, two delegates each and two links Andon carries.
  */
 const BondPermissionRamBytes = AndonPermissionRamBytes
+/** Reserve enough governance RAM for two full prototype receipt windows and their indexes. */
+const CustodyLedgerRamBytes = 16 * 1024 * 1024
 /**
  * Nodeop processes started concurrently within a node-start group.
  *
@@ -146,6 +148,13 @@ const BatchOperatorEthereumFundingWei = 10n * WeiPerEther
  * through {@link create}.
  */
 export namespace ClusterBuildDefaults {
+  /**
+   * RAM bytes `sysio` adds to an account that bears custody rows: `sysio.cust`
+   * itself (its native code authority and LIQSOL forfeit balance), and a flow
+   * account billed for custody balances.
+   */
+  export const CustodyAccountRamBytes = 10_400
+
   /**
    * The highest `terminate_max_pct_misses_24h` `sysio.opreg::setconfig` accepts — the
    * contract's `MAX_TERMINATE_MAX_PCT_MISSES_24H`. A flow that observes membership rather than
@@ -738,6 +747,7 @@ export namespace ClusterBuildDefaults {
       SysioContractName.liq,
       SysioContractName.bond,
       SysioContractName.synd,
+      SysioContractName.cust,
       SysioContractName.councl
     ]
     ClusterBuildPhase.create<C>(
@@ -769,6 +779,33 @@ export namespace ClusterBuildDefaults {
           {},
           account
         )
+      )
+    )
+
+    // msgch authenticates inbound custody events and sent receipts as sysio.msgch.
+    // Its queueout and Andon's pullcustody require the inline sysio.cust sender.
+    // Both directions use the code grants above. Governance retains sysio@active
+    // for setconfig and cancellation, and bootstrap leaves the mint allowlist empty.
+    ClusterBuildPhase.create<C>(
+      prerequisites,
+      "CustodyResources",
+      "Reserve RAM for the SPL custody authority and governance ledger"
+    ).push(
+      Steps.account.planRamGrant<C>(
+        Actor.Sysio,
+        "fund-custody-account-ram",
+        "fund the custody native authority and LIQSOL balance RAM",
+        {},
+        SysioContractAccount[SysioContractName.cust],
+        CustodyAccountRamBytes
+      ),
+      Steps.account.planRamGrant<C>(
+        Actor.Sysio,
+        "fund-custody-ledger-ram",
+        "fund the governance-billed SPL custody ledger and bond rows",
+        {},
+        SysioContractAccount[SysioContractName.system],
+        CustodyLedgerRamBytes
       )
     )
 

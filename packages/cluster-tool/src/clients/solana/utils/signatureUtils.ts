@@ -174,10 +174,9 @@ export interface ConfirmSignatureOptions {
 
 /**
  * Poll `getSignatureStatus(signature)` until the transaction is
- * confirmed/finalized WITHOUT an error, it reports an error (thrown at once: a
- * transaction the runtime processed with an error is still included in a
- * block, so it reaches those statuses too), or `deadlineMs` elapses (then
- * throws). Each status RPC is bounded by `rpcTimeoutMs` via {@link withTimeout}
+ * reaches the connection's commitment without an error, or `deadlineMs`
+ * elapses. On a finalized connection both success and on-chain errors wait
+ * for finalization. Other connections retain immediate transaction errors. Each status RPC is bounded by `rpcTimeoutMs` via {@link withTimeout}
  * so a hung validator makes the individual poll reject rather than block
  * forever — the deadline budget is always honoured.
  *
@@ -204,6 +203,7 @@ export async function confirmSignature(
       rebroadcastMs = confirmSignature.DefaultRebroadcastMs
     } = options,
     deadline = Date.now() + deadlineMs
+  const finalized = connection.commitment === SolanaClient.ConfirmationStatus.finalized
   let pollCount = 0
   let lastRebroadcast = Date.now()
 
@@ -237,10 +237,10 @@ export async function confirmSignature(
     // on-chain failure as success (flow-liq-yield run 4: a liqSOL deposit
     // refused by `EpochRewardsActive` passed as OK, and the next step found
     // the ATA it never created).
-    if (txError)
+    if (txError && (!finalized || confirmationStatus === SolanaClient.ConfirmationStatus.finalized))
       throw new Error(`${label} tx failed: ${JSON.stringify(txError)}`)
     if (
-      confirmationStatus === SolanaClient.ConfirmationStatus.confirmed ||
+      (!finalized && confirmationStatus === SolanaClient.ConfirmationStatus.confirmed) ||
       confirmationStatus === SolanaClient.ConfirmationStatus.finalized
     )
       return

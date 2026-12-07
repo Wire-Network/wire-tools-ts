@@ -341,7 +341,7 @@ export namespace SolanaFundingTool {
   // ── Step: airdrop SOL to a persisted per-cluster keypair (write) ─────────
 
   /** Input for {@link planKeypairAirdrop} — top a named keypair up to a floor. */
-  export interface KeypairAirdropInput extends StepInput {
+  export interface KeypairAirdropInput extends StepInput, SolanaClient.FinalityOptions {
     readonly kind: "SolanaFundingTool.KeypairAirdropInput"
     /** Durable handle of the persisted keypair (see {@link createKeypair}). */
     readonly keypairName: string
@@ -371,7 +371,7 @@ export namespace SolanaFundingTool {
     actor: Report.Actor,
     name: string,
     description: string,
-    options: ClusterBuildStepOptions,
+    options: ClusterBuildStepOptions & SolanaClient.FinalityOptions,
     keypairName: string,
     floorLamports: bigint
   ): ClusterBuildStep<C, KeypairAirdropInput> {
@@ -383,7 +383,8 @@ export namespace SolanaFundingTool {
       {
         kind: "SolanaFundingTool.KeypairAirdropInput",
         keypairName,
-        floorLamports
+        floorLamports,
+        ...(options.commitment == null ? {} : { commitment: options.commitment })
       },
       runKeypairAirdrop
     )
@@ -397,14 +398,15 @@ export namespace SolanaFundingTool {
   ): Promise<void> {
     signal.throwIfAborted()
     const { publicKey } = createKeypair(ctx.config.dataPath, input.keypairName)
-    const current = BigInt(await ctx.solana.getLamports(publicKey))
+    const solana = input.commitment === SolanaClient.ConfirmationStatus.finalized ? ctx.finalizedSolana : ctx.solana
+    const current = BigInt(await solana.getLamports(publicKey))
     if (current >= input.floorLamports) return
-    const signature = await ctx.solana.connection.requestAirdrop(
+    const signature = await solana.connection.requestAirdrop(
       publicKey,
       Number(input.floorLamports - current)
     )
     await confirmSignature(
-      ctx.solana.connection,
+      solana.connection,
       signature,
       `SolanaFundingTool.planKeypairAirdrop ${input.keypairName}`
     )

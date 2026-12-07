@@ -84,6 +84,32 @@ describe("ClusterBuildDefaults — underwriting, syndication and the emergency s
     ])
   })
 
+  it("deploys the custody ledger with code and RAM but no admitted mints", async () => {
+    const cluster = await ClusterBuildDefaults.create(baseOptions())
+    const steps = collectStepNames(cluster.children)
+    expectInOrder(steps, [
+      "create-sysio.cust",
+      "deploy-msgch",
+      "deploy-andon",
+      "deploy-bond",
+      "deploy-cust",
+      "grant-sysio.msgch",
+      "grant-sysio.cust",
+      "fund-custody-account-ram",
+      "fund-custody-ledger-ram",
+      "bootstrap-epoch"
+    ])
+    expect(findPhase(cluster, "CustodyResources").steps.map(step => step.input)).toEqual([
+      expect.objectContaining({
+        account: "sysio.cust",
+        ramBytes: ClusterBuildDefaults.CustodyAccountRamBytes
+      }),
+      expect.objectContaining({ account: "sysio", ramBytes: expect.any(Number) })
+    ])
+    expect(steps).not.toContain("configure-custody")
+    expect(Constants.OPP_CONTRACT_PATHS["sysio.cust"]).toBe("contracts/sysio.cust")
+  })
+
   it.each([60, 300])(
     "refills each pair's buckets per second, one burst per %is consensus epoch of the cluster",
     async epochDurationSec => {
