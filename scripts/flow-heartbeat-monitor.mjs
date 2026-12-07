@@ -38,8 +38,8 @@
  *   5. opp-debugging artifacts   — total + per-direction `.metadata` counts + delta
  *   6. aggregate cluster log     — action-receipt top-3 + the TWO failure classes:
  *      FATAL (plugin/execution signatures that stop OPP circulation — bail on
- *      persistent growth) and NOISE (chain `assertion failure` gate rejections —
- *      counted + quoted, NEVER a bail).
+ *      persistent growth) and NOISE (chain `assertion failure` gate rejections
+ *      and reverted `eth_call` reads — counted + quoted, NEVER a bail).
  *
  * Epochs are depot-paced: a chain advances only once it is due — it has traffic
  * (`traffic_since`) and its `due_at` (the later of its epoch start plus its
@@ -260,6 +260,25 @@ const ProbeTimeout = "15s"
 /** Max characters quoted from the last NOISE line (keeps NOISE-TAIL one-line). */
 const NoiseTailMaxLength = 120
 
+/**
+ * Control characters (C0 and DEL) in a quoted log line. anvil appends a revert's
+ * raw data bytes to its `execution reverted: custom error 0x…:` line — mostly NUL
+ * — and one NUL on the monitor's stdout makes `grep` (and any line filter) treat
+ * the whole event stream as binary and swallow every later line.
+ */
+const ControlCharactersPattern = /[\u0000-\u001f\u007f]+/g
+
+/**
+ * A log line made safe to quote on the event stream: every run of control
+ * characters becomes one space.
+ *
+ * @param {string} line the log line (or part of one).
+ * @return {string} the line, printable and trimmed.
+ */
+export function quotableLine(line) {
+  return line.replace(ControlCharactersPattern, " ").trim()
+}
+
 /** FATAL lines quoted by FAIL-TAIL (rule self-check item 3: at least the last 2). */
 const FatalTailLines = 2
 
@@ -305,7 +324,8 @@ const UndecidedMark = "u"
 //   monitor bails on their PERSISTENT growth.
 //   NOISE — chain `assertion failure` rejections: the depot's own gates
 //   bouncing retrying/unscheduled crankers (duplicate deliver, stale nonce,
-//   not-in-active-group, ...). Counted + quoted, NEVER a bail — the liveness
+//   not-in-active-group, ...), and reverted `eth_call` reads (see
+//   ReadCallRequestPattern). Counted + quoted, NEVER a bail — the liveness
 //   probes (a due chain's epoch advance, opp delta while a chain is due,
 //   per-direction growth of due chains) are the gates.
 
@@ -356,6 +376,21 @@ const RegistrySyncLagPattern =
  */
 const NegativeTestRevertPattern =
   "MockYieldEmitter: externalEpochRef not monotonic"
+
+/**
+ * A reverted READ. anvil logs a failed `eth_call` as a `Request: EthCall(…)`
+ * line directly followed by `Error: Execution error: execution reverted: …`.
+ * A call changes no state — the deployer's probes during bootstrap, an
+ * explorer reading every view of a contract (`wex inspect`) — so its revert
+ * cannot stop OPP circulation: NOISE, never FATAL. Only the line directly
+ * after an `EthCall` request qualifies: a reverted write (`EstimateGas`, a sent
+ * transaction) and every plugin-tagged revert stay FATAL, and a freeze refusal
+ * keeps its own class (FATAL unless --expect-freeze).
+ */
+const ReadCallRequestPattern = String.raw`Request: EthCall\(`
+
+/** The failure line of a reverted read, from its revert reason on (what the NOISE tail quotes). */
+const ReadCallRevertPattern = "execution reverted.*"
 
 /** Exact freeze/recovery reasons, including raw Ethereum selectors. Longer
  * hex codes and containing identifiers do not match. These are only noise
@@ -1597,21 +1632,31 @@ export async function probeAggregateLog(clusterLogFile, expectFreeze = false) {
   const echoPattern = new RegExp(EchoWrapperExcludePattern)
   const noisePattern = new RegExp(NoiseSignaturePattern)
   const noiseTailPattern = new RegExp(`(?:${NoiseTailSourcePattern}).*`)
+  const readCallRequestPattern = new RegExp(ReadCallRequestPattern)
+  const readCallRevertPattern = new RegExp(ReadCallRevertPattern)
   const lines = createInterface({ input: fs.createReadStream(clusterLogFile), crlfDelay: Infinity })
+  let afterReadCallRequest = false
   for await (const line of lines) {
+    const readCallRevert = afterReadCallRequest ? line.match(readCallRevertPattern) : null
+    afterReadCallRequest = readCallRequestPattern.test(line)
     if (echoPattern.test(line)) continue
     const freeze = line.match(FreezeRefusalPattern)
+    if (readCallRevert != null && freeze == null) {
+      result.noiseCount++
+      result.noiseTail = quotableLine(readCallRevert[0]).slice(0, NoiseTailMaxLength)
+      continue
+    }
     const residual = expectFreeze ? line.replace(FreezeFailurePattern, "") : line
     if ((!expectFreeze && freeze != null) ||
         (fatalPattern.test(residual) && !fatalExcludePattern.test(residual))) {
       result.fatalCount++
-      result.fatalTail.push(line)
+      result.fatalTail.push(quotableLine(line))
       if (result.fatalTail.length > FatalTailLines) result.fatalTail.shift()
     }
     if (noisePattern.test(line) || (expectFreeze && freeze != null)) {
       result.noiseCount++
       const reason = expectFreeze && freeze != null ? freeze[0] : line.match(noiseTailPattern)?.[0]
-      if (reason != null) result.noiseTail = reason.slice(0, NoiseTailMaxLength)
+      if (reason != null) result.noiseTail = quotableLine(reason).slice(0, NoiseTailMaxLength)
     }
   }
   return result
