@@ -7,6 +7,7 @@ import { match, P } from "ts-pattern"
 
 import {
   DecodedValue,
+  ListSlots,
   TransactionStatus,
   type BalanceChange,
   type ClusterContract,
@@ -28,6 +29,30 @@ import type { ExplorerRendererBackend, RenderConfig } from "../RenderOptions.js"
 
 /** A `styleText` format. */
 type StyleFormat = Parameters<typeof styleText>[0]
+
+/** Which elements of a list print. */
+enum SlotDisplay {
+  /** Every element, as the list holds it. */
+  every = "every",
+  /** The used slots only, each marked with its position; the empty ones are counted ({@link ListSlots}). */
+  used = "used"
+}
+
+/** A list element as printed: the mark of its position (none when every element prints) and its value. */
+interface ShownElement {
+  /** `#<index> ` when empty slots were left out; otherwise empty. */
+  marker: string
+  /** The element's value. */
+  value: DecodedValue
+}
+
+/** A list as printed: the elements that print and how many empty slots were left out. */
+interface ShownList {
+  /** The elements that print, in order. */
+  elements: ShownElement[]
+  /** How many empty slots were left out. */
+  emptyCount: number
+}
 
 /** The style of each part of the text (external `node:util` style names). */
 const Styles = {
@@ -70,7 +95,8 @@ const Labels = {
   transaction: "transaction",
   on: "on",
   alsoDelivered: "also",
-  unresolved: "not followed"
+  unresolved: "not followed",
+  emptySlot: "empty slot"
 } as const
 
 /** Appended to a noun counting more than one. */
@@ -98,6 +124,8 @@ const DetailSeparator = " · "
 const Ellipsis = "…"
 /** The marker of a list item printed on its own line. */
 const ListMarker = "- "
+/** Marks a used slot's position when a list's empty slots are left out (`#3`). */
+const SlotMarker = "#"
 /** Arrow between a balance before and after. */
 const ChangeArrow = " → "
 /** The sign of a balance increase. */
@@ -113,7 +141,9 @@ const DateFieldPad = "0"
  * Text: a transaction as an indented tree — header, sender, fee and details,
  * then each call with its arguments, accounts, value, result, error, events and
  * nested calls, then balance changes. Values print in full unless a hex string
- * is longer than a 32-byte word (then shortened, unless `fullValues`).
+ * is longer than a 32-byte word (then shortened, unless `fullValues`). A
+ * contract's state prints the used slots of its lists only, each marked with its
+ * position and the empty ones counted, unless `emptySlots`.
  */
 export const TextExplorerRenderer: ExplorerRendererBackend = {
   format: OutputFormat.text,
@@ -352,18 +382,22 @@ function argumentLines(config: RenderConfig, args: DecodedArgument[]): string[] 
   })
 }
 
-/** A state entry: its kind, name and address, then its value or error. */
+/**
+ * A state entry: its kind, name and address, then its value or error. Its
+ * lists print their used slots only, unless `emptySlots` asks for every slot.
+ */
 function entryLines(config: RenderConfig, entry: StateEntry): string[] {
-  const head = [
+  const slots = config.emptySlots ? SlotDisplay.every : SlotDisplay.used,
+    head = [
       entry.kind,
       paint(config, Styles.function, entry.name),
       ...(entry.address != null ? [paint(config, Styles.muted, entry.address)] : [])
     ].join(ColumnGap),
-    text = entry.value != null ? labelledValue(config, entry.value, entry.label) : ""
+    text = entry.value != null ? labelledValue(config, entry.value, entry.label, slots) : ""
   return [
     ...(entry.value != null && text.length <= InlineWidth
       ? [`${head}${ColumnGap}${text}`]
-      : [head, ...indented(1, entry.value != null ? valueBlock(config, entry.value) : [])]),
+      : [head, ...indented(1, entry.value != null ? valueBlock(config, entry.value, slots) : [])]),
     ...(entry.error != null ? indented(1, errorLines(config, entry.error)) : [])
   ]
 }
@@ -403,47 +437,74 @@ function section(config: RenderConfig, title: string, lines: string[]): string[]
   return lines.length === 0 ? [] : [paint(config, Styles.heading, title), ...indented(1, lines)]
 }
 
-/** A value on one line. */
-function value(config: RenderConfig, decoded: DecodedValue): string {
+/** A value on one line; a list with empty slots left out ends with their count (`[#0 a, #4 b, 30 empty slots]`). */
+function value(config: RenderConfig, decoded: DecodedValue, slots = SlotDisplay.every): string {
   return match(decoded as unknown)
     .with(P.string, text => hex(config, text))
     .with(P.union(P.bigint, P.number, P.boolean), scalar => String(scalar))
-    .with(P.array(), list =>
-      `[${(list as DecodedValue[]).map(item => value(config, item)).join(ItemSeparator)}]`
-    )
+    .with(P.array(), list => {
+      const { elements, emptyCount } = shownList(list as DecodedValue[], slots)
+      return `[${[
+        ...elements.map(element => `${element.marker}${value(config, element.value, slots)}`),
+        ...(emptyCount > 0 ? [counted(emptyCount, Labels.emptySlot)] : [])
+      ].join(ItemSeparator)}]`
+    })
     .otherwise(record =>
       `{ ${Object.entries(record as Record<string, DecodedValue>)
-        .map(([name, member]) => `${name}: ${value(config, member)}`)
+        .map(([name, member]) => `${name}: ${value(config, member, slots)}`)
         .join(ItemSeparator)} }`
     )
 }
 
 /** A value on one line, its label first when it has one (as an address reads in a {@link reference}). */
-function labelledValue(config: RenderConfig, decoded: DecodedValue, label: string): string {
-  const text = value(config, decoded)
+function labelledValue(config: RenderConfig, decoded: DecodedValue, label: string, slots = SlotDisplay.every): string {
+  const text = value(config, decoded, slots)
   return label == null ? text : reference(config, { address: text, label })
 }
 
-/** A value over several lines: records one member per line, lists one item per line. */
-function valueBlock(config: RenderConfig, decoded: DecodedValue): string[] {
+/**
+ * A value over several lines: records one member per line, lists one item per
+ * line; a list with empty slots left out ends with their count.
+ */
+function valueBlock(config: RenderConfig, decoded: DecodedValue, slots = SlotDisplay.every): string[] {
   return match(decoded as unknown)
-    .with(P.array(), list =>
-      (list as DecodedValue[]).flatMap(item => {
-        const text = value(config, item)
-        return text.length <= InlineWidth
-          ? [`${ListMarker}${text}`]
-          : [ListMarker.trimEnd(), ...indented(1, valueBlock(config, item))]
-      })
-    )
+    .with(P.array(), list => {
+      const { elements, emptyCount } = shownList(list as DecodedValue[], slots)
+      return [
+        ...elements.flatMap(element => {
+          const text = value(config, element.value, slots)
+          return text.length <= InlineWidth
+            ? [`${ListMarker}${element.marker}${text}`]
+            : [`${ListMarker}${element.marker}`.trimEnd(), ...indented(1, valueBlock(config, element.value, slots))]
+        }),
+        ...(emptyCount > 0 ? [paint(config, Styles.muted, `(${counted(emptyCount, Labels.emptySlot)})`)] : [])
+      ]
+    })
     .with(P.when(isPlainObject), record =>
       Object.entries(record as Record<string, DecodedValue>).flatMap(([name, member]) => {
-        const text = value(config, member)
+        const text = value(config, member, slots)
         return text.length <= InlineWidth
           ? [`${name}: ${text}`]
-          : [`${name}:`, ...indented(1, valueBlock(config, member))]
+          : [`${name}:`, ...indented(1, valueBlock(config, member, slots))]
       })
     )
-    .otherwise(() => [value(config, decoded)])
+    .otherwise(() => [value(config, decoded, slots)])
+}
+
+/**
+ * The elements of a list that print: every one, or the used slots only (each
+ * marked with its position when any slot was left out).
+ */
+function shownList(list: DecodedValue[], slots: SlotDisplay): ShownList {
+  const used = match(slots)
+      .with(SlotDisplay.every, () => list.map((element, index) => ({ index, value: element })))
+      .with(SlotDisplay.used, () => ListSlots.used(list))
+      .exhaustive(),
+    emptyCount = list.length - used.length
+  return {
+    elements: used.map(slot => ({ marker: emptyCount > 0 ? `${SlotMarker}${slot.index} ` : "", value: slot.value })),
+    emptyCount
+  }
 }
 
 /** A string, shortening hex longer than a 32-byte word unless `fullValues`. */

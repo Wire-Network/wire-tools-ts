@@ -9,6 +9,7 @@ import {
   toGenericOptions,
   toOutputOptions,
   toStateOptions,
+  toStateOutputOptions,
   type GenericArgs,
   type GenericOptions,
   type OutputArgs,
@@ -77,7 +78,7 @@ export function applyStateArgs(builder: Argv): Argv {
 export function toStateCommandOptions(args: StateArgs, stdoutIsTTY: boolean): StateCommandOptions {
   return {
     connection: toGenericOptions(args),
-    output: toOutputOptions(args, stdoutIsTTY),
+    output: toStateOutputOptions(toOutputOptions(args, stdoutIsTTY), args),
     target: args.address,
     state: toStateOptions(args)
   }

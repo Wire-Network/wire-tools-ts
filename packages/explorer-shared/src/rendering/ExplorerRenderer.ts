@@ -13,7 +13,7 @@ import { TextExplorerRenderer } from "./renderers/TextExplorerRenderer.js"
  * @returns The default options.
  */
 export function createRenderDefaultOptions(): Partial<RenderOptions> {
-  return { color: false, fullValues: false, pretty: true }
+  return { color: false, fullValues: false, emptySlots: false, pretty: true }
 }
 
 /** ONE facade rendering explorer results in any {@link OutputFormat}; per-format backends are private. */
@@ -66,7 +66,6 @@ export namespace ExplorerRenderer {
     return backendFor(format).contracts(contracts, resolve(options))
   }
 
-  /** Options over their defaults. */
   /**
    * Render a transaction followed through OPP (`wex trace --follow`).
    *
@@ -79,6 +78,7 @@ export namespace ExplorerRenderer {
     return backendFor(format).trace(trace, resolve(options))
   }
 
+  /** Options over their defaults. */
   function resolve(options: RenderOptions): RenderConfig {
     return defaults({ ...options }, createRenderDefaultOptions()) as RenderConfig
   }

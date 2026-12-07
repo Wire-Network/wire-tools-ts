@@ -21,6 +21,7 @@ import {
   toClusterPath,
   toScanOptions,
   toStateOptions,
+  toStateOutputOptions,
   toStreamOutputOptions,
   toStreamText,
   toTimeWindowOptions,
@@ -95,7 +96,7 @@ export function toInspectCommandOptions(args: InspectArgs, stdoutIsTTY: boolean)
   return {
     clusterPath: toClusterPath(args),
     contract: args.contract,
-    output: toStreamOutputOptions(args, stdoutIsTTY),
+    output: toStateOutputOptions(toStreamOutputOptions(args, stdoutIsTTY), args),
     state: toStateOptions(args),
     window: Object.values(window).some(spelling => spelling != null) ? window : undefined,
     activity: toScanOptions(args)

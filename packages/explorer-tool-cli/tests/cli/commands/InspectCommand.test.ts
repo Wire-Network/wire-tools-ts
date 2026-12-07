@@ -21,7 +21,9 @@ describe("InspectCommand", () => {
     const { argv, options, examples } = createYargsRecorder()
     applyInspectArgs(argv)
     expect(options.get("contract")).toMatchObject({ type: "string" })
-    expect(["cluster-path", "call", "table", "limit", "from", "for", "direct-only", "json"].every(flag => options.has(flag))).toBe(true)
+    expect(
+      ["cluster-path", "call", "table", "limit", "empty-slots", "from", "for", "direct-only", "json"].every(flag => options.has(flag))
+    ).toBe(true)
     ;(createInspectCommand(createTestContext(createFakeInspector()).context).builder as (builder: typeof argv) => unknown)(argv)
     expect(examples).toEqual(InspectCommandExamples)
     expect(InspectCommandExamples.every(([line]) => line.startsWith("$0 inspect "))).toBe(true)
@@ -31,11 +33,14 @@ describe("InspectCommand", () => {
     expect(toInspectCommandOptions({ clusterPath: "/tmp/cluster", contract: "Pool", call: "epoch()" }, false)).toEqual({
       clusterPath: "/tmp/cluster",
       contract: "Pool",
-      output: { format: OutputFormat.text, render: { color: false, fullValues: false, pretty: false } },
+      output: { format: OutputFormat.text, render: { color: false, fullValues: false, pretty: false, emptySlots: false } },
       state: { call: "epoch()" },
       window: undefined,
       activity: { directOnly: undefined, includeOnblock: undefined, pollIntervalMs: undefined }
     })
+    expect(
+      toInspectCommandOptions({ clusterPath: "/tmp/cluster", contract: "Pool", emptySlots: true }, false).output.render.emptySlots
+    ).toBe(true)
     expect(toInspectCommandOptions({ clusterPath: "/tmp/cluster", contract: "Pool", for: "2m" }, false).window).toEqual({
       from: undefined,
       to: undefined,

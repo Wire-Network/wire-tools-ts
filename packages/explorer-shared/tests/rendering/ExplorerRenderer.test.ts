@@ -4,6 +4,7 @@ import {
   CallKind,
   createRenderDefaultOptions,
   ExplorerRenderer,
+  ListSlots,
   OutputFormat,
   StateEntryKind,
   TransactionStatus,
@@ -117,6 +118,42 @@ function createState(): ContractState {
   }
 }
 
+/** A Solana public key in use. */
+const UsedKey = "E1B6jnLZKtUqooc8ZriNUp28qvTvbUmz5jrToGXMXaMq"
+
+/**
+ * A program account with fixed-capacity lists: an 8-slot roster using slots 0
+ * and 2, a member list using slot 0, a list with every slot empty, and a list
+ * with none empty.
+ */
+function createSlotState(): ContractState {
+  const vacant = () => ({ account: "", key: ListSlots.ZeroSolanaAddress, status: 0 })
+  return {
+    chain: ChainKind.SVM,
+    target: { address: "liqsol" },
+    block: 7,
+    entries: [
+      {
+        kind: StateEntryKind.account,
+        name: "Registry",
+        address: "8kGD",
+        value: {
+          count: 2,
+          operators: [
+            { account: "batchop.a", key: UsedKey, status: 3 },
+            vacant(),
+            { account: "batchop.b", key: UsedKey, status: 3 },
+            ...Array.from({ length: 5 }, vacant)
+          ],
+          members: [UsedKey, ListSlots.ZeroSolanaAddress, ListSlots.ZeroSolanaAddress],
+          unused: [0n, 0n, 0n],
+          epochs: [1, 2]
+        }
+      }
+    ]
+  }
+}
+
 describe("ExplorerRenderer", () => {
   describe("text", () => {
     it("renders a transaction as an indented tree", () => {
@@ -194,6 +231,41 @@ describe("ExplorerRenderer", () => {
       const state = { ...createState(), target: { address: "sysio.token", label: "sysio.token" }, entries: [] }
       expect(ExplorerRenderer.state(OutputFormat.text, state)).toBe("WIRE sysio.token  block 40")
     })
+
+    it("prints a state list's used slots, each with its position, and counts the empty ones", () => {
+      expect(ExplorerRenderer.state(OutputFormat.text, createSlotState()).split("\n")).toEqual([
+        "SVM liqsol  block 7",
+        "  account  Registry  8kGD",
+        "    count: 2",
+        "    operators:",
+        `      - #0 { account: batchop.a, key: ${UsedKey}, status: 3 }`,
+        `      - #2 { account: batchop.b, key: ${UsedKey}, status: 3 }`,
+        "      (6 empty slots)",
+        `    members: [#0 ${UsedKey}, 2 empty slots]`,
+        "    unused: [3 empty slots]",
+        "    epochs: [1, 2]"
+      ])
+    })
+
+    it("prints every slot when asked for empty slots", () => {
+      const lines = ExplorerRenderer.state(OutputFormat.text, createSlotState(), { emptySlots: true }).split("\n")
+      expect(lines.filter(line => line.includes("account: "))).toHaveLength(8)
+      expect(lines).toContain(`      - { account: , key: ${ListSlots.ZeroSolanaAddress}, status: 0 }`)
+      expect(lines.slice(lines.indexOf("    members:") + 1, lines.indexOf("    members:") + 4)).toEqual([
+        `      - ${UsedKey}`,
+        `      - ${ListSlots.ZeroSolanaAddress}`,
+        `      - ${ListSlots.ZeroSolanaAddress}`
+      ])
+      expect(lines).toContain("    unused: [0, 0, 0]")
+      expect(lines.join("\n")).not.toContain("empty slot")
+    })
+
+    it("prints every element of a transaction's lists", () => {
+      const transaction = createTransaction(),
+        [root] = transaction.calls
+      transaction.calls = [{ ...root, arguments: [{ name: "amounts", type: "uint256[]", value: [0n, 0n, 5n] }] }]
+      expect(ExplorerRenderer.transaction(OutputFormat.text, transaction)).toContain("      amounts  uint256[]  [0, 0, 5]")
+    })
   })
 
   describe("json", () => {
@@ -212,6 +284,12 @@ describe("ExplorerRenderer", () => {
         },
         parsed = JSON.parse(ExplorerRenderer.state(OutputFormat.json, state))
       expect(parsed.entries[0]).toEqual({ kind: "view", name: "owner", value: Pool, label: "SyndicationPool" })
+    })
+
+    it("keeps every slot of a state's lists", () => {
+      const parsed = JSON.parse(ExplorerRenderer.state(OutputFormat.json, createSlotState()))
+      expect(parsed.entries[0].value.operators).toHaveLength(8)
+      expect(parsed.entries[0].value.unused).toEqual(["0", "0", "0"])
     })
 
     it("indents unless asked for one line", () => {
@@ -355,7 +433,7 @@ describe("ExplorerRenderer", () => {
     })
   })
 
-  it("defaults to plain, shortened, indented output", () => {
-    expect(createRenderDefaultOptions()).toEqual({ color: false, fullValues: false, pretty: true })
+  it("defaults to plain, shortened, used-slot, indented output", () => {
+    expect(createRenderDefaultOptions()).toEqual({ color: false, fullValues: false, emptySlots: false, pretty: true })
   })
 })

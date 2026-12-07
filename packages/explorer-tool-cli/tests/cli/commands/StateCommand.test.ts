@@ -32,7 +32,7 @@ describe("StateCommand", () => {
     const { argv, options } = createYargsRecorder()
     applyStateArgs(argv)
     expect(options.get("address")).toMatchObject({ type: "string", demandOption: true })
-    expect([...StateOptionKeys].every(key => options.has(key))).toBe(true)
+    expect([...StateOptionKeys, "empty-slots"].every(key => options.has(key))).toBe(true)
     expect(options.has("rpc") && options.has("json")).toBe(true)
   })
 
@@ -51,10 +51,13 @@ describe("StateCommand", () => {
       )
     ).toEqual({
       connection: { chain: ChainKind.EVM, endpoint: "http://anvil", interfaceFiles: [{ file: "Pool.json" }] },
-      output: { format: OutputFormat.json, render: { color: false, fullValues: false } },
+      output: { format: OutputFormat.json, render: { color: false, fullValues: false, emptySlots: false } },
       target: Pool,
       state: { call: "epoch()" }
     })
+    expect(
+      toStateCommandOptions({ chain: "EVM", rpc: "http://anvil", address: Pool, emptySlots: true }, false).output.render.emptySlots
+    ).toBe(true)
   })
 
   it("reads the target with its ABI bound, writes the state and closes the inspector", async () => {

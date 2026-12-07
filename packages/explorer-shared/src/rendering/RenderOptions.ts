@@ -7,6 +7,13 @@ export interface RenderOptions {
   color?: boolean
   /** Text: print long byte values in full instead of shortened. */
   fullValues?: boolean
+  /**
+   * Text: print every slot of the lists in a contract's state, empty ones
+   * included. Otherwise only the used slots print, each with its position, and
+   * the empty ones are counted (`ListSlots` defines empty). Transactions and JSON always
+   * carry every element.
+   */
+  emptySlots?: boolean
   /** JSON: indent each document; otherwise one document per line. */
   pretty?: boolean
 }

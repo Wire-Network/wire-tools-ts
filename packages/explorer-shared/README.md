@@ -117,7 +117,13 @@ two of the three:
 
 - `OutputFormat.text`: an indented tree with labelled addresses and formatted amounts.
   Hex longer than a 32-byte word is shortened unless `fullValues`; `color` adds terminal
-  colours.
+  colours. A contract's state prints only the used slots of its lists, each marked with
+  its position (`#3`), and counts the empty ones, unless `emptySlots`. `ListSlots`
+  decides which slots are empty: `ListSlots.isBlank` (zero, `false`, empty, all-zero
+  bytes or an all-zero address, or a record or list of those) and `ListSlots.used` (the
+  slots left after the blanks and a trailing run of at least
+  `ListSlots.MinimumFillerRun` identical records, the way a program fills unused slots
+  with a sentinel). Transactions print every element.
 - `OutputFormat.json`: the same model with bigints as decimal strings and the chain by
   name. This is the contract a visual app reads.
 

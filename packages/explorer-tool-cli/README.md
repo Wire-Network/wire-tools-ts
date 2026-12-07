@@ -96,6 +96,40 @@ wex state --chain WIRE --rpc http://127.0.0.1:8888 \
 | `--account <pubkey>` | SVM | Decode one account instead of every account the program owns. |
 | `--table` / `--scope` | WIRE | Read one table (scope defaults to the contract account). |
 | `--limit <n>` | SVM, WIRE | At most this many accounts per type, or rows per table. |
+| `--empty-slots` | all | Print every slot of the state's lists, empty ones included. |
+
+Contract storage often keeps fixed-capacity lists: an operator roster, a message
+buffer's descriptors, a validator list with room for 200. In text, `state` prints only
+the used slots of a list, each marked with its position, and counts the empty ones. From
+`wex inspect liqsol_core --limit 2` on a `flow-ethereum-round-trip` cluster, which prints
+278 lines this way and 4,254 with `--empty-slots`:
+
+```
+  account  OperatorRegistry  8kGDyYZ9pACv4cyCDjyHoLfkTEhaVAPccPaJQLrkUBNW
+    …
+    operators:
+      - #0
+        wire_name: 4157533645205143552
+        sol_address: 2Ejf2Ec7tXn1CAmyD3ztz9spd3kXMx8b1LE4eWY5FWK4
+        role: 2
+        status: 3
+        slashed_at: 0
+        terminated_at: 0
+      (127 empty slots)
+    groups:
+      - #0 { members: [#0 2Ejf2Ec7tXn1CAmyD3ztz9spd3kXMx8b1LE4eWY5FWK4, 15 empty slots], member_count: 1 }
+      (7 empty slots)
+  …
+  account  ValidatorList  9UGknVgoyEMUrsNhA9WNmYGnHAyLdSRM2uHV7ExZ4vGc
+    …
+    validators: [200 empty slots]
+```
+
+A slot is empty when it is blank (zero, `false`, empty, all-zero bytes or an all-zero
+address, or a record of those), or when it belongs to a run of three or more identical
+records ending the list: that is how a program marks unused slots with a sentinel value
+(a `ValidatorList` slot's `registry_index: 65535`). A list with no empty slot prints as
+it is. `--empty-slots` prints every slot; `--json` always holds every slot.
 
 ### `wex history` — transactions in a time window
 
@@ -234,7 +268,7 @@ wex inspect sysio.epoch -d /tmp/wire-cluster --table epochstate --from -10m --to
 ```
 
 `inspect` prints the contract's current state, as `state` would. It takes the same
-`--call`, `--account`, `--table`, `--scope` and `--limit` flags. When a window is given,
+`--call`, `--account`, `--table`, `--scope`, `--limit` and `--empty-slots` flags. When a window is given,
 the contract's decoded transactions in it follow the state.
 
 ### `wex trace` — one transaction, any chain

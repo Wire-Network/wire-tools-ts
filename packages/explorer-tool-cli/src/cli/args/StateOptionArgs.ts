@@ -2,14 +2,19 @@ import type { StateOptions } from "@wireio/explorer-shared"
 import { pick } from "lodash"
 import type { Argv } from "yargs"
 
-/** Parsed flags that choose what of a contract's state to read. */
-export interface StateOptionArgs extends StateOptions {}
+import type { OutputOptions } from "./OutputArgs.js"
+
+/** Parsed flags that choose what of a contract's state to read, and how its lists print. */
+export interface StateOptionArgs extends StateOptions {
+  /** `--empty-slots`: print every slot of the state's lists, empty ones included (text). */
+  emptySlots?: boolean
+}
 
 /** The {@link StateOptions} members the state flags carry. */
 export const StateOptionKeys = ["call", "account", "table", "scope", "limit"] as const
 
 /**
- * Register the flags that choose what of a contract's state to read.
+ * Register the flags that choose what of a contract's state to read, and how its lists print.
  * @param builder - The command's yargs builder.
  * @returns The builder.
  */
@@ -23,6 +28,10 @@ export function applyStateOptionArgs(builder: Argv): Argv {
     .option("table", { type: "string", describe: "WIRE: read this one table instead of every table" })
     .option("scope", { type: "string", describe: "WIRE: the table scope (default: the contract account)" })
     .option("limit", { type: "number", describe: "at most this many rows per WIRE table / accounts per SVM type" })
+    .option("empty-slots", {
+      type: "boolean",
+      describe: "print every slot of the state's lists, empty ones included (default: used slots only; JSON holds every slot)"
+    })
 }
 
 /**
@@ -32,4 +41,16 @@ export function applyStateOptionArgs(builder: Argv): Argv {
  */
 export function toStateOptions(args: StateOptionArgs): StateOptions {
   return pick(args, StateOptionKeys)
+}
+
+/**
+ * The output of a command that prints a contract's state: `output`, with the
+ * state's lists printing every slot when `--empty-slots` asks for it.
+ * @param output - The command's output options.
+ * @param args - The parsed state flags.
+ * @returns The output options with the empty-slot choice.
+ */
+export function toStateOutputOptions(output: OutputOptions, args: StateOptionArgs): OutputOptions {
+  const { emptySlots = false } = args
+  return { ...output, render: { ...output.render, emptySlots } }
 }
