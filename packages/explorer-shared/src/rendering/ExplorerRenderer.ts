@@ -1,7 +1,8 @@
 import { defaults } from "lodash"
 import { match } from "ts-pattern"
 
-import type { ClusterContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type { RegisteredContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type { LiqEthCapture } from "../staking/index.js"
 import { OutputFormat } from "./OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig, RenderOptions } from "./RenderOptions.js"
 import { JsonExplorerRenderer } from "./renderers/JsonExplorerRenderer.js"
@@ -60,7 +61,7 @@ export namespace ExplorerRenderer {
    */
   export function contracts(
     format: OutputFormat,
-    contracts: ClusterContract[],
+    contracts: RegisteredContract[],
     options: RenderOptions = {}
   ): string {
     return backendFor(format).contracts(contracts, resolve(options))
@@ -76,6 +77,18 @@ export namespace ExplorerRenderer {
    */
   export function trace(format: OutputFormat, trace: OppTrace, options: RenderOptions = {}): string {
     return backendFor(format).trace(trace, resolve(options))
+  }
+
+  /**
+   * Render what a liqETH capture wrote.
+   *
+   * @param format - The output format.
+   * @param manifest - The capture's manifest.
+   * @param options - How to render.
+   * @returns The rendered text.
+   */
+  export function capture(format: OutputFormat, manifest: LiqEthCapture.Manifest, options: RenderOptions = {}): string {
+    return backendFor(format).capture(manifest, resolve(options))
   }
 
   /** Options over their defaults. */

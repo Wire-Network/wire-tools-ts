@@ -14,8 +14,32 @@ import {
   WireClient
 } from "@wireio/cluster-tool"
 import type { ClusterConfig } from "@wireio/cluster-tool-shared"
+import { ContractRegistry, InterfaceResolver, type RegisteredContract } from "@wireio/explorer-shared"
+import { ChainKind } from "@wireio/opp-typescript-models"
 import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { ethers } from "ethers"
+
+/** A registry over fixed contracts and interfaces, its Ethereum node at {@link FixedRegistry.Endpoint}. */
+export class FixedRegistry extends ContractRegistry {
+  /**
+   * @param contracts - The contracts.
+   * @param answering - The chains whose node answers.
+   * @param interfaces - The interfaces and labels.
+   */
+  constructor(contracts: RegisteredContract[], answering: ChainKind[], interfaces = new InterfaceResolver()) {
+    super(contracts, interfaces, new Map([[ChainKind.EVM, FixedRegistry.Endpoint]]), new Set(answering))
+  }
+
+  /** The node plainly: `the test <chain> node`. */
+  describeNode(chain: ChainKind): string {
+    return `the test ${ChainKind[chain]} node`
+  }
+}
+
+export namespace FixedRegistry {
+  /** The Ethereum endpoint (a host-only URL nothing dials). */
+  export const Endpoint = "https://node.example/rpc"
+}
 
 /** The pool proxy, recorded as `Pool` and `PoolV2`. */
 export const PoolAddress = ethers.getAddress("0x5fbdb2315678afecb367f032d93f642f64180aa3")

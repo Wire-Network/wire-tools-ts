@@ -1,5 +1,6 @@
 export * from "./ClusterArgs.js"
 export * from "./GenericArgs.js"
+export * from "./NetworkArgs.js"
 export * from "./OutputArgs.js"
 export * from "./ScanArgs.js"
 export * from "./StateOptionArgs.js"

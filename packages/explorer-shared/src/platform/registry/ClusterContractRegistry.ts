@@ -5,9 +5,10 @@ import type { ClusterConfig } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
 
-import { AddressBook, InterfaceResolver } from "../../interfaces/index.js"
-import type { ClusterContract } from "../../model/index.js"
+import { InterfaceResolver } from "../../interfaces/index.js"
+import type { RegisteredContract } from "../../model/index.js"
 import { ClusterContractDiscovery } from "./ClusterContractDiscovery.js"
+import { ContractRegistry } from "./ContractRegistry.js"
 
 const log = getLogger(__filename)
 
@@ -16,7 +17,7 @@ const log = getLogger(__filename)
  * decode them, the labels that name them, and each chain's endpoint — read
  * from the cluster directory a `wire-cluster-tool create` (or a flow) leaves.
  */
-export class ClusterContractRegistry {
+export class ClusterContractRegistry extends ContractRegistry {
   /**
    * @param config - The cluster's configuration.
    * @param contracts - Every contract, Ethereum first, then Solana, then WIRE.
@@ -26,11 +27,13 @@ export class ClusterContractRegistry {
    */
   private constructor(
     readonly config: ClusterConfig,
-    readonly contracts: ClusterContract[],
-    readonly interfaces: InterfaceResolver,
-    private readonly endpoints: ReadonlyMap<ChainKind, string>,
-    private readonly answering: ReadonlySet<ChainKind>
-  ) {}
+    contracts: RegisteredContract[],
+    interfaces: InterfaceResolver,
+    endpoints: ReadonlyMap<ChainKind, string>,
+    answering: ReadonlySet<ChainKind>
+  ) {
+    super(contracts, interfaces, endpoints, answering)
+  }
 
   /**
    * Read the contracts of the cluster in a directory.
@@ -87,7 +90,7 @@ export class ClusterContractRegistry {
         ),
         answering.has(ChainKind.WIRE) ? ClusterContractDiscovery.readLinkedWallets(config) : []
       ]),
-      interfaces = discovered.reduce(ClusterContractRegistry.register, new InterfaceResolver())
+      interfaces = discovered.reduce(ContractRegistry.register, new InterfaceResolver())
     linkedWallets.forEach(({ chain, address, label }) => interfaces.addressBook.setDefault(chain, address, label))
     return new ClusterContractRegistry(
       config,
@@ -99,49 +102,13 @@ export class ClusterContractRegistry {
   }
 
   /**
-   * The RPC endpoint of a chain to read.
-   *
-   * @param chain - `EVM`, `SVM` or `WIRE`.
-   * @returns The endpoint URL.
-   * @throws When the chain's node did not answer when the registry was read.
-   */
-  assertEndpoint(chain: ChainKind): string {
-    const endpoint = this.endpoints.get(chain)
-    if (!this.answering.has(chain)) {
-      throw new Error(`${ClusterContractRegistry.describeNode(chain, endpoint)} does not answer`)
-    }
-    return endpoint
-  }
-
-  /**
-   * The contracts of one chain.
+   * How messages name one of the cluster's nodes.
    *
    * @param chain - The chain.
-   * @returns Its contracts.
+   * @returns `the cluster's <chain> node (<endpoint>)`.
    */
-  ofChain(chain: ChainKind): ClusterContract[] {
-    return this.contracts.filter(contract => contract.chain === chain)
-  }
-
-  /**
-   * The contracts a name or address refers to: an exact address, else a label
-   * or alias, compared without case.
-   *
-   * @param query - A label (`OPPInbound`, `liqsol_core`, `sysio.msgch`), an alias (`LiqEthTokenV4`) or an address.
-   * @returns The matches; more than one when a name is used on several chains.
-   */
-  find(query: string): ClusterContract[] {
-    const lowered = query.toLowerCase(),
-      byAddress = this.contracts.filter(
-        contract => AddressBook.normalize(contract.chain, contract.address) === AddressBook.normalize(contract.chain, query)
-      )
-    return byAddress.length > 0
-      ? byAddress
-      : this.contracts.filter(
-          contract =>
-            contract.label.toLowerCase() === lowered ||
-            contract.aliases.some(alias => alias.toLowerCase() === lowered)
-        )
+  describeNode(chain: ChainKind): string {
+    return ClusterContractRegistry.describeNode(chain, this.endpoints.get(chain))
   }
 }
 
@@ -188,37 +155,5 @@ export namespace ClusterContractRegistry {
    */
   export function describeNode(chain: ChainKind, endpoint: string): string {
     return `the cluster's ${ChainKind[chain]} node (${endpoint})`
-  }
-
-  /**
-   * Add one chain's contracts to a resolver: each contract's label and
-   * interface, then the chain's other labels (a recorded contract name wins
-   * over them), then each proxy's implementation bound to the proxy's
-   * interface, so the implementation's `DELEGATECALL` frames decode with the
-   * artifact matched to its code.
-   *
-   * @param resolver - The resolver.
-   * @param chainContracts - The chain's discovered contracts and labels.
-   * @returns The resolver.
-   */
-  export function register(
-    resolver: InterfaceResolver,
-    chainContracts: ClusterContractDiscovery.ChainContracts
-  ): InterfaceResolver {
-    const { contracts, labels } = chainContracts
-    contracts.forEach(({ contract, contractInterface }) => {
-      resolver.addressBook.set(contract.chain, contract.address, contract.label)
-      if (contractInterface != null) resolver.add(contractInterface, contract.address)
-    })
-    labels.forEach(({ chain, address, label }) => resolver.addressBook.setDefault(chain, address, label))
-    contracts
-      .filter(
-        ({ contract, contractInterface }) =>
-          contractInterface != null &&
-          contract.implementation != null &&
-          resolver.forAddress(contract.chain, contract.implementation) == null
-      )
-      .forEach(({ contract, contractInterface }) => resolver.bind(contractInterface, contract.implementation))
-    return resolver
   }
 }

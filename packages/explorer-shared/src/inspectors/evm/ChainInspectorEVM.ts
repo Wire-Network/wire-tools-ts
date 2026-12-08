@@ -49,7 +49,8 @@ export class ChainInspectorEVM implements ChainInspector {
   readonly chain = ChainKind.EVM
   /** The interfaces and labels decoding uses. */
   readonly interfaces: InterfaceResolver
-  private readonly provider: ethers.JsonRpcProvider
+  /** The node's provider, shared by every read (closed by {@link close}). */
+  readonly provider: ethers.JsonRpcProvider
   private traceUnsupported = false
 
   /**
@@ -79,7 +80,7 @@ export class ChainInspectorEVM implements ChainInspector {
       contractInterface != null,
       `ChainInspectorEVM: no ABI for ${target} — give one with --abi`
     )
-    const block = await this.provider.getBlockNumber(),
+    const { block = await this.provider.getBlockNumber() } = options,
       fragments =
         options.call != null
           ? [ChainInspectorEVM.assertFunction(contractInterface, options.call)]
@@ -102,6 +103,30 @@ export class ChainInspectorEVM implements ChainInspector {
       block,
       entries
     })
+  }
+
+  /**
+   * One view function's result, with typed arguments, at a block: the entry
+   * {@link state} reads for `--call`, without spelling the call as text.
+   *
+   * @param target - The contract address (its interface must be bound).
+   * @param name - The function's name.
+   * @param callArguments - The arguments, as ethers encodes them (numbers as bigints or decimal strings).
+   * @param block - The block to read at.
+   * @returns The entry: the value, or the decoded revert.
+   * @throws When no interface is bound to the address, or it has no function of that name taking that many arguments.
+   */
+  async readFunction(target: string, name: string, callArguments: unknown[], block: number): Promise<StateEntry> {
+    const contractInterface = this.interfaces.forAddress(ChainKind.EVM, target)
+    Assert.ok(contractInterface != null, `ChainInspectorEVM: no ABI for ${target}`)
+    const fragment = ChainInspectorEVM.assertFunctionArity(contractInterface, name, callArguments.length),
+      entry = await this.readView(contractInterface, target, fragment, callArguments, block)
+    return this.interfaces.addressBook.labelState({
+      chain: ChainKind.EVM,
+      target: this.reference(target),
+      block,
+      entries: [entry]
+    }).entries[0]
   }
 
   /** @inheritDoc */
@@ -173,10 +198,10 @@ export class ChainInspectorEVM implements ChainInspector {
       .send(ChainInspectorEVM.TraceMethod, [hash, ChainInspectorEVM.CallTracerOptions])
       .then(frame => frame as ChainInspectorEVM.CallFrame)
       .catch(error => {
+        const message = `[explorer] ${ChainInspectorEVM.TraceMethod} unavailable (${error instanceof Error ? error.message : String(error)}); decoding from receipts only`
+        if (this.traceUnsupported) log.debug(message)
+        else log.warn(message)
         this.traceUnsupported = true
-        log.warn(
-          `[explorer] ${ChainInspectorEVM.TraceMethod} unavailable (${error instanceof Error ? error.message : String(error)}); decoding from receipts only`
-        )
         return undefined
       })
   }
@@ -418,8 +443,14 @@ export class ChainInspectorEVM implements ChainInspector {
     ])
   }
 
-  /** An event decoded by its emitter's interface, else any interface with its topic. */
-  private decodeLog(entry: ChainInspectorEVM.LogEntry): DecodedEvent {
+  /**
+   * One event log decoded with the emitter's interface, else any interface
+   * whose event matches its topics and data.
+   *
+   * @param entry - The log.
+   * @returns The decoded event; `<unknown event>` with its raw topics and data when none matches.
+   */
+  decodeLog(entry: ChainInspectorEVM.LogEntry): DecodedEvent {
     const [topic] = entry.topics,
       emitter = this.reference(entry.address),
       found = this.interfaces
@@ -970,17 +1001,50 @@ export namespace ChainInspectorEVM {
     contractInterface: ContractInterfaceEVM,
     call: string
   ): ethers.FunctionFragment {
-    const { name, arguments: spelled } = parseCall(call),
-      candidates: ethers.FunctionFragment[] = []
-    contractInterface.abi.forEachFunction(fragment => {
-      if (fragment.name === name && fragment.inputs.length === spelled.length)
-        candidates.push(fragment)
-    })
+    const { name, arguments: spelled } = parseCall(call)
+    return assertFunctionArity(contractInterface, name, spelled.length)
+  }
+
+  /**
+   * The one function of an interface with a name and argument count.
+   *
+   * @param contractInterface - The interface.
+   * @param name - The function's name.
+   * @param arity - How many arguments it takes.
+   * @returns The function.
+   * @throws Unless exactly one function matches.
+   */
+  export function assertFunctionArity(
+    contractInterface: ContractInterfaceEVM,
+    name: string,
+    arity: number
+  ): ethers.FunctionFragment {
+    const candidates = functionsOf(contractInterface, name, arity)
     Assert.ok(
       candidates.length === 1,
-      `ChainInspectorEVM: ${contractInterface.name} has ${candidates.length} functions ${name} taking ${spelled.length} argument(s)`
+      `ChainInspectorEVM: ${contractInterface.name} has ${candidates.length} functions ${name} taking ${arity} argument(s)`
     )
     return candidates[0]
+  }
+
+  /**
+   * Whether an interface has a function with a name and argument count.
+   *
+   * @param contractInterface - The interface.
+   * @param name - The function's name.
+   * @param arity - How many arguments it takes.
+   * @returns `true` when one does.
+   */
+  export function hasFunction(contractInterface: ContractInterfaceEVM, name: string, arity: number): boolean {
+    return functionsOf(contractInterface, name, arity).length > 0
+  }
+
+  /** An interface's functions with a name and argument count. */
+  function functionsOf(contractInterface: ContractInterfaceEVM, name: string, arity: number): ethers.FunctionFragment[] {
+    return contractInterface.abi.fragments.filter(
+      (fragment): fragment is ethers.FunctionFragment =>
+        ethers.FunctionFragment.isFragment(fragment) && fragment.name === name && fragment.inputs.length === arity
+    )
   }
 
   /**

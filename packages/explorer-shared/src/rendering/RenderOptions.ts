@@ -1,4 +1,5 @@
-import type { ClusterContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type { RegisteredContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type { LiqEthCapture } from "../staking/index.js"
 import type { OutputFormat } from "./OutputFormat.js"
 
 /** How to render. */
@@ -47,7 +48,7 @@ export interface ExplorerRendererBackend {
    * @param config - Resolved options.
    * @returns The text.
    */
-  contracts(contracts: ClusterContract[], config: RenderConfig): string
+  contracts(contracts: RegisteredContract[], config: RenderConfig): string
   /**
    * Render a transaction followed through OPP.
    * @param trace - The transaction and its hops.
@@ -55,4 +56,11 @@ export interface ExplorerRendererBackend {
    * @returns The text.
    */
   trace(trace: OppTrace, config: RenderConfig): string
+  /**
+   * Render what a liqETH capture wrote.
+   * @param manifest - The capture's manifest.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  capture(manifest: LiqEthCapture.Manifest, config: RenderConfig): string
 }

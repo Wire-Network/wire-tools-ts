@@ -1,4 +1,4 @@
-import { ChainInspector, ClusterContractRegistry, InterfaceResolver } from "@wireio/explorer-shared"
+import { ChainInspector, ClusterContractRegistry, InterfaceResolver, NetworkContractRegistry } from "@wireio/explorer-shared"
 import {
   createExplorerContextDefaultOptions,
   ExplorerContext,
@@ -15,6 +15,7 @@ describe("ExplorerContext", () => {
     const options = createExplorerContextDefaultOptions()
     expect(options.createInspector).toBe(ChainInspector.create)
     expect(options.createRegistry).toBe(ClusterContractRegistry.create)
+    expect(options.createNetworkRegistry).toBe(NetworkContractRegistry.create)
     expect(typeof options.write).toBe("function")
     expect(typeof options.stdoutIsTTY).toBe("boolean")
     expect(new ExplorerContext().exitCode).toBe(ExplorerExitCode.success)
@@ -28,6 +29,14 @@ describe("ExplorerContext", () => {
     expect(written).toEqual(["hello"])
     expect(context.createInspector(ChainKind.EVM, "http://node", interfaces)).toBe(inspector)
     expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, { endpoint: "http://node", interfaces })
+  })
+
+  it("reads a network profile through its registry factory, with the run's environment", async () => {
+    const { context, createNetworkRegistry, networkRegistry } = createTestContext(createFakeInspector()),
+      network = { name: "test-net", profile: { ethereum: { chainId: 1, rpc: { url: "https://rpc.example" }, beacon: [], addressBook: "/book.json", deployBlock: 0, labels: {} } } },
+      environment = { WEX_TEST: "1" }
+    await expect(context.createNetworkRegistry(network, environment)).resolves.toBe(networkRegistry)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(network, environment)
   })
 
   it("reads a cluster through its registry factory", async () => {

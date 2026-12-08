@@ -53,6 +53,8 @@ command's flags with worked examples.
 - **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
   cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
   and the three nodes itself.
+- **Staking views** (`staking capture`) read a liqETH deployment on a live Ethereum network
+  (mainnet, hoodi) or a local cluster's anvil. You name a network profile with `-n`.
 
 ## Generic commands
 
@@ -316,6 +318,86 @@ Envelopes are matched by the sha256 of their bytes, the key the cluster's OPP st
 (`<cluster>/data/opp-debugging/`) files them under. An attestation the store holds no
 envelope for is listed under `not followed` with the reason.
 
+## Staking views
+
+The `wex staking` views read a network's liqETH deployment: its contracts, validator
+keys, operators, yield rounds and withdrawals, and the beacon chain's records of its
+validators. Each view names a **network profile** with `-n <profile>`.
+
+### Network profiles
+
+A profile names a network's Ethereum node, its liqETH address book, the block the
+deployment started at, and optionally its beacon nodes. Profiles live in one document,
+`~/.config/wex/networks.json` (`$XDG_CONFIG_HOME/wex/networks.json`); `--networks-file`
+or `$WEX_NETWORKS_FILE` names another.
+
+```json
+{
+  "networks": {
+    "hoodi-bdj4": {
+      "description": "Local test run bdj4 on hoodi",
+      "ethereum": {
+        "chainId": 560048,
+        "rpc": { "url": "https://ethereum-hoodi-rpc.publicnode.com" },
+        "beacon": [{ "url": "https://lodestar.dev.wire-dev.com" }, { "env": "WEX_HOODI_BEACON" }],
+        "addressBook": "~/dev/testing/liqeth-addrs-hoodi-bdj4.json",
+        "deployBlock": 3780844,
+        "artifactsPath": "~/dev/wire-platform/wire-ethereum",
+        "labels": { "0x8950f8c02FC146068F05C795B6Bc313A90290800": "deployer" }
+      }
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `chainId` | The chain the node must report; `wex` refuses a node on another chain. |
+| `rpc` | The Ethereum node: `{ "url": … }`, or `{ "env": "NAME" }` to read the URL from `$NAME`. |
+| `beacon` | Beacon nodes, tried in order (default none). The same two forms. |
+| `addressBook` | The deployment's `liqeth-addrs` JSON (name → address). |
+| `deployBlock` | The first block events are scanned from. |
+| `artifactsPath` | The wire-ethereum checkout whose artifacts decode the contracts (default `$WIRE_ETH_PATH`). |
+| `labels` | Names to show for other addresses, such as the deployer's wallet. |
+
+A relative path is taken from the profiles document's directory, and `~` is your home
+directory. **Keep keyed URLs out of the document:** a URL that carries an access key
+(such as a blockpi beacon URL) goes in an environment variable named with `env`. `wex`
+prints only an endpoint's host, or the variable's name, never its path or query.
+
+### `wex staking capture` — copy a deployment
+
+```bash
+# Copy the bdj4 deployment's state, events, transactions and beacon records
+wex staking capture -n hoodi-bdj4 --out ~/dev/testing/bdj4-capture/wex
+
+# Copy mainnet as of block 24,600,000, and print the manifest as JSON
+wex staking capture -n mainnet --out /tmp/mainnet --block 24600000 --json
+```
+
+The capture reads at one block, by default 3 below the latest, and writes:
+
+| Path | Holds |
+|---|---|
+| `manifest.json` | The network, block, endpoints (hosts only), each contract's matched version, what was written, the calls these versions lack, and any beacon read that failed |
+| `contracts.json` | Every contract of the address book, with its interface and proxy implementation |
+| `views/<Contract>.json` | Every view that takes no arguments, decoded |
+| `calls/<Contract>.<function>.json` | Every call made with arguments, by key, validator index, operator, round, submitter, request id, role and array position |
+| `storage/pendingKeys.json` | The keys waiting in KeyBondManager's pending queue, read from storage |
+| `events/raw.jsonl`, `events/decoded.jsonl` | Every event the contracts emitted since `deployBlock` |
+| `transactions/<hash>.json` | Every transaction that emitted one of those events, decoded |
+| `beacon/*.json` | Genesis, spec, the finalized header, the validators and balances at head and at finalized, and the pending deposits that are ours |
+
+- **Event cache.** Events are scanned once and kept under
+  `~/.cache/wex/<profile>/logs/` (`$XDG_CACHE_HOME/wex/…`). A later capture scans only
+  the blocks after the last finalized block it kept; `--refresh` scans again from
+  `deployBlock`.
+- **Versions.** Each proxy is matched to its implementation's artifact by bytecode, so a
+  deployment on older versions is read with its own ABIs. Calls a version does not have
+  are listed in the manifest as skipped.
+- **`--concurrency`** sets how many reads are in flight at once (default 4). Public nodes
+  limit request rates.
+
 ## Watching a platform test
 
 A flow's cluster runs only while the flow does, so point `wex` at it during the run;
@@ -387,6 +469,11 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 - **A Solana envelope split across several `epoch_in` chunks** is shown chunk by chunk;
   only a single-chunk envelope is decoded inline. `trace --follow` does join a sender's
   chunks to match them to their envelope.
+- **A capture holds what the nodes keep.** Public Ethereum nodes do not trace, so a
+  capture's transactions are decoded from their receipts. A transaction that emitted no
+  event (such as `KeyBondManager.registerKey`) is not in `transactions/`; its effect is in
+  the calls. Public beacon nodes keep only recent states, so a capture holds head and
+  finalized balances, not past ones.
 - **`trace --follow` reaches only what the cluster recorded.** An attestation is followed
   through the envelope the OPP store holds for it, and a delivery is found only while its
   chain still keeps the transaction.

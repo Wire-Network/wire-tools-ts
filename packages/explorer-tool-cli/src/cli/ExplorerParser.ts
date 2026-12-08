@@ -8,6 +8,7 @@ import {
   createContractsCommand,
   createHistoryCommand,
   createInspectCommand,
+  createStakingCommand,
   createStateCommand,
   createTraceCommand,
   createTransactionCommand,
@@ -52,6 +53,7 @@ export function createExplorerParser(argv: string[], context: ExplorerContext): 
     .command(createActivityCommand(context))
     .command(createInspectCommand(context))
     .command(createTraceCommand(context))
+    .command(createStakingCommand(context))
     .completion(ExplorerCommand.completion, ExplorerParser.CompletionDescription)
     .epilogue(ExplorerParser.Epilogue)
     .demandCommand(1)
@@ -96,6 +98,7 @@ export namespace ExplorerParser {
   export const Epilogue = [
     `Generic commands (state, history, tx) read any contract through one node: --chain, --rpc and --abi <file>.`,
     `Platform commands (contracts, activity, inspect, trace) read a whole cluster: -d <cluster-path> (or $WIRE_CLUSTER_PATH).`,
+    `Staking views (staking capture) read a network's liqETH deployment: -n <profile> from ~/.config/wex/networks.json.`,
     `Each command lists its flags and examples: ${ScriptName} <command> --help`,
     `Tab completion (commands, flags, choices): ${ScriptName} completion >> ~/.bashrc  (zsh: >> ~/.zshrc), then open a new shell`
   ].join("\n")

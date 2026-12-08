@@ -233,6 +233,38 @@ does not hold is reported as not followed, and a delivery older than the chain k
 restarted anvil's traces, a small Solana ledger) is not found.
 `ExplorerRenderer.trace(format, trace)` prints the trace as text or JSON.
 
+## Staking layer
+
+Reads a liqETH deployment on a live Ethereum network or a local anvil, named by a
+network profile rather than a cluster directory.
+
+- **Profiles.** `NetworkProfiles.load(file?)` reads the profiles document
+  (`ExplorerPaths.networksFile()`: `$WEX_NETWORKS_FILE`, else
+  `~/.config/wex/networks.json`); `.assert(name)` returns one profile with its paths made
+  absolute. A `NetworkEndpoint` is `{ url }` or `{ env }`; `NetworkEndpoint.describe`
+  names it by host or variable, never by its URL's path.
+- **`NetworkContractRegistry.create(network)`** checks the node's chain id against the
+  profile, then reads the address book through the same discovery as a cluster: each
+  proxy matched to its implementation artifact by bytecode, labels and interfaces
+  registered.
+- **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
+  ranges that shrink when a node refuses and grow back after it answers.
+  `EthereumLogCache` keeps decoded-ready logs per address up to the finalized block, one
+  JSON Lines file each, and scans only the blocks after them.
+- **`BeaconClient`** reads the beacon API (genesis, spec, headers, validators, balances,
+  pending deposits) from the first configured node that answers. A failure names each
+  node by host only.
+- **liqETH.** `LiqEthDeployment` finds the liqETH contracts in a registry with their
+  matched versions. `LiqEthReader` makes each distinct call once at one block, recording
+  every call and its decoded answer, and skips a call the contract's version lacks.
+  `LiqEthCallPlan.read` drives it through validators, keys, operators, the yield oracle,
+  withdrawals and roles, taking its arguments from the views and events.
+  `LiqEthPendingKeys.read` walks KeyBondManager's pending-key list in storage, using the
+  artifact's storage layout (`EthereumArtifactIndex.readStorageLayout`).
+- **`LiqEthCapture.run(context, outputPath, options)`** writes all of it to a directory
+  and returns its `Manifest`; `ExplorerRenderer.capture(format, manifest)` prints the
+  manifest. `wex staking capture` is its command line.
+
 ## Development
 
 ```bash

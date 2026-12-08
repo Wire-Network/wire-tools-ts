@@ -1,3 +1,5 @@
 export * from "./ClusterContractDiscovery.js"
 export * from "./ClusterContractRegistry.js"
+export * from "./ContractRegistry.js"
 export * from "./EthereumArtifactIndex.js"
+export * from "./NetworkContractRegistry.js"

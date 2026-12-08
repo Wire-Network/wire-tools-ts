@@ -14,6 +14,8 @@ export enum ExplorerCommand {
   inspect = "inspect",
   /** One of a cluster's transactions, found on its chain and decoded. */
   trace = "trace",
+  /** The staking views of a network's liqETH deployment. */
+  staking = "staking",
   /** Print the shell tab-completion script. */
   completion = "completion"
 }

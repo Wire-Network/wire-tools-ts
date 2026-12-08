@@ -52,6 +52,46 @@ describe("EthereumArtifactIndex", () => {
     expect(EthereumArtifactIndex.similarity("0x", "0x")).toBe(0)
   })
 
+  describe("readStorageLayout", () => {
+    const layout = { storage: [{ label: "owner", slot: "0", offset: 0, type: "t_address" }], types: {} }
+
+    /** Write `KeyBondManagerV4`'s artifact, its debug file and a build info holding `storageLayout`. */
+    function writeCompiled(storageLayout?: object): string {
+      const directory = Path.join(ethereumPath, "artifacts", "contracts", "liqEth", "KeyBondManager.sol"),
+        buildInfo = Path.join(ethereumPath, "artifacts", "build-info", "abc.json"),
+        file = Path.join(directory, "KeyBondManagerV4.json")
+      Fs.mkdirSync(directory, { recursive: true })
+      Fs.mkdirSync(Path.dirname(buildInfo), { recursive: true })
+      Fs.writeFileSync(
+        file,
+        JSON.stringify({ contractName: "KeyBondManagerV4", sourceName: "contracts/liqEth/KeyBondManager.sol", abi: [], deployedBytecode: "0x" })
+      )
+      Fs.writeFileSync(
+        Path.join(directory, `KeyBondManagerV4${EthereumArtifactIndex.DebugSuffix}`),
+        JSON.stringify({ _format: "hh-sol-dbg-1", buildInfo: "../../../build-info/abc.json" })
+      )
+      Fs.writeFileSync(
+        buildInfo,
+        JSON.stringify({ output: { contracts: { "contracts/liqEth/KeyBondManager.sol": { KeyBondManagerV4: { storageLayout } } } } })
+      )
+      return file
+    }
+
+    it("reads a contract's storage layout from the build info its debug file names", () => {
+      expect(EthereumArtifactIndex.readStorageLayout(writeCompiled(layout))).toEqual(layout)
+    })
+
+    it("refuses a build info without the contract's layout, naming the file", () => {
+      expect(() => EthereumArtifactIndex.readStorageLayout(writeCompiled())).toThrow(/no storage layout for KeyBondManagerV4 in .*abc\.json/)
+    })
+
+    it("fails when the debug file is missing", () => {
+      const file = writeCompiled(layout)
+      Fs.rmSync(file.replace(".json", EthereumArtifactIndex.DebugSuffix))
+      expect(() => EthereumArtifactIndex.readStorageLayout(file)).toThrow(/ENOENT/)
+    })
+  })
+
   it("chooses the artifact whose code matches, else the highest version", () => {
     const v3 = artifact("TokenV3", `0x${"aa".repeat(20)}`),
       v4 = artifact("TokenV4", `0x${"bb".repeat(20)}`),

@@ -99,6 +99,22 @@ describe("ClusterContractDiscovery", () => {
       expect(pool.implementation).toBeUndefined()
     })
 
+    it("discovers the addresses of address books given directly, merging their names", async () => {
+      stubEthereumNode()
+      const { contracts } = await ClusterContractDiscovery.discoverEthereum(
+          [{ Pool: PoolAddress }, { PoolV2: PoolAddress, Token: TokenAddress }],
+          {
+            ethereumPath: fixture.config.ethereumPath,
+            endpoint: toURL(fixture.config.bind.anvil.port, Localhost),
+            nodeAnswers: true,
+            chainId: 31_337
+          }
+        ),
+        pool = contracts.find(({ contract }) => contract.address === PoolAddress).contract
+      expect(contracts).toHaveLength(2)
+      expect(pool).toMatchObject({ label: "Pool", aliases: ["PoolV2"], interfaceName: "PoolV2", implementation: PoolImplementation })
+    })
+
     it("labels a proxy's implementation after the proxy", () => {
       expect(ClusterContractDiscovery.ImplementationLabelKind).toBe("implementation")
       expect(ClusterContractDiscovery.implementationLabel("SyndicationPool")).toBe("SyndicationPool:implementation")

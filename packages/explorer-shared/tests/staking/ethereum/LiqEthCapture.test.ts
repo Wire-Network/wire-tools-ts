@@ -1,0 +1,271 @@
+import Fs from "node:fs"
+import Os from "node:os"
+import Path from "node:path"
+
+import {
+  BeaconClient,
+  BeaconUnavailableError,
+  DecodedEvent,
+  EthereumLogCache,
+  EthereumLogScanner,
+  LiqEthCapture,
+  LiqEthContract,
+  LiqEthPendingKeys,
+  StateEntryKind,
+  TransactionStatus,
+  type ContractState,
+  type DecodedTransaction,
+  type EthereumLog,
+  type NetworkProfile,
+  type StateOptions
+} from "@wireio/explorer-shared"
+import type { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
+import { ChainKind } from "@wireio/opp-typescript-models"
+import { ethers } from "ethers"
+
+import type { GetLogsFilter } from "../../events/eventFixtures.js"
+import { FixedRegistry } from "../../platform/registry/registryFixtures.js"
+import { contractAddress, createDeployment, createFakeInspector, PendingKeysStorageLayout, word } from "./stakingFixtures.js"
+
+const FixedRegistryEndpoint = FixedRegistry.Endpoint
+
+const Latest = 1_000,
+  Finalized = 990,
+  DeployBlock = 100,
+  Deployer = "0x8950f8c02FC146068F05C795B6Bc313A90290800",
+  KeyDigest = 2n ** 64n + 1n,
+  PendingKey = `0x${"77".repeat(32)}`,
+  Hash = `0x${"ab".repeat(32)}`
+
+/** One raw log the deployment's StakingModule emitted. */
+function createRawLog(): EthereumLog {
+  return {
+    address: contractAddress(LiqEthContract.StakingModule).toLowerCase(),
+    topics: [ethers.id("Deposited(uint256)")],
+    data: ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [KeyDigest]),
+    blockNumber: "0x1f4",
+    blockHash: `0x${"01".repeat(32)}`,
+    transactionHash: Hash,
+    transactionIndex: "0x0",
+    logIndex: "0x0",
+    removed: false
+  }
+}
+
+/** KeyBondManager's compiled artifact, debug file and build info, giving the pending-key layout. */
+function writeKeyBondManagerArtifact(directory: string): string {
+  const file = Path.join(directory, "KeyBondManager.sol", "KeyBondManagerV3.json"),
+    sourceName = "contracts/liqEth/v3/KeyBondManager.sol"
+  Fs.mkdirSync(Path.dirname(file), { recursive: true })
+  Fs.writeFileSync(file, JSON.stringify({ contractName: "KeyBondManagerV3", sourceName, abi: [], deployedBytecode: "0x" }))
+  Fs.writeFileSync(file.replace(".json", ".dbg.json"), JSON.stringify({ buildInfo: "../build-info.json" }))
+  Fs.writeFileSync(
+    Path.join(directory, "build-info.json"),
+    JSON.stringify({ output: { contracts: { [sourceName]: { KeyBondManagerV3: { storageLayout: PendingKeysStorageLayout } } } } })
+  )
+  return file
+}
+
+describe("LiqEthCapture", () => {
+  let directory: string,
+    outputPath: string,
+    context: LiqEthCapture.Context,
+    provider: Record<string, jest.Mock>,
+    fake: ChainInspectorEVM
+
+  beforeEach(() => {
+    directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-capture-"))
+    outputPath = Path.join(directory, "out")
+    const artifact = writeKeyBondManagerArtifact(directory),
+      { registry, contracts } = createDeployment()
+    contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = artifact
+    const layout = LiqEthPendingKeys.layoutOf(PendingKeysStorageLayout),
+      storage = new Map([
+        [layout.headSlot, PendingKey],
+        [layout.lengthSlot, word(1n)]
+      ]),
+      { inspector } = createFakeInspector((_contract, name) => (name === "getKey" ? { operator: Deployer, pubkey: `0x${"cc".repeat(48)}` } : 1n)),
+      views: Partial<Record<LiqEthContract, ContractState["entries"]>> = {
+        [LiqEthContract.StakingModule]: [{ kind: StateEntryKind.view, name: "getAllValIndexes", value: [42n] }],
+        [LiqEthContract.WithdrawalQueue]: [{ kind: StateEntryKind.view, name: "nextId", value: 0n }],
+        [LiqEthContract.LiqEthToken]: [{ kind: StateEntryKind.view, name: "paused", error: { name: "Unreadable", arguments: [] } }]
+      }
+    provider = {
+      getBlockNumber: jest.fn(async () => Latest),
+      getBlock: jest.fn(async (tag: number | string) => ({ number: tag === LiqEthCapture.FinalizedTag ? Finalized : tag, timestamp: 1_700_000_000 })),
+      getStorage: jest.fn(async (_address: string, slot: bigint) => storage.get(BigInt(slot)) ?? word(0n)),
+      send: jest.fn(async (method: string, [filter]: [GetLogsFilter]) =>
+        method === EthereumLogScanner.GetLogsMethod && Number(filter.fromBlock) <= 500 ? [createRawLog()] : []
+      )
+    }
+    Object.assign(inspector, {
+      provider,
+      state: jest.fn(async (address: string, options: StateOptions): Promise<ContractState> => ({
+        chain: ChainKind.EVM,
+        target: { address },
+        block: options.block,
+        entries: views[contracts.find(contract => contract.address === address).label as LiqEthContract] ?? []
+      })),
+      decodeLog: jest.fn(() => ({
+        emitter: { address: contractAddress(LiqEthContract.StakingModule) },
+        name: "Deposited",
+        arguments: [{ name: "id", type: "uint256", value: KeyDigest }]
+      })),
+      transaction: jest.fn(async (id: string): Promise<DecodedTransaction> => ({
+        chain: ChainKind.EVM,
+        id,
+        block: 500,
+        time: new Date(1_700_000_000_000),
+        status: TransactionStatus.success,
+        sender: { address: Deployer },
+        calls: [],
+        balanceChanges: [],
+        details: []
+      }))
+    })
+    const network: NetworkProfile.Named = {
+      name: "hoodi-test",
+      profile: {
+        ethereum: {
+          chainId: 560_048,
+          rpc: { url: "https://rpc.example/key/secret" },
+          beacon: [],
+          addressBook: Path.join(directory, "book.json"),
+          deployBlock: DeployBlock,
+          labels: { [Deployer]: "deployer" }
+        }
+      }
+    }
+    fake = inspector as ChainInspectorEVM
+    Object.assign(fake, { close: jest.fn() })
+    context = {
+      network,
+      registry,
+      createInspector: jest.fn(() => fake),
+      beacon: BeaconClient.create([]),
+      logs: new EthereumLogCache(Path.join(directory, "cache")),
+      environment: {}
+    }
+  })
+
+  afterEach(() => Fs.rmSync(directory, { recursive: true, force: true }))
+
+  /** A written file, parsed. */
+  function read(file: string): any {
+    return JSON.parse(Fs.readFileSync(Path.join(outputPath, file), "utf8"))
+  }
+
+  it("writes every part of the deployment at a block a few below the latest, and a manifest of it", async () => {
+    const manifest = await LiqEthCapture.run(context, outputPath)
+    expect(manifest).toMatchObject({
+      network: "hoodi-test",
+      chainId: 560_048,
+      rpc: "rpc.example",
+      block: Latest - LiqEthCapture.PinDepth,
+      finalizedBlock: Finalized,
+      deployBlock: DeployBlock,
+      blockTime: new Date(1_700_000_000_000).toISOString(),
+      beaconErrors: [LiqEthCapture.NoBeaconMessage]
+    })
+    expect(manifest.contracts.map(contract => [contract.contract, contract.version])).toContainEqual([LiqEthContract.KeyBondManager, 3])
+    expect(manifest.counts).toMatchObject({ events: 1, unknownEvents: 0, transactions: 1, transactionErrors: 0, pendingKeys: 1, validators: 1, viewErrors: 1 })
+    expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: manifest.block, counts: manifest.counts })
+    expect(read(LiqEthCapture.ContractsFilename)).toHaveLength(manifest.contracts.length)
+    expect(read(Path.join(LiqEthCapture.ViewsSubpath, "StakingModule.json"))).toMatchObject({
+      chain: "EVM",
+      block: manifest.block,
+      entries: [{ name: "getAllValIndexes", value: ["42"] }]
+    })
+    expect(read(LiqEthCapture.PendingKeysFile)).toMatchObject({ pubkeyHashes: [PendingKey], length: 1, artifact: "KeyBondManagerV3" })
+    expect(read(Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`))).toMatchObject({ id: Hash, chain: "EVM" })
+    expect(Fs.readFileSync(Path.join(outputPath, LiqEthCapture.RawEventsFile), "utf8").trim().split("\n")).toHaveLength(1)
+    expect(JSON.parse(Fs.readFileSync(Path.join(outputPath, LiqEthCapture.DecodedEventsFile), "utf8"))).toMatchObject({
+      name: "Deposited",
+      block: 500,
+      transactionHash: Hash,
+      arguments: [{ value: KeyDigest.toString() }]
+    })
+  })
+
+  it("writes each call with arguments, keyed by contract and function, including the keys the events and the queue name", async () => {
+    const manifest = await LiqEthCapture.run(context, outputPath, { block: 777, concurrency: 1 })
+    expect(manifest.block).toBe(777)
+    expect(read(Path.join(LiqEthCapture.CallsSubpath, "KeyBondManager.getKey.json")).map((record: any) => record.arguments[0])).toEqual([
+      PendingKey,
+      `0x${KeyDigest.toString(16).padStart(64, "0")}`
+    ])
+    expect(read(Path.join(LiqEthCapture.CallsSubpath, "KeyBondManager.ops.json"))).toEqual([
+      { arguments: [ethers.getAddress(Deployer)], entry: { kind: "view", name: "ops", value: "1" } }
+    ])
+    expect(manifest.skippedCalls).toContain("KeyBondManager.retiredPubkeys/1")
+  })
+
+  it("reads through an inspector on the registry's Ethereum endpoint, and closes it", async () => {
+    await LiqEthCapture.run(context, outputPath)
+    expect(context.createInspector).toHaveBeenCalledWith({ endpoint: FixedRegistryEndpoint, interfaces: context.registry.interfaces })
+    expect(fake.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("closes the inspector when the capture fails", async () => {
+    provider.getBlock.mockRejectedValue(new Error("node gone"))
+    await expect(LiqEthCapture.run(context, outputPath)).rejects.toThrow("node gone")
+    expect(fake.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("never writes a keyed endpoint's path into the manifest", async () => {
+    await LiqEthCapture.run(context, outputPath)
+    expect(Fs.readFileSync(Path.join(outputPath, LiqEthCapture.ManifestFilename), "utf8")).not.toContain("secret")
+  })
+
+  it("logs and counts a transaction it cannot decode, and carries on", async () => {
+    ;(fake.transaction as jest.Mock).mockRejectedValue(new Error("node gone"))
+    const manifest = await LiqEthCapture.run(context, outputPath)
+    expect(manifest.counts).toMatchObject({ transactions: 0, transactionErrors: 1 })
+  })
+
+  it("reads the beacon chain's records of the validators and keys it found, keeping only the pending deposits that are ours", async () => {
+    const pubkey = `0x${"cc".repeat(48)}`,
+      beacon = {
+        configured: true,
+        genesis: jest.fn(async () => ({ genesis_time: "1" })),
+        spec: jest.fn(async () => ({ SECONDS_PER_SLOT: "12" })),
+        header: jest.fn(async () => ({ root: "0x" })),
+        validators: jest.fn(async () => [{ index: "42" }]),
+        balances: jest.fn(async () => [{ index: "42", balance: "32000000000" }]),
+        pendingDeposits: jest.fn(async () => [{ pubkey: `0x${"dd".repeat(48)}` }, { pubkey: pubkey.toUpperCase().replace("0X", "0x") }])
+      }
+    context.beacon = beacon as unknown as BeaconClient
+    const manifest = await LiqEthCapture.run(context, outputPath)
+    expect(beacon.validators).toHaveBeenCalledWith(BeaconClient.NamedState.head, ["42", pubkey])
+    expect(beacon.balances).toHaveBeenCalledWith(BeaconClient.NamedState.finalized, ["42"])
+    expect(read(Path.join(LiqEthCapture.BeaconSubpath, LiqEthCapture.BeaconFiles.pendingDeposits))).toEqual([
+      { position: 1, pubkey: pubkey.toUpperCase().replace("0X", "0x") }
+    ])
+    expect(read(Path.join(LiqEthCapture.BeaconSubpath, LiqEthCapture.BeaconFiles.pendingDepositCount))).toEqual({ total: 2 })
+    expect(manifest.counts.beaconRecords).toBe(8)
+    expect(manifest.beaconErrors).toEqual([])
+  })
+
+  it("records a beacon read no node answered, and carries on", async () => {
+    const beacon = {
+        configured: true,
+        genesis: jest.fn(async () => {
+          throw new BeaconUnavailableError("beacon unavailable: no node answered /eth/v1/beacon/genesis (beacon.example)")
+        }),
+        spec: jest.fn(async () => ({})),
+        header: jest.fn(async () => ({})),
+        validators: jest.fn(async () => []),
+        balances: jest.fn(async () => []),
+        pendingDeposits: jest.fn(async () => [])
+      }
+    context.beacon = beacon as unknown as BeaconClient
+    const manifest = await LiqEthCapture.run(context, outputPath)
+    expect(manifest.beaconErrors).toEqual([`${LiqEthCapture.BeaconFiles.genesis}: beacon unavailable: no node answered /eth/v1/beacon/genesis (beacon.example)`])
+    expect(manifest.counts.beaconRecords).toBe(7)
+  })
+
+  it("counts an undecodable event as unknown", async () => {
+    ;(fake.decodeLog as jest.Mock).mockReturnValue({ emitter: { address: Deployer }, name: DecodedEvent.UnknownName, arguments: [] })
+    expect((await LiqEthCapture.run(context, outputPath)).counts.unknownEvents).toBe(1)
+  })
+})

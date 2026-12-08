@@ -23,6 +23,8 @@ export interface StateOptions {
   scope?: string
   /** The most rows / accounts to read per table / account type. */
   limit?: number
+  /** Ethereum: the block to read at (default the latest). */
+  block?: number
 }
 
 /** What to show for {@link ChainInspector.activity}. */

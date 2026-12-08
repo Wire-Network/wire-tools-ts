@@ -4,7 +4,7 @@ import {
   PlatformActivity,
   TimeWindow,
   type ActivityOptions,
-  type ClusterContract,
+  type RegisteredContract,
   type ClusterContractRegistry,
   type StateOptions,
   type TimeWindowOptions
@@ -149,7 +149,7 @@ export async function runInspect(
 async function writeState(
   context: ExplorerContext,
   registry: ClusterContractRegistry,
-  contract: ClusterContract,
+  contract: RegisteredContract,
   options: InspectCommandOptions
 ): Promise<void> {
   const { output } = options,

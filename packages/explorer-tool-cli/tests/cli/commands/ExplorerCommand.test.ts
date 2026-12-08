@@ -11,6 +11,7 @@ describe("ExplorerCommand", () => {
       "activity",
       "inspect",
       "trace",
+      "staking",
       "completion"
     ])
   })

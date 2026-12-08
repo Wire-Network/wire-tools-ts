@@ -20,6 +20,67 @@ export interface EthereumArtifact {
 interface HardhatArtifactJson {
   abi: ethers.InterfaceAbi
   deployedBytecode: string
+  sourceName: string
+  contractName: string
+}
+
+/** The member of a Hardhat artifact's debug file naming its build info. */
+interface HardhatDebugJson {
+  buildInfo: string
+}
+
+/** The member of a compiled contract in a Hardhat build-info file this index reads. */
+interface HardhatCompiledContractJson {
+  storageLayout?: EthereumStorageLayout
+}
+
+/** The members of a Hardhat build-info file's compiler output this index reads. */
+interface HardhatCompilerOutputJson {
+  /** Source name → contract name → compiled contract. */
+  contracts: Record<string, Record<string, HardhatCompiledContractJson>>
+}
+
+/** The members of a Hardhat build-info file this index reads: the compiler output's storage layouts. */
+interface HardhatBuildInfoJson {
+  output: HardhatCompilerOutputJson
+}
+
+/** One state variable (or struct member) in a solc storage layout. */
+export interface EthereumStorageVariable {
+  /** Its name. */
+  label: string
+  /** Its first slot, decimal (relative to the struct, for a member). */
+  slot: string
+  /** Its byte offset within the slot. */
+  offset: number
+  /** Its type's key in {@link EthereumStorageLayout.types}. */
+  type: string
+}
+
+/** A type in a solc storage layout. */
+export interface EthereumStorageType {
+  /** How it is stored: `inplace`, `mapping`, `dynamic_array` or `bytes`. */
+  encoding: string
+  /** Its Solidity spelling. */
+  label: string
+  /** Its size in bytes. */
+  numberOfBytes: string
+  /** A struct's members. */
+  members?: EthereumStorageVariable[]
+  /** A mapping's key type. */
+  key?: string
+  /** A mapping's value type, or an array's element type. */
+  base?: string
+  /** A mapping's value type. */
+  value?: string
+}
+
+/** A contract's storage layout, as solc reports it (`storageLayout` output). */
+export interface EthereumStorageLayout {
+  /** The state variables, in slot order. */
+  storage: EthereumStorageVariable[]
+  /** The types they use, by key. */
+  types: Record<string, EthereumStorageType>
 }
 
 /**
@@ -105,6 +166,26 @@ export namespace EthereumArtifactIndex {
   export const HexPrefix = "0x"
   /** Hex digits per byte. */
   export const HexDigitsPerByte = 2
+
+  /**
+   * A compiled contract's storage layout, from the build info its artifact's
+   * debug file names (wire-ethereum compiles every contract with
+   * `storageLayout` output).
+   *
+   * @param artifactFile - The artifact (`…/<Source>.sol/<Contract>.json`).
+   * @returns The layout.
+   * @throws When the debug file, the build info, or the layout is missing.
+   */
+  export function readStorageLayout(artifactFile: string): EthereumStorageLayout {
+    const { sourceName, contractName } = JSON.parse(Fs.readFileSync(artifactFile, "utf8")) as HardhatArtifactJson,
+      debugFile = Path.join(Path.dirname(artifactFile), `${Path.basename(artifactFile, ArtifactExtension)}${DebugSuffix}`),
+      { buildInfo } = JSON.parse(Fs.readFileSync(debugFile, "utf8")) as HardhatDebugJson,
+      buildInfoFile = Path.resolve(Path.dirname(artifactFile), buildInfo),
+      { output } = JSON.parse(Fs.readFileSync(buildInfoFile, "utf8")) as HardhatBuildInfoJson,
+      layout = output.contracts[sourceName]?.[contractName]?.storageLayout
+    if (layout == null) throw new Error(`no storage layout for ${contractName} in ${buildInfoFile}`)
+    return layout
+  }
 
   /**
    * An artifact file's contract name.

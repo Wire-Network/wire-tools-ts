@@ -1,13 +1,10 @@
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { identity } from "lodash"
-import { match, P } from "ts-pattern"
 
-import type { ClusterContract, ContractState, DecodedTransaction, OppTrace } from "../../model/index.js"
+import type { RegisteredContract, ContractState, DecodedTransaction, OppTrace } from "../../model/index.js"
+import type { LiqEthCapture } from "../../staking/index.js"
+import { jsonUtils } from "../../utils/index.js"
 import { OutputFormat } from "../OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig } from "../RenderOptions.js"
-
-/** Spaces per indent level of pretty JSON. */
-const PrettyIndent = 2
 
 /**
  * JSON: every value as the model holds it, bigints as decimal strings, times as
@@ -24,7 +21,7 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
     return stringify({ ...state, chain: ChainKind[state.chain] }, config)
   },
 
-  contracts(contracts: ClusterContract[], config: RenderConfig): string {
+  contracts(contracts: RegisteredContract[], config: RenderConfig): string {
     return stringify(
       contracts.map(contract => ({ ...contract, chain: ChainKind[contract.chain] })),
       config
@@ -45,6 +42,10 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
       },
       config
     )
+  },
+
+  capture(manifest: LiqEthCapture.Manifest, config: RenderConfig): string {
+    return stringify(manifest, config)
   }
 }
 
@@ -55,12 +56,5 @@ function namedTransaction(transaction: DecodedTransaction): object {
 
 /** A value as JSON, pretty or on one line. */
 function stringify(value: object, config: RenderConfig): string {
-  return JSON.stringify(value, bigintReplacer, config.pretty ? PrettyIndent : undefined)
-}
-
-/** A `JSON.stringify` replacer writing bigints as decimal strings. */
-function bigintReplacer(_key: string, value: unknown): unknown {
-  return match(value)
-    .with(P.bigint, big => big.toString())
-    .otherwise(identity)
+  return JSON.stringify(value, jsonUtils.bigintReplacer, config.pretty ? jsonUtils.PrettyIndent : undefined)
 }

@@ -4,7 +4,7 @@ import {
   TransactionStatus,
   type ActivityOptions,
   type ChainInspector,
-  type ClusterContract,
+  type RegisteredContract,
   type ClusterContractRegistry,
   type DecodedCall,
   type DecodedTransaction,
@@ -13,7 +13,7 @@ import {
 import { ChainKind } from "@wireio/opp-typescript-models"
 
 /** A contract of the fake cluster. */
-export function createContract(chain: ChainKind, label: string, address: string): ClusterContract {
+export function createContract(chain: ChainKind, label: string, address: string): RegisteredContract {
   return { chain, label, address, aliases: [] }
 }
 
@@ -30,7 +30,7 @@ export const Contracts = [
  * placeholders no test dials, `find` matches labels and addresses, and the
  * configuration holds only the cluster path.
  */
-export function createFakeRegistry(contracts: ClusterContract[] = Contracts, clusterPath = "/no-cluster"): ClusterContractRegistry {
+export function createFakeRegistry(contracts: RegisteredContract[] = Contracts, clusterPath = "/no-cluster"): ClusterContractRegistry {
   return {
     config: { clusterPath },
     contracts,

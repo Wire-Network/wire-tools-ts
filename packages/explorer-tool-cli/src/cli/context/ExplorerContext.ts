@@ -1,5 +1,11 @@
 import { getLogger, getStdoutLogger, StdoutAppender } from "@wireio/cluster-tool"
-import { ChainInspector, ClusterContractRegistry, type InterfaceResolver } from "@wireio/explorer-shared"
+import {
+  ChainInspector,
+  ClusterContractRegistry,
+  NetworkContractRegistry,
+  type InterfaceResolver,
+  type NetworkProfile
+} from "@wireio/explorer-shared"
 import type { ChainKind } from "@wireio/opp-typescript-models"
 import { defaults } from "lodash"
 import { match, P } from "ts-pattern"
@@ -14,6 +20,9 @@ export type InspectorFactory = typeof ChainInspector.create
 /** Reads a cluster's contracts: {@link ClusterContractRegistry.create}, unless a test substitutes one. */
 export type RegistryFactory = typeof ClusterContractRegistry.create
 
+/** Reads a network profile's contracts: {@link NetworkContractRegistry.create}, unless a test substitutes one. */
+export type NetworkRegistryFactory = typeof NetworkContractRegistry.create
+
 /** What a caller may set on an {@link ExplorerContext}. */
 export interface ExplorerContextOptions {
   /** Writes one piece of command output (default: the stdout data channel). */
@@ -22,6 +31,8 @@ export interface ExplorerContextOptions {
   createInspector?: InspectorFactory
   /** Reads a platform command's cluster (default: {@link ClusterContractRegistry.create}). */
   createRegistry?: RegistryFactory
+  /** Reads a network command's profile (default: {@link NetworkContractRegistry.create}). */
+  createNetworkRegistry?: NetworkRegistryFactory
   /** Whether stdout is a terminal, which turns colour on by default. */
   stdoutIsTTY?: boolean
 }
@@ -41,6 +52,7 @@ export function createExplorerContextDefaultOptions(): ExplorerContextOptions {
     write: text => stdout.info(text),
     createInspector: ChainInspector.create,
     createRegistry: ClusterContractRegistry.create,
+    createNetworkRegistry: NetworkContractRegistry.create,
     stdoutIsTTY: StdoutAppender.isTTY()
   }
 }
@@ -102,6 +114,16 @@ export class ExplorerContext {
    */
   createRegistry(clusterPath: string): Promise<ClusterContractRegistry> {
     return this.config.createRegistry(clusterPath)
+  }
+
+  /**
+   * The contracts of a network profile, for a network command.
+   * @param network - The profile.
+   * @param environment - Where the profile's endpoint variables are read.
+   * @returns Its contracts, with their interfaces and endpoint.
+   */
+  createNetworkRegistry(network: NetworkProfile.Named, environment: NodeJS.ProcessEnv): Promise<NetworkContractRegistry> {
+    return this.config.createNetworkRegistry(network, environment)
   }
 
   /** Stop the running command at its next wait, and exit {@link ExplorerExitCode.interrupted}. */

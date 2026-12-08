@@ -17,6 +17,8 @@ const require = createRequire(import.meta.url),
   Sandbox = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-cli-test-")),
   RunTimeoutMs = 60_000,
   TransactionId = "ab".repeat(32),
+  StubChainId = "0x1",
+  ProfileChainId = 560_048,
   BlockId = `0000000c${"0".repeat(56)}`
 
 /** The node's chain info: head and last irreversible block 12. */
@@ -99,7 +101,8 @@ describe("wex", () => {
             response.writeHead(status, { "content-type": "application/json" })
             response.end(JSON.stringify(json))
           }
-        if (request.url === "/v1/chain/get_info") answer(200, Info)
+        if (request.url === "/" && body.method === "eth_chainId") answer(200, { jsonrpc: "2.0", id: body.id, result: StubChainId })
+        else if (request.url === "/v1/chain/get_info") answer(200, Info)
         else if (request.url === "/v1/trace_api/get_transaction_trace" && body.id === TransactionId) answer(200, Trace)
         else answer(404, { code: 404, message: "Not Found", error: { what: `no ${request.url}` } })
       })
@@ -209,6 +212,62 @@ describe("wex", () => {
     Assert.match(withoutFollow.stderr, /hops -> follow/)
     Assert.equal(noHops.status, 2)
     Assert.match(noHops.stderr, /--hops must be a whole number of at least 1, got 0/)
+  })
+
+  it("lists the staking views, and exits 2 when none is named", async () => {
+    const help = await run(["staking", "--help"]),
+      bare = await run(["staking"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /wex staking capture/)
+    Assert.equal(bare.status, 2)
+  })
+
+  it("shows staking capture's flags and examples in its help", async () => {
+    const { status, stdout } = await run(["staking", "capture", "--help"])
+    Assert.equal(status, 0)
+    Assert.match(stdout, /--network/)
+    Assert.match(stdout, /--networks-file/)
+    Assert.match(stdout, /wex staking capture -n hoodi-bdj4 --out/)
+  })
+
+  it("exits 2 when staking capture names no profile", async () => {
+    const { status, stderr } = await run(["staking", "capture", "--out", Path.join(Sandbox, "copy")])
+    Assert.equal(status, 2)
+    Assert.match(stderr, /name the network profile with -n <profile>/)
+  })
+
+  it("exits 1 when the profile's node reports another chain, naming its host but never its URL's path", async () => {
+    const networksFile = Path.join(Sandbox, "networks.json")
+    Fs.writeFileSync(
+      networksFile,
+      JSON.stringify({
+        networks: {
+          "stub-net": {
+            ethereum: {
+              chainId: ProfileChainId,
+              rpc: { url: `${rpcUrl}/` },
+              addressBook: "./book.json",
+              deployBlock: 0,
+              artifactsPath: Sandbox
+            }
+          }
+        }
+      })
+    )
+    const { status, stdout, stderr } = await run([
+      "staking",
+      "capture",
+      "-n",
+      "stub-net",
+      "--networks-file",
+      networksFile,
+      "--out",
+      Path.join(Sandbox, "copy")
+    ])
+    Assert.equal(status, 1)
+    Assert.equal(stdout, "")
+    Assert.match(stderr, new RegExp(`reports chain id 1, but the profile names ${ProfileChainId}`))
+    Assert.equal(Fs.existsSync(Path.join(Sandbox, "copy")), false)
   })
 
   it("exits 1 when the cluster directory holds no cluster", async () => {

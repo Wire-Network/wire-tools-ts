@@ -1,7 +1,7 @@
 import type { ChainKind } from "@wireio/opp-typescript-models"
 
-/** One of a cluster's own contracts: where it lives and how it is decoded. */
-export interface ClusterContract {
+/** One contract a registry knows (a cluster's, or a network deployment's): where it lives and how it is decoded. */
+export interface RegisteredContract {
   /** The chain. */
   chain: ChainKind
   /** The name shown for it (the contract, program or account name). */

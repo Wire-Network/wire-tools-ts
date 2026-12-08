@@ -4,14 +4,16 @@ import {
   CallKind,
   createRenderDefaultOptions,
   ExplorerRenderer,
+  LiqEthContract,
   ListSlots,
   OutputFormat,
   StateEntryKind,
   TransactionStatus,
-  type ClusterContract,
+  type RegisteredContract,
   type ContractState,
   type DecodedCall,
   type DecodedTransaction,
+  type LiqEthCapture,
   type OppHop,
   type OppTrace
 } from "@wireio/explorer-shared"
@@ -301,7 +303,7 @@ describe("ExplorerRenderer", () => {
   })
 
   describe("contracts", () => {
-    const contracts: ClusterContract[] = [
+    const contracts: RegisteredContract[] = [
       {
         chain: ChainKind.EVM,
         label: "LiqEthToken",
@@ -326,7 +328,7 @@ describe("ExplorerRenderer", () => {
 
     it("writes JSON with the chain by name", () => {
       const parsed = JSON.parse(ExplorerRenderer.contracts(OutputFormat.json, contracts))
-      expect(parsed.map(({ chain }: ClusterContract) => chain)).toEqual(["EVM", "EVM", "WIRE"])
+      expect(parsed.map(({ chain }: RegisteredContract) => chain)).toEqual(["EVM", "EVM", "WIRE"])
       expect(parsed[0].implementation).toBe(Sender)
     })
   })
@@ -435,5 +437,64 @@ describe("ExplorerRenderer", () => {
 
   it("defaults to plain, shortened, used-slot, indented output", () => {
     expect(createRenderDefaultOptions()).toEqual({ color: false, fullValues: false, emptySlots: false, pretty: true })
+  })
+
+  describe("capture", () => {
+    const manifest: LiqEthCapture.Manifest = {
+      network: "hoodi-bdj4",
+      chainId: 560_048,
+      rpc: "ethereum-hoodi-rpc.publicnode.com",
+      beacon: ["lodestar.dev.wire-dev.com"],
+      block: 4_173_282,
+      blockTime: "2026-12-08T18:00:00.000Z",
+      finalizedBlock: 4_173_221,
+      deployBlock: 3_780_844,
+      capturedAt: "2026-12-08T18:00:05.000Z",
+      contracts: [
+        { contract: LiqEthContract.KeyBondManager, address: "0x0A93e95F22D493FA3eC9f19B9767bF384291c5EA", interfaceName: "KeyBondManagerV3", version: 3 },
+        { contract: LiqEthContract.YieldOracle, address: "0x7C6BbFf61ffF4C7e9B00A4D08fd2487aA6E8D143", interfaceName: "YieldOracleV2", version: 2 }
+      ],
+      counts: {
+        views: 154,
+        viewErrors: 9,
+        calls: 221,
+        callErrors: 11,
+        events: 260,
+        unknownEvents: 0,
+        transactions: 155,
+        transactionErrors: 0,
+        pendingKeys: 0,
+        validators: 3,
+        keys: 3,
+        operators: 2,
+        beaconRecords: 8
+      },
+      skippedCalls: ["KeyBondManager.retiredPubkeys/1"],
+      beaconErrors: []
+    }
+
+    it("prints the block, the contracts with their versions, and what was captured", () => {
+      expect(ExplorerRenderer.capture(OutputFormat.text, manifest).split("\n")).toEqual([
+        "hoodi-bdj4  block 4173282  2026-12-08T18:00:00.000Z",
+        "  finalized 4173221 · events from block 3780844 · rpc ethereum-hoodi-rpc.publicnode.com · beacon lodestar.dev.wire-dev.com",
+        "  contracts",
+        "    KeyBondManager  0x0A93e95F22D493FA3eC9f19B9767bF384291c5EA  KeyBondManagerV3",
+        "    YieldOracle     0x7C6BbFf61ffF4C7e9B00A4D08fd2487aA6E8D143  YieldOracleV2",
+        "  captured",
+        "    views 154 (9 reverted) · calls 221 (11 reverted) · events 260 · transactions 155",
+        "    validators 3 · keys 3 · pending keys 0 · operators 2 · beacon records 8",
+        "  skipped (not in these versions): KeyBondManager.retiredPubkeys/1"
+      ])
+    })
+
+    it("names a missing beacon node and each beacon read that failed", () => {
+      const text = ExplorerRenderer.capture(OutputFormat.text, { ...manifest, beacon: [], beaconErrors: ["genesis.json: beacon unavailable"] })
+      expect(text).toContain("beacon none")
+      expect(text).toContain("beacon not read: genesis.json: beacon unavailable")
+    })
+
+    it("prints the manifest as JSON", () => {
+      expect(JSON.parse(ExplorerRenderer.capture(OutputFormat.json, manifest))).toEqual(manifest)
+    })
   })
 })

@@ -34,7 +34,8 @@
     "@wireio/shared": "^1.0.109",
     "ethers": "^6.14.0",
     "lodash": "^4.17.23",
-    "ts-pattern": "^5.9.0"
+    "ts-pattern": "^5.9.0",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/lodash": "^4.17.24",

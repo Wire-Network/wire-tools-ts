@@ -11,7 +11,7 @@ import {
 } from "@wireio/explorer-shared"
 import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { NestedError } from "@wireio/shared"
+import { Logger, NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
 
 const PoolAbi = [
@@ -230,6 +230,15 @@ describe("ChainInspectorEVM", () => {
       expect(send).toHaveBeenCalledTimes(1)
     })
 
+    it("warns once that the node cannot trace, however many decodes were in flight", async () => {
+      const record = jest.spyOn(Logger.prototype, "log"),
+        unavailable = (level: string) =>
+          record.mock.calls.filter(([recorded, message]) => recorded === level && String(message).includes("debug_traceTransaction unavailable"))
+      stubProvider(createMined({ data: pool.encodeFunctionData("epoch") }))
+      await Promise.all([inspector.transaction(Hash), inspector.transaction(Hash), inspector.transaction(Hash)])
+      expect(unavailable("warn")).toHaveLength(1)
+    })
+
     it("names a custom error a failed call reverted with", async () => {
       const input = pool.encodeFunctionData("syndicate", [5n, Recipient]),
         output = pool.encodeErrorResult("InsufficientBalance", [1n, 5n])
@@ -382,6 +391,68 @@ describe("ChainInspectorEVM", () => {
     it("refuses an address without an ABI", async () => {
       await expect(inspector.state(Recipient)).rejects.toThrow(/no ABI for/)
     })
+
+    it("reads at the block it is given, without asking for the latest", async () => {
+      const call = stubCalls({ epoch: [9n], owner: [Sender] }),
+        state = await inspector.state(Pool, { block: 33 })
+      expect(state.block).toBe(33)
+      expect(ethers.JsonRpcProvider.prototype.getBlockNumber).not.toHaveBeenCalled()
+      expect(call.mock.calls.every(([request]) => request.blockTag === 33)).toBe(true)
+    })
+  })
+
+  describe("readFunction", () => {
+    it("reads one function with typed arguments at a block, labelling an address value", async () => {
+      const call = jest
+        .spyOn(ethers.JsonRpcProvider.prototype, "call")
+        .mockResolvedValue(pool.encodeFunctionResult("position", [3n, Pool]))
+      await expect(inspector.readFunction(Pool, "position", [1n], 21)).resolves.toEqual({
+        kind: StateEntryKind.view,
+        name: "position",
+        value: { amount: 3n, holder: Pool }
+      })
+      expect(call).toHaveBeenCalledWith({ to: Pool, data: pool.encodeFunctionData("position", [1n]), blockTag: 21 })
+      call.mockResolvedValue(pool.encodeFunctionResult("owner", [Pool]))
+      await expect(inspector.readFunction(Pool, "owner", [], 21)).resolves.toMatchObject({ value: Pool, label: "SyndicationPool" })
+    })
+
+    it("returns a revert as the entry's error", async () => {
+      jest
+        .spyOn(ethers.JsonRpcProvider.prototype, "call")
+        .mockRejectedValue(Object.assign(new Error("execution reverted"), { data: pool.encodeErrorResult("InsufficientBalance", [0n, 1n]) }))
+      expect((await inspector.readFunction(Pool, "balanceOf", [Sender], 21)).error).toMatchObject({ name: "InsufficientBalance" })
+    })
+
+    it("refuses a function the interface lacks, and an address without an ABI", async () => {
+      await expect(inspector.readFunction(Pool, "position", [], 21)).rejects.toThrow(
+        "ChainInspectorEVM: SyndicationPool has 0 functions position taking 0 argument(s)"
+      )
+      await expect(inspector.readFunction(Recipient, "owner", [], 21)).rejects.toThrow(/no ABI for/)
+    })
+  })
+
+  describe("decodeLog", () => {
+    it("decodes a log with the emitter's interface", () => {
+      const { data, topics } = pool.encodeEventLog("Syndicated", [Sender, 5n])
+      expect(inspector.decodeLog({ address: Pool, topics, data })).toEqual({
+        emitter: { address: Pool, label: "SyndicationPool" },
+        name: "Syndicated",
+        arguments: [
+          { name: "from", type: "address", value: Sender },
+          { name: "amount", type: "uint256", value: 5n }
+        ],
+        signature: topics[0]
+      })
+    })
+
+    it("keeps an unknown log's raw topics and data", () => {
+      const topic = `0x${"22".repeat(32)}`
+      expect(inspector.decodeLog({ address: Recipient, topics: [topic, `0x${"33".repeat(32)}`], data: "0x01" })).toMatchObject({
+        name: DecodedEvent.UnknownName,
+        signature: topic,
+        raw: "0x01"
+      })
+    })
   })
 
   describe("activity", () => {
@@ -431,6 +502,17 @@ describe("ChainInspectorEVM", () => {
   })
 
   describe("namespace", () => {
+    it("finds a function by name and argument count", () => {
+      const contractInterface = createResolver().forAddress(ChainKind.EVM, Pool)
+      expect(ChainInspectorEVM.assertFunctionArity(contractInterface, "balanceOf", 1).name).toBe("balanceOf")
+      expect(ChainInspectorEVM.hasFunction(contractInterface, "balanceOf", 1)).toBe(true)
+      expect(ChainInspectorEVM.hasFunction(contractInterface, "balanceOf", 2)).toBe(false)
+      expect(ChainInspectorEVM.hasFunction(contractInterface, "Syndicated", 2)).toBe(false)
+      expect(() => ChainInspectorEVM.assertFunctionArity(contractInterface, "absent", 0)).toThrow(
+        "ChainInspectorEVM: SyndicationPool has 0 functions absent taking 0 argument(s)"
+      )
+    })
+
     it("labels the precompiles in the address book unless it already names them", () => {
       const resolver = createResolver()
       resolver.addressBook.set(ChainKind.EVM, "0x0000000000000000000000000000000000000001", "mine")

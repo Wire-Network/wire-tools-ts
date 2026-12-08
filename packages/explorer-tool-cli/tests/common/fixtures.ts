@@ -8,10 +8,12 @@ import {
   StateEntryKind,
   TransactionStatus,
   type ChainInspector,
-  type ClusterContract,
+  type RegisteredContract,
   type ClusterContractRegistry,
   type ContractState,
-  type DecodedTransaction
+  type DecodedTransaction,
+  type NetworkContractRegistry,
+  type NetworkProfile
 } from "@wireio/explorer-shared"
 import { ExplorerContext } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
@@ -74,7 +76,7 @@ export function createFakeInspector(chain: ChainKind = ChainKind.EVM, transactio
 }
 
 /** The fake cluster's contracts: a proxied Ethereum pool, a Solana program, a WIRE contract. */
-export const ClusterContracts: ClusterContract[] = [
+export const ClusterContracts: RegisteredContract[] = [
   { chain: ChainKind.EVM, label: "Pool", address: Pool, aliases: ["PoolV2"], interfaceName: "PoolV2", implementation: Pool },
   { chain: ChainKind.SVM, label: "liqsol_core", address: "Program1111", aliases: [], interfaceName: "liqsol_core" },
   { chain: ChainKind.WIRE, label: "sysio.msgch", address: "sysio.msgch", aliases: ["msgch"], interfaceSource: "node" }
@@ -88,7 +90,7 @@ export const NoClusterPath = Path.join(Os.tmpdir(), "wex-test-cluster-without-st
  * endpoint is the chain's name, `find` matches labels, aliases and addresses,
  * and its cluster path ({@link NoClusterPath}) holds no OPP store.
  */
-export function createFakeRegistry(contracts: ClusterContract[] = ClusterContracts): ClusterContractRegistry {
+export function createFakeRegistry(contracts: RegisteredContract[] = ClusterContracts): ClusterContractRegistry {
   return {
     config: { clusterPath: NoClusterPath },
     contracts,
@@ -100,14 +102,68 @@ export function createFakeRegistry(contracts: ClusterContract[] = ClusterContrac
   } as unknown as ClusterContractRegistry
 }
 
+/** A network profile's registry: one Ethereum contract on the fake endpoint. */
+export function createFakeNetworkRegistry(): NetworkContractRegistry {
+  return createFakeRegistry(ClusterContracts.filter(contract => contract.chain === ChainKind.EVM)) as unknown as NetworkContractRegistry
+}
+
 /** A run whose output is captured, whose inspector is `inspector` and whose cluster is `registry`. */
-export function createTestContext(inspector: ChainInspector, registry: ClusterContractRegistry = createFakeRegistry()) {
+export function createTestContext(
+  inspector: ChainInspector,
+  registry: ClusterContractRegistry = createFakeRegistry(),
+  networkRegistry: NetworkContractRegistry = createFakeNetworkRegistry()
+) {
   const written: string[] = [],
     createInspector = jest.fn((_chain: ChainKind, _context: ChainInspector.Context) => inspector),
     createRegistry = jest.fn(async (_clusterPath: string) => registry),
-    context = new ExplorerContext({ write: text => written.push(text), createInspector, createRegistry, stdoutIsTTY: false })
-  return { context, written, createInspector, createRegistry, registry }
+    createNetworkRegistry = jest.fn(async (_network: NetworkProfile.Named, _environment: NodeJS.ProcessEnv) => networkRegistry),
+    context = new ExplorerContext({
+      write: text => written.push(text),
+      createInspector,
+      createRegistry,
+      createNetworkRegistry,
+      stdoutIsTTY: false
+    })
+  return { context, written, createInspector, createRegistry, createNetworkRegistry, registry, networkRegistry }
 }
+
+/** A temporary network profiles document and the directory holding it. */
+export interface NetworksFileFixture {
+  file: string
+  directory: string
+}
+
+/**
+ * A temporary network profiles document holding one profile, `test-net`,
+ * whose addresses and artifacts live beside it.
+ *
+ * @returns The document's file and its directory.
+ */
+export function createNetworksFile(): NetworksFileFixture {
+  const directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-networks-")),
+    file = Path.join(directory, "networks.json")
+  Fs.writeFileSync(
+    file,
+    JSON.stringify({
+      networks: {
+        [TestNetworkName]: {
+          ethereum: {
+            chainId: 560_048,
+            rpc: { url: "https://rpc.example/key/secret" },
+            beacon: [{ url: "https://beacon.example" }],
+            addressBook: "./book.json",
+            deployBlock: 100,
+            artifactsPath: "./artifacts"
+          }
+        }
+      }
+    })
+  )
+  return { file, directory }
+}
+
+/** The one profile {@link createNetworksFile} writes. */
+export const TestNetworkName = "test-net"
 
 /** A temporary directory holding `files` (name → JSON content). */
 export function createInterfaceDirectory(files: Record<string, unknown>): string {

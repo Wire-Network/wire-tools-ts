@@ -21,7 +21,7 @@ import { groupBy, snakeCase, sortBy, uniq } from "lodash"
 import { match } from "ts-pattern"
 
 import { AddressBook, ContractInterface, type AddressBookEntry } from "../../interfaces/index.js"
-import type { ClusterContract } from "../../model/index.js"
+import type { RegisteredContract } from "../../model/index.js"
 import { EthereumArtifactIndex } from "./EthereumArtifactIndex.js"
 
 const log = getLogger(__filename),
@@ -53,7 +53,7 @@ export namespace ClusterContractDiscovery {
   /** One contract and the interface that decodes it, when one was found. */
   export interface DiscoveredContract {
     /** The contract. */
-    contract: ClusterContract
+    contract: RegisteredContract
     /** Its interface. */
     contractInterface?: ContractInterface
   }
@@ -98,22 +98,56 @@ export namespace ClusterContractDiscovery {
       })
   }
 
+  /** What Ethereum discovery reads: the compiled artifacts, and the node the contracts run on. */
+  export interface EthereumContext {
+    /** The wire-ethereum checkout whose compiled artifacts decode the contracts. */
+    ethereumPath: string
+    /** The node's RPC endpoint (read for proxy implementations and code). */
+    endpoint: string
+    /**
+     * Whether the node answered. When it did not, nothing is read from it: no
+     * proxy is resolved, and each address is matched to an artifact by name.
+     */
+    nodeAnswers: boolean
+    /** The chain id (no network detection on a node that may be down). */
+    chainId?: number
+  }
+
+  /** A deploy's address book (`liqeth-addrs-<network>.json`): contract name → address. */
+  export type EthereumAddressBook = Readonly<Record<string, string>>
+
   /**
-   * Ethereum: every address the deploy records name, grouped (one address
-   * carries every name it was deployed or upgraded under), with the artifact
-   * whose bytecode matches the code behind it.
+   * Ethereum: the cluster's deploy records (`outpost-addrs.json`,
+   * `liqeth-addrs.json` in its deployments directory), through
+   * {@link discoverEthereum}.
    */
   async function discoverEVM(context: Context): Promise<ChainContracts> {
     const { config, endpoint, ethereumChainId, nodeAnswers } = context,
       deploymentsPath = ClusterConfigProvider.ethereumDeploymentsPath(config),
-      named = EthereumAddressFiles.map(file => Path.join(deploymentsPath, file))
+      addressBooks = EthereumAddressFiles.map(file => Path.join(deploymentsPath, file))
         .filter(file => Fs.existsSync(file))
-        .flatMap(file => Object.entries(JSON.parse(Fs.readFileSync(file, "utf8")) as Record<string, string>)),
+        .map(file => JSON.parse(Fs.readFileSync(file, "utf8")) as EthereumAddressBook)
+    return discoverEthereum(addressBooks, { ethereumPath: config.ethereumPath, endpoint, nodeAnswers, chainId: ethereumChainId })
+  }
+
+  /**
+   * Ethereum: every address the address books name, grouped (one address
+   * carries every name it was deployed or upgraded under), with the artifact
+   * whose bytecode matches the code behind it, and a label for each proxy's
+   * implementation.
+   *
+   * @param addressBooks - The deploy's address books.
+   * @param context - The artifacts and the node.
+   * @returns The contracts and implementation labels.
+   */
+  export async function discoverEthereum(addressBooks: EthereumAddressBook[], context: EthereumContext): Promise<ChainContracts> {
+    const { ethereumPath, endpoint, chainId, nodeAnswers } = context,
+      named = addressBooks.flatMap(addressBook => Object.entries(addressBook)),
       byAddress = groupBy(named, ([, address]) => address.toLowerCase()),
-      artifacts = EthereumArtifactIndex.load(config.ethereumPath),
+      artifacts = EthereumArtifactIndex.load(ethereumPath),
       provider = nodeAnswers
         ? new ethers.JsonRpcProvider(endpoint, undefined, {
-            staticNetwork: ethereumChainId == null ? true : ethers.Network.from(ethereumChainId)
+            staticNetwork: chainId == null ? true : ethers.Network.from(chainId)
           })
         : undefined
     try {
@@ -169,7 +203,7 @@ export namespace ClusterContractDiscovery {
       candidates = names.filter(name => artifacts.has(name)).map(name => artifacts.get(name)),
       artifact = candidates.length === 0 ? undefined : EthereumArtifactIndex.choose(candidates, code),
       label = labelOf(names, artifact?.contractName),
-      contract: ClusterContract = {
+      contract: RegisteredContract = {
         chain: ChainKind.EVM,
         label,
         address: ethers.getAddress(address.toLowerCase()),

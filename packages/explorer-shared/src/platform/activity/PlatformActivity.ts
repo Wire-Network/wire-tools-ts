@@ -2,7 +2,7 @@ import { ChainKind } from "@wireio/opp-typescript-models"
 import { sortBy } from "lodash"
 
 import { ChainInspector, type ActivityOptions } from "../../inspectors/index.js"
-import type { ClusterContract, DecodedTransaction } from "../../model/index.js"
+import type { RegisteredContract, DecodedTransaction } from "../../model/index.js"
 import type { TimeWindow } from "../../time/index.js"
 import { collectAsyncIterable, mapAsyncIterable, mergeAsyncIterables } from "../../utils/index.js"
 import { OppEnricher } from "../opp/index.js"
@@ -44,7 +44,7 @@ export namespace PlatformActivity {
    * @returns Every contract any of them names.
    * @throws When a query names no contract.
    */
-  export function assertContracts(registry: ClusterContractRegistry, queries: string[]): ClusterContract[] {
+  export function assertContracts(registry: ClusterContractRegistry, queries: string[]): RegisteredContract[] {
     return queries.flatMap(query => {
       const found = registry.find(query)
       if (found.length === 0) throw new Error(`PlatformActivity: no contract named "${query}" in the cluster`)

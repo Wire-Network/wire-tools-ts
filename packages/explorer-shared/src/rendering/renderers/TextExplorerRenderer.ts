@@ -10,7 +10,7 @@ import {
   ListSlots,
   TransactionStatus,
   type BalanceChange,
-  type ClusterContract,
+  type RegisteredContract,
   type ContractReference,
   type ContractState,
   type DecodedArgument,
@@ -24,6 +24,7 @@ import {
   type OppUnresolvedPayload,
   type StateEntry
 } from "../../model/index.js"
+import type { LiqEthCapture } from "../../staking/index.js"
 import { OutputFormat } from "../OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig } from "../RenderOptions.js"
 
@@ -96,7 +97,26 @@ const Labels = {
   on: "on",
   alsoDelivered: "also",
   unresolved: "not followed",
-  emptySlot: "empty slot"
+  emptySlot: "empty slot",
+  finalized: "finalized",
+  eventsFrom: "events from block",
+  rpc: "rpc",
+  beacon: "beacon",
+  noBeacon: "none",
+  captured: "captured",
+  views: "views",
+  calls: "calls",
+  transactionCount: "transactions",
+  reverted: "reverted",
+  unknown: "unknown",
+  failed: "failed",
+  validators: "validators",
+  keys: "keys",
+  pendingKeys: "pending keys",
+  operators: "operators",
+  beaconRecords: "beacon records",
+  skipped: "skipped (not in these versions):",
+  beaconError: "beacon not read:"
 } as const
 
 /** Appended to a noun counting more than one. */
@@ -191,10 +211,63 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
     ].join("\n\n")
   },
 
-  contracts(contracts: ClusterContract[], config: RenderConfig): string {
+  contracts(contracts: RegisteredContract[], config: RenderConfig): string {
     return uniq(contracts.map(({ chain }) => chain))
       .flatMap(chain => contractLines(config, contracts.filter(contract => contract.chain === chain)))
       .join("\n")
+  },
+
+  capture(manifest: LiqEthCapture.Manifest, config: RenderConfig): string {
+    const { counts } = manifest,
+      labelWidth = Math.max(0, ...manifest.contracts.map(({ contract }) => contract.length)),
+      count = (value: number, noun: string, failures = 0, failed = "") =>
+        `${noun} ${value}${failures > 0 ? ` (${failures} ${failed})` : ""}`
+    return [
+      paint(
+        config,
+        Styles.heading,
+        [manifest.network, `${Labels.block} ${manifest.block}`, manifest.blockTime].join(ColumnGap)
+      ),
+      ...indented(1, [
+        [
+          `${Labels.finalized} ${manifest.finalizedBlock}`,
+          `${Labels.eventsFrom} ${manifest.deployBlock}`,
+          `${Labels.rpc} ${manifest.rpc}`,
+          `${Labels.beacon} ${manifest.beacon.length > 0 ? manifest.beacon.join(ItemSeparator) : Labels.noBeacon}`
+        ].join(DetailSeparator),
+        paint(config, Styles.heading, Labels.contracts),
+        ...indented(
+          1,
+          manifest.contracts.map(contract =>
+            [
+              paint(config, Styles.label, contract.contract.padEnd(labelWidth)),
+              contract.address,
+              paint(config, Styles.function, contract.interfaceName)
+            ].join(ColumnGap)
+          )
+        ),
+        paint(config, Styles.heading, Labels.captured),
+        ...indented(1, [
+          [
+            count(counts.views, Labels.views, counts.viewErrors, Labels.reverted),
+            count(counts.calls, Labels.calls, counts.callErrors, Labels.reverted),
+            count(counts.events, Labels.events, counts.unknownEvents, Labels.unknown),
+            count(counts.transactions, Labels.transactionCount, counts.transactionErrors, Labels.failed)
+          ].join(DetailSeparator),
+          [
+            count(counts.validators, Labels.validators),
+            count(counts.keys, Labels.keys),
+            count(counts.pendingKeys, Labels.pendingKeys),
+            count(counts.operators, Labels.operators),
+            count(counts.beaconRecords, Labels.beaconRecords)
+          ].join(DetailSeparator)
+        ]),
+        ...(manifest.skippedCalls.length > 0
+          ? [paint(config, Styles.muted, `${Labels.skipped} ${manifest.skippedCalls.join(ItemSeparator)}`)]
+          : []),
+        ...manifest.beaconErrors.map(error => paint(config, Styles.failure, `${Labels.beaconError} ${error}`))
+      ])
+    ].join("\n")
   }
 }
 
@@ -203,9 +276,9 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
  * label), the interface that decodes it, then a proxy's implementation and the
  * other names the contract goes by.
  */
-function contractLines(config: RenderConfig, contracts: ClusterContract[]): string[] {
-  const addressOf = (contract: ClusterContract) => (contract.address === contract.label ? "" : contract.address),
-    interfaceOf = (contract: ClusterContract) => contract.interfaceName ?? contract.interfaceSource ?? Labels.noInterface,
+function contractLines(config: RenderConfig, contracts: RegisteredContract[]): string[] {
+  const addressOf = (contract: RegisteredContract) => (contract.address === contract.label ? "" : contract.address),
+    interfaceOf = (contract: RegisteredContract) => contract.interfaceName ?? contract.interfaceSource ?? Labels.noInterface,
     labelWidth = Math.max(0, ...contracts.map(contract => contract.label.length)),
     addressWidth = Math.max(0, ...contracts.map(contract => addressOf(contract).length)),
     interfaceWidth = Math.max(0, ...contracts.map(contract => interfaceOf(contract).length))
