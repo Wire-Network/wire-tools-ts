@@ -64,6 +64,20 @@ describe("NetworkProfiles", () => {
     expect(profile.ethereum.artifactsPath).toBe("/home/tester/wire-ethereum")
   })
 
+  it("resolves a yield snapshot directory like the other paths, and leaves it out when the profile names none", () => {
+    const file = writeDocument({
+        networks: {
+          "hoodi-bdj5": { ethereum: { ...Ethereum, artifactsPath: "/repo", yieldSnapshotsPath: "~/dev/testing/yield_snapshots-bdj5" } },
+          relative: { ethereum: { ...Ethereum, artifactsPath: "/repo", yieldSnapshotsPath: "snapshots" } },
+          mainnet: { ethereum: { ...Ethereum, artifactsPath: "/repo" } }
+        }
+      }),
+      profiles = NetworkProfiles.load(file, { environment: {}, homePath: Home })
+    expect(profiles.assert("hoodi-bdj5").profile.ethereum.yieldSnapshotsPath).toBe("/home/tester/dev/testing/yield_snapshots-bdj5")
+    expect(profiles.assert("relative").profile.ethereum.yieldSnapshotsPath).toBe(Path.join(directory, "snapshots"))
+    expect("yieldSnapshotsPath" in profiles.assert("mainnet").profile.ethereum).toBe(false)
+  })
+
   it("takes the artifacts from $WIRE_ETH_PATH when the profile names none", () => {
     const file = writeDocument({ networks: { mainnet: { ethereum: Ethereum } } }),
       { profile } = NetworkProfiles.load(file, { environment: { WIRE_ETH_PATH: "/repos/wire-ethereum" }, homePath: Home }).assert(

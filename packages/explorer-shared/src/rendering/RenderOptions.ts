@@ -3,6 +3,7 @@ import type {
   ContractState,
   DecodedTransaction,
   OppTrace,
+  StakingBalanceRecord,
   StakingOperator,
   StakingValidator
 } from "../model/index.js"
@@ -84,4 +85,11 @@ export interface ExplorerRendererBackend {
    * @returns The text.
    */
   operators(list: StakingOperator.List, config: RenderConfig): string
+  /**
+   * Render a balance-recording run.
+   * @param list - Each slot it wanted and where it read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  balances(list: StakingBalanceRecord.List, config: RenderConfig): string
 }

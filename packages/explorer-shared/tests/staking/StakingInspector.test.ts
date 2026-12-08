@@ -35,6 +35,7 @@ describe("StakingInspector", () => {
           registry: createDeployment().registry,
           beacon: BeaconClient.create([]),
           logs: undefined,
+          balances: undefined,
           createInspector: jest.fn(() => ({ close }) as unknown as ChainInspectorEVM)
         },
         inspector = StakingInspector.create(ChainKind.EVM, context, { block: 5 })

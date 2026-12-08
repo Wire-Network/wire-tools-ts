@@ -3,6 +3,7 @@ import Os from "node:os"
 import Path from "node:path"
 
 import {
+  BeaconBalanceStore,
   BeaconClient,
   BeaconUnavailableError,
   BeaconValidatorStatus,
@@ -12,6 +13,9 @@ import {
   LiqEthDiscovery,
   LiqEthPendingKeys,
   LiqEthReader,
+  LiqEthYieldRounds,
+  StakingBalanceRecordOutcome,
+  StakingBalanceRecordReason,
   StakingInspector,
   StakingInspectorEVM,
   StakingOperatorVerdict,
@@ -26,10 +30,12 @@ import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { Logger } from "@wireio/shared"
 import { ethers } from "ethers"
+import { match } from "ts-pattern"
 
 import type { GetLogsFilter } from "../../events/eventFixtures.js"
 import { FixedRegistry } from "../../platform/registry/registryFixtures.js"
 import {
+  Bdj5Snapshot,
   contractAddress,
   createDeployment,
   createFakeInspector,
@@ -61,14 +67,19 @@ const Latest = 1_000,
   DepositHash = `0x${"02".repeat(32)}`,
   DepositedTopic = ethers.id("Deposited(uint256)"),
   UploadedTopic = ethers.id("KeyUploaded(uint256,address)"),
+  SubmittedTopic = ethers.id("YieldSubmitted(uint64,address)"),
+  FinalizedTopic = ethers.id("Finalized(uint64,address,uint256,int256)"),
+  SubmitHash = `0x${"03".repeat(32)}`,
+  FinalizeHash = `0x${"04".repeat(32)}`,
+  RoundTarget = BigInt(Bdj5Snapshot.ts),
   Genesis = { genesis_time: "1742213400" },
   Spec = { SECONDS_PER_SLOT: "12", SLOTS_PER_EPOCH: "32", [StakingInspectorEVM.ChurnLimitKey]: "256000000000" },
   HeadSlot = 4_000_000
 
-/** A raw log the StakingModule emitted at {@link LogBlock}. */
-function rawLog(topic: string, transactionHash: string, logIndex: number): EthereumLog {
+/** A raw log a contract (the StakingModule unless named) emitted at {@link LogBlock}. */
+function rawLog(topic: string, transactionHash: string, logIndex: number, contract = LiqEthContract.StakingModule): EthereumLog {
   return {
-    address: contractAddress(LiqEthContract.StakingModule).toLowerCase(),
+    address: contractAddress(contract).toLowerCase(),
     topics: [topic],
     data: "0x",
     blockNumber: ethers.toQuantity(LogBlock),
@@ -80,12 +91,27 @@ function rawLog(topic: string, transactionHash: string, logIndex: number): Ether
   }
 }
 
-/** The event a raw log decodes to: V1's upload of the active key, or the deposit of the waiting one. */
+/** The event a raw log decodes to: V1's upload of the active key, the deposit of the waiting one, or the deployer's submission and win of bdj5's first round. */
 function decodeLog(entry: EthereumLog): DecodedEvent {
-  const emitter = { address: contractAddress(LiqEthContract.StakingModule) }
-  return entry.topics[0] === UploadedTopic
-    ? { emitter, name: LiqEthDiscovery.KeyUploadedEvent, arguments: [{ name: "id", type: "uint256", value: 1n }, { name: "operator", type: "address", value: Deployer }] }
-    : { emitter, name: LiqEthDiscovery.DepositedEvent, arguments: [{ name: "id", type: "uint256", value: BigInt(DepositedDigest) }] }
+  const emitter = { address: ethers.getAddress(entry.address) },
+    target = { name: LiqEthYieldRounds.TargetMember, type: "uint64", value: RoundTarget }
+  return match(entry.topics[0])
+    .with(UploadedTopic, () => ({
+      emitter,
+      name: LiqEthDiscovery.KeyUploadedEvent,
+      arguments: [{ name: "id", type: "uint256", value: 1n }, { name: "operator", type: "address", value: Deployer }]
+    }))
+    .with(SubmittedTopic, () => ({
+      emitter,
+      name: LiqEthYieldRounds.SubmittedEvent,
+      arguments: [target, { name: LiqEthYieldRounds.ProposerMember, type: "address", value: Deployer }]
+    }))
+    .with(FinalizedTopic, () => ({
+      emitter,
+      name: LiqEthYieldRounds.FinalizedEvent,
+      arguments: [target, { name: LiqEthYieldRounds.WinnerMember, type: "address", value: Deployer }]
+    }))
+    .otherwise(() => ({ emitter, name: LiqEthDiscovery.DepositedEvent, arguments: [{ name: "id", type: "uint256", value: BigInt(DepositedDigest) }] }))
 }
 
 /** Each key KeyBondManager stores, by digest. */
@@ -124,7 +150,9 @@ function createBeacon(): BeaconClient {
     configured: true,
     genesis: jest.fn(async () => Genesis),
     spec: jest.fn(async () => Spec),
+    describe: jest.fn(() => "beacon.example"),
     header: jest.fn(async () => ({ header: { message: { slot: String(HeadSlot) } } })),
+    balances: jest.fn(async () => [{ index: String(ValidatorIndex), balance: "32083000000" }]),
     validators: jest.fn(async () => [
       {
         index: String(ValidatorIndex),
@@ -172,16 +200,25 @@ describe("StakingInspectorEVM", () => {
         getStorage: jest.fn(async (_address: string, slot: bigint) => storage.get(BigInt(slot)) ?? word(0n)),
         send: jest.fn(async (method: string, [filter]: [GetLogsFilter]) =>
           method === EthereumLogScanner.GetLogsMethod && Number(filter.fromBlock) <= LogBlock
-            ? [rawLog(UploadedTopic, UploadHash, 0), rawLog(DepositedTopic, DepositHash, 1)]
+            ? [
+                rawLog(UploadedTopic, UploadHash, 0),
+                rawLog(DepositedTopic, DepositHash, 1),
+                rawLog(SubmittedTopic, SubmitHash, 2, LiqEthContract.YieldOracle),
+                rawLog(FinalizedTopic, FinalizeHash, 3, LiqEthContract.YieldOracle)
+              ].filter(entry => filter.address.map(address => address.toLowerCase()).includes(entry.address))
             : []
         )
       },
       decodeLog: jest.fn(decodeLog),
-      transactionCall: jest.fn(async () => ({
-        function: LiqEthDiscovery.UploadKeyFunction,
-        arguments: [{ name: LiqEthDiscovery.PubkeyMember, type: "bytes", value: ActivePubkey }],
-        accounts: []
-      })),
+      transactionCall: jest.fn(async (hash: string) =>
+        hash === SubmitHash
+          ? { function: "submitDailyYield", arguments: [{ name: LiqEthYieldRounds.RootArgument, type: "bytes32", value: Bdj5Snapshot.yieldRoot }], accounts: [] }
+          : {
+              function: LiqEthDiscovery.UploadKeyFunction,
+              arguments: [{ name: LiqEthDiscovery.PubkeyMember, type: "bytes", value: ActivePubkey }],
+              accounts: []
+            }
+      ),
       close: jest.fn()
     }) as unknown as ChainInspectorEVM
     const network: NetworkProfile.Named = {
@@ -203,6 +240,7 @@ describe("StakingInspectorEVM", () => {
       registry: fixture.registry,
       beacon: createBeacon(),
       logs: new EthereumLogCache(Path.join(directory, "cache")),
+      balances: new BeaconBalanceStore(Path.join(directory, BeaconBalanceStore.BalancesSubpath)),
       createInspector: jest.fn(() => fake)
     }
   })
@@ -268,6 +306,28 @@ describe("StakingInspectorEVM", () => {
       expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("the beacon columns are left out"))).toBe(true)
     })
 
+    it("stores the pool's balances at the finalized slot while it reads, once", async () => {
+      await new StakingInspectorEVM(context).validators()
+      await new StakingInspectorEVM(context).validators()
+      expect(context.beacon.header).toHaveBeenCalledWith(BeaconClient.NamedState.finalized)
+      expect(context.beacon.balances).toHaveBeenCalledTimes(1)
+      expect(context.beacon.balances).toHaveBeenCalledWith(HeadSlot, [String(ValidatorIndex)])
+      expect(context.balances.balancesAt(HeadSlot)).toEqual(new Map([[String(ValidatorIndex), 32_083_000_000n]]))
+    })
+
+    it("goes on with a warning when storing the balances fails, and stores nothing when no beacon node answered", async () => {
+      const record = jest.spyOn(Logger.prototype, "log")
+      jest.mocked(context.beacon.balances).mockRejectedValueOnce(new Error("state pruned"))
+      expect((await new StakingInspectorEVM(context).validators()).validators).toHaveLength(3)
+      expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("recording validator balances failed: state pruned"))).toBe(
+        true
+      )
+      jest.mocked(context.beacon.balances).mockClear()
+      jest.mocked(context.beacon.genesis).mockRejectedValueOnce(new BeaconUnavailableError("no beacon node answers"))
+      await new StakingInspectorEVM(context).validators()
+      expect(context.beacon.balances).not.toHaveBeenCalled()
+    })
+
     it("fails on any other beacon error", async () => {
       jest.mocked(context.beacon.spec).mockRejectedValue(new Error("malformed spec"))
       await expect(new StakingInspectorEVM(context).validators()).rejects.toThrow("malformed spec")
@@ -297,6 +357,41 @@ describe("StakingInspectorEVM", () => {
 
     it("keeps only the operators that can add a key when asked", async () => {
       expect((await new StakingInspectorEVM(context).operators({ canAddOnly: true })).operators).toEqual([])
+    })
+  })
+
+  describe("record", () => {
+    it("stores the finalized slot's balances and imports the snapshot whose root the round's winner committed", async () => {
+      const snapshotsPath = Path.join(directory, "snapshots")
+      Fs.mkdirSync(snapshotsPath)
+      Fs.writeFileSync(Path.join(snapshotsPath, `snapshot_${Bdj5Snapshot.ts}.json`), JSON.stringify(Bdj5Snapshot))
+      const network = { ...context.network, profile: { ethereum: { ...context.network.profile.ethereum, yieldSnapshotsPath: snapshotsPath } } },
+        list = await new StakingInspectorEVM({ ...context, network }).record()
+      expect(list).toMatchObject({
+        chain: ChainKind.EVM,
+        network: "hoodi-test",
+        block: Latest - LiqEthReader.PinDepth,
+        beacon: { nodes: ["beacon.example"], read: true },
+        validators: 1,
+        snapshots: { path: snapshotsPath, files: 1, unreadable: 0 }
+      })
+      expect(list.records.map(record => [record.slot, record.reason, record.outcome, record.stored])).toEqual([
+        [HeadSlot, StakingBalanceRecordReason.finalizedBlock, StakingBalanceRecordOutcome.stored, 1],
+        [Bdj5Snapshot.slot, StakingBalanceRecordReason.snapshot, StakingBalanceRecordOutcome.stored, 3]
+      ])
+      expect(fake.transactionCall).toHaveBeenCalledWith(SubmitHash)
+      expect(context.balances.balancesAt(Bdj5Snapshot.slot).size).toBe(3)
+    })
+
+    it("imports nothing when the profile names no snapshot directory", async () => {
+      const list = await new StakingInspectorEVM(context).record()
+      expect(list.snapshots).toBeUndefined()
+      expect(list.records.map(record => record.reason)).toEqual([StakingBalanceRecordReason.finalizedBlock])
+    })
+
+    it("refuses a deployment without a StakingModule it can read", async () => {
+      const { registry } = createDeployment({ [LiqEthContract.KeyBondManager]: LiveAbis[LiqEthContract.KeyBondManager] })
+      await expect(new StakingInspectorEVM({ ...context, registry }).record()).rejects.toThrow("hoodi-test has no StakingModule with a known interface")
     })
   })
 

@@ -2,6 +2,7 @@ import { getLogger, getStdoutLogger, StdoutAppender } from "@wireio/cluster-tool
 import Path from "node:path"
 
 import {
+  BeaconBalanceStore,
   BeaconClient,
   ChainInspector,
   ClusterContractRegistry,
@@ -141,7 +142,8 @@ export class ExplorerContext {
 
   /**
    * What a network's staking reads go through: its contracts, its beacon nodes,
-   * and its event cache (cleared first when `refresh`).
+   * its event cache (cleared first when `refresh`) and its balance store (never
+   * cleared: the beacon states it holds cannot be read again).
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables and the cache directory's base are read.
    * @param refresh - Whether to rebuild the event cache from the deploy block.
@@ -153,11 +155,11 @@ export class ExplorerContext {
     refresh: boolean
   ): Promise<StakingInspector.Context> {
     const registry = await this.createNetworkRegistry(network, environment),
-      logs = new EthereumLogCache(
-        Path.join(ExplorerPaths.profileCachePath(network.name, { environment }), EthereumLogCache.LogsSubpath)
-      )
+      cachePath = ExplorerPaths.profileCachePath(network.name, { environment }),
+      logs = new EthereumLogCache(Path.join(cachePath, EthereumLogCache.LogsSubpath)),
+      balances = new BeaconBalanceStore(Path.join(cachePath, BeaconBalanceStore.BalancesSubpath))
     if (refresh) logs.clear()
-    return { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs }
+    return { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs, balances }
   }
 
   /**

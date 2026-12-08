@@ -6,6 +6,7 @@ import type {
   ContractState,
   DecodedTransaction,
   OppTrace,
+  StakingBalanceRecord,
   StakingOperator,
   StakingValidator
 } from "../model/index.js"
@@ -120,6 +121,18 @@ export namespace ExplorerRenderer {
    */
   export function operators(format: OutputFormat, list: StakingOperator.List, options: RenderOptions = {}): string {
     return backendFor(format).operators(list, resolve(options))
+  }
+
+  /**
+   * Render a balance-recording run (`wex staking record`).
+   *
+   * @param format - Text (a table) or JSON.
+   * @param list - Each slot the run wanted, and where it read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered run.
+   */
+  export function balances(format: OutputFormat, list: StakingBalanceRecord.List, options: RenderOptions = {}): string {
+    return backendFor(format).balances(list, resolve(options))
   }
 
   /** Options over their defaults. */

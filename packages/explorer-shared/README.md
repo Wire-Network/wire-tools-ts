@@ -284,6 +284,21 @@ network profile rather than a cluster directory.
   `StakingOperatorVerdict` per operator. `selectValidators` / `selectOperators` apply
   `--state`, `--operator` and `--can-add`. `ExplorerRenderer.validators` /
   `.operators` print them as tables (`TextTable`) or JSON.
+- **Balance recording.** Beacon nodes serve no state older than the newest finalized
+  block, so a yield round's balances must be kept while its target is that block.
+  `BeaconBalanceStore` (a profile's `balances/`, JSON Lines per `ShardSlots` slots, every
+  write under a file lock) holds `BeaconBalanceReading`s: validator → gwei at a slot,
+  from a beacon node (`BeaconBalanceSource.beacon`) or a confirmed crank snapshot
+  (`snapshot`); a stored balance is never replaced. `StakingInspector.record()` runs one
+  `LiqEthBalanceRecorder.record` pass and returns a `StakingBalanceRecord.List`: the
+  finalized slot's balances stored, the open and last round targets
+  (`LiqEthYieldRounds.readTargets`) placed against it, and each snapshot of the profile's
+  `yieldSnapshotsPath` (`LiqEthYieldSnapshots`) imported only when
+  `LiqEthYieldRounds.balancesRoot` over its balances equals the root its round's winning
+  submission committed (`finalizedRounds`, `readCommittedRoot`). Each slot carries a
+  `StakingBalanceRecordReason` and a `StakingBalanceRecordOutcome`. The validators and
+  operators views run the same pass without snapshots after a successful beacon read,
+  logging a failure and going on. `ExplorerRenderer.balances` prints a run.
 
 ## Development
 

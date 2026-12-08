@@ -282,6 +282,15 @@ describe("LiqEthValidators", () => {
     expect(LiqEthValidators.isStored([Operator])).toBe(false)
   })
 
+  it("reads the pool's validator indexes from its view, and none from an entry without a list", () => {
+    expect(LiqEthValidators.indexesOf({ kind: StateEntryKind.view, name: LiqEthValidators.IndexesView, value: [1_657_045n, 1_657_046, "x"] })).toEqual([
+      1_657_045n,
+      1_657_046n
+    ])
+    expect(LiqEthValidators.indexesOf({ kind: StateEntryKind.view, name: LiqEthValidators.IndexesView, error: { name: "Panic", arguments: [] } })).toEqual([])
+    expect(LiqEthValidators.indexesOf(undefined)).toEqual([])
+  })
+
   it("reads a recorded validator's members, and nothing from a value that is not a record", () => {
     expect(LiqEthValidators.recordOf(record({ withdrawn: true, exitEpoch: 9 }))).toEqual({
       activationEpoch: 100n,

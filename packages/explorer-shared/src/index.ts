@@ -1,3 +1,4 @@
+export * from "./balances/index.js"
 export * from "./clients/index.js"
 export * from "./events/index.js"
 export * from "./inspectors/index.js"

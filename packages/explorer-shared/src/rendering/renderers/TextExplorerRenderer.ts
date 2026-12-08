@@ -1,8 +1,9 @@
+import Path from "node:path"
 import { styleText } from "node:util"
 
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { formatUnits } from "ethers"
-import { isPlainObject, sortBy, uniq } from "lodash"
+import { isPlainObject, sortBy, sum, uniq } from "lodash"
 import { match, P } from "ts-pattern"
 
 import {
@@ -22,9 +23,12 @@ import {
   type OppHop,
   type OppTrace,
   type OppUnresolvedPayload,
+  StakingBalanceRecordOutcome,
+  StakingBalanceRecordReason,
   StakingOperatorVerdict,
   StakingValidator,
   StakingValidatorStage,
+  type StakingBalanceRecord,
   type StakingOperator,
   type StakingSource,
   type StateEntry
@@ -137,7 +141,12 @@ const Labels = {
   keyWord: "key",
   validator: "validator",
   operator: "operator",
-  noKeys: "none"
+  noKeys: "none",
+  balancesStored: "balance(s) stored",
+  nothingToRecord: "nothing to record",
+  snapshots: "snapshots",
+  snapshotFile: "file",
+  unreadableSnapshots: "unreadable"
 } as const
 
 /** The headings of the validators table. */
@@ -164,6 +173,45 @@ const OperatorColumns = {
   keys: "KEYS",
   canAdd: "CAN ADD A KEY"
 } as const
+
+/** The headings of a balance-recording run's table. */
+const BalanceRecordColumns = {
+  slot: "SLOT",
+  time: "TIME",
+  reason: "WANTED AS",
+  outcome: "OUTCOME",
+  stored: "STORED",
+  from: "FROM",
+  detail: "DETAIL"
+} as const
+
+/** Why a slot was wanted, as the record table prints it. */
+const BalanceRecordReasonNames: Record<StakingBalanceRecordReason, string> = {
+  [StakingBalanceRecordReason.finalizedBlock]: "finalized block",
+  [StakingBalanceRecordReason.openRound]: "open round's target",
+  [StakingBalanceRecordReason.lastRound]: "last round's target",
+  [StakingBalanceRecordReason.snapshot]: "crank snapshot"
+}
+
+/** What became of a slot, as the record table prints it. */
+const BalanceRecordOutcomeNames: Record<StakingBalanceRecordOutcome, string> = {
+  [StakingBalanceRecordOutcome.stored]: "stored",
+  [StakingBalanceRecordOutcome.alreadyStored]: "already stored",
+  [StakingBalanceRecordOutcome.notFinalized]: "not finalized yet",
+  [StakingBalanceRecordOutcome.unavailable]: "unavailable",
+  [StakingBalanceRecordOutcome.unconfirmed]: "unconfirmed",
+  [StakingBalanceRecordOutcome.rejected]: "rejected"
+}
+
+/** The style of each outcome. */
+const BalanceRecordOutcomeStyles: Record<StakingBalanceRecordOutcome, StyleFormat> = {
+  [StakingBalanceRecordOutcome.stored]: Styles.success,
+  [StakingBalanceRecordOutcome.alreadyStored]: Styles.muted,
+  [StakingBalanceRecordOutcome.notFinalized]: Styles.label,
+  [StakingBalanceRecordOutcome.unavailable]: Styles.failure,
+  [StakingBalanceRecordOutcome.unconfirmed]: Styles.label,
+  [StakingBalanceRecordOutcome.rejected]: Styles.failure
+}
 
 /** Each stage as the tables print it. */
 const StageNames: Record<StakingValidatorStage, string> = {
@@ -212,6 +260,8 @@ const DateLength = 10
 const ReasonSeparator = ": "
 /** Separates a queue position from the queue's length. */
 const PositionSeparator = "/"
+/** Separates the balances a run stored from the validators it wanted (`3/5`). */
+const StoredSeparator = "/"
 
 /** Appended to a noun counting more than one. */
 const PluralSuffix = "s"
@@ -416,7 +466,52 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
         ...TextTable.render(columns, rows, { header: text => paint(config, Styles.heading, text) })
       ])
     ].join("\n")
+  },
+
+  balances(list: StakingBalanceRecord.List, config: RenderConfig): string {
+    const columns: TextTableColumn[] = [
+        { header: BalanceRecordColumns.slot, align: TextTableAlign.right },
+        { header: BalanceRecordColumns.time },
+        { header: BalanceRecordColumns.reason },
+        { header: BalanceRecordColumns.outcome },
+        { header: BalanceRecordColumns.stored, align: TextTableAlign.right },
+        { header: BalanceRecordColumns.from, omitEmpty: true },
+        { header: BalanceRecordColumns.detail, omitEmpty: true }
+      ],
+      stored = sum(list.records.map(record => record.stored)),
+      rows = list.records.map(record => balanceRecordRow(config, record))
+    return [
+      sourceLine(config, list),
+      ...indented(1, [
+        `${counted(list.validators, Labels.validator)}${DetailSeparator}${stored} ${Labels.balancesStored}`,
+        ...(list.snapshots != null ? [snapshotsLine(config, list.snapshots)] : []),
+        ...(rows.length === 0
+          ? [Labels.nothingToRecord]
+          : TextTable.render(columns, rows, { header: text => paint(config, Styles.heading, text) }))
+      ])
+    ].join("\n")
   }
+}
+
+/** One recorded slot's cells. */
+function balanceRecordRow(config: RenderConfig, record: StakingBalanceRecord): string[] {
+  return [
+    String(record.slot),
+    localTime(record.time).slice(0, MinuteLength),
+    BalanceRecordReasonNames[record.reason],
+    paint(config, BalanceRecordOutcomeStyles[record.outcome], BalanceRecordOutcomeNames[record.outcome]),
+    `${record.stored}${StoredSeparator}${record.validators}`,
+    record.reason === StakingBalanceRecordReason.snapshot && record.from != null ? Path.basename(record.from) : "",
+    record.detail ?? ""
+  ]
+}
+
+/** A record run's snapshot directory: `snapshots <path>: 25 files · 1 unreadable`. */
+function snapshotsLine(config: RenderConfig, snapshots: StakingBalanceRecord.Snapshots): string {
+  return [
+    `${Labels.snapshots} ${snapshots.path}: ${counted(snapshots.files, Labels.snapshotFile)}`,
+    ...(snapshots.unreadable > 0 ? [paint(config, Styles.failure, `${snapshots.unreadable} ${Labels.unreadableSnapshots}`)] : [])
+  ].join(DetailSeparator)
 }
 
 /** A staking view's first line: the network, the block and its time, and the beacon nodes read (or why not). */

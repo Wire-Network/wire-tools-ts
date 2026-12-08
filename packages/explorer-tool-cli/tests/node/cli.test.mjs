@@ -59,10 +59,10 @@ const Trace = {
 /** The environment every run gets: the test's own, without a cluster path to fall back to. */
 const RunEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "WIRE_CLUSTER_PATH"))
 
-/** Run the wex bin with `args`; resolves its exit status and output. */
-function run(args) {
+/** Run the wex bin with `args` (in `environment`); resolves its exit status and output. */
+function run(args, environment = RunEnvironment) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [WexBin, ...args], { cwd: Sandbox, env: RunEnvironment }),
+    const child = spawn(process.execPath, [WexBin, ...args], { cwd: Sandbox, env: environment }),
       stdout = [],
       stderr = []
     let timedOut = false
@@ -315,5 +315,173 @@ describe("wex", () => {
     Assert.equal(status, 1)
     Assert.equal(stdout, "")
     Assert.match(stderr, /\[wex\] contracts failed/)
+  })
+})
+
+/** A liqETH pool of one validator behind stub Ethereum and beacon nodes, recorded twice by the built `wex staking record`. */
+describe("wex staking record", () => {
+  const ValidatorIndex = "1657045",
+    FinalizedSlot = "4545470",
+    Balance = "32082923579",
+    HeadBlock = 100,
+    BlockTimestamp = 1_796_759_040,
+    StakingModuleAddress = `0x${"a1".repeat(20)}`,
+    IndexesAbi = [{ type: "function", name: "getAllValIndexes", inputs: [], outputs: [{ name: "", type: "uint64[]" }], stateMutability: "view" }],
+    /** `getAllValIndexes()`'s selector, and its answer `[1657045]` ABI-encoded (both computed with ethers). */
+    IndexesSelector = "0x5c8db746",
+    IndexesAnswer = `0x${"20".padStart(64, "0")}${"1".padStart(64, "0")}${(1_657_045).toString(16).padStart(64, "0")}`,
+    ZeroWord = `0x${"00".repeat(32)}`,
+    CacheHome = Path.join(Sandbox, "record-cache"),
+    NetworksFile = Path.join(Sandbox, "record-networks.json")
+  let ethereumServer, beaconServer, balanceReads = 0
+
+  /** A JSON-RPC quantity. */
+  function quantity(value) {
+    return `0x${value.toString(16)}`
+  }
+
+  /** One JSON-RPC answer of the stub Ethereum node. */
+  function ethereumAnswer({ id, method, params }) {
+    const result = {
+      eth_chainId: () => quantity(ProfileChainId),
+      eth_blockNumber: () => quantity(HeadBlock),
+      eth_getBlockByNumber: () => ({
+        number: params[0],
+        hash: `0x${"11".repeat(32)}`,
+        parentHash: `0x${"22".repeat(32)}`,
+        timestamp: quantity(BlockTimestamp),
+        nonce: "0x0000000000000000",
+        difficulty: "0x0",
+        gasLimit: "0x1c9c380",
+        gasUsed: "0x0",
+        miner: `0x${"00".repeat(20)}`,
+        extraData: "0x",
+        baseFeePerGas: "0x1",
+        transactions: []
+      }),
+      eth_getStorageAt: () => ZeroWord,
+      eth_getCode: () => "0x6001",
+      eth_call: () => (params[0].data === IndexesSelector ? IndexesAnswer : "0x")
+    }[method]
+    return result == null ? { jsonrpc: "2.0", id, error: { code: -32601, message: `no ${method}` } } : { jsonrpc: "2.0", id, result: result() }
+  }
+
+  /** One beacon API answer of the stub beacon node, by path. */
+  function beaconAnswer(url) {
+    const [path] = url.split("?")
+    if (path === "/eth/v1/beacon/genesis") {
+      return { genesis_time: "1742213400", genesis_validators_root: ZeroWord, genesis_fork_version: "0x10000910" }
+    }
+    if (path === "/eth/v1/config/spec") return { SECONDS_PER_SLOT: "12", SLOTS_PER_EPOCH: "32" }
+    if (path === "/eth/v1/beacon/headers/finalized") return { root: ZeroWord, canonical: true, header: { message: { slot: FinalizedSlot } } }
+    if (path === `/eth/v1/beacon/states/${FinalizedSlot}/validator_balances`) {
+      balanceReads++
+      return [{ index: ValidatorIndex, balance: Balance }]
+    }
+    return undefined
+  }
+
+  /** A JSON HTTP server on a registry-issued port. */
+  async function listen(preferredPort, handle) {
+    const port = await BindConfigProvider.findAvailable(preferredPort),
+      server = Http.createServer((request, response) => {
+        const chunks = []
+        request.on("data", chunk => chunks.push(chunk))
+        request.on("end", () => {
+          const [status, json] = handle(request.url, chunks.length === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString("utf8")))
+          response.writeHead(status, { "content-type": "application/json" })
+          response.end(JSON.stringify(json))
+        })
+      })
+    await new Promise(resolve => server.listen(port, Localhost, resolve))
+    return { server, url: toURL(port) }
+  }
+
+  before(async () => {
+    const ethereum = await listen(BindConfigProvider.DefaultAnvil, (_url, body) => [
+        200,
+        Array.isArray(body) ? body.map(ethereumAnswer) : ethereumAnswer(body)
+      ]),
+      beacon = await listen(BindConfigProvider.DefaultBiosHttp, url => {
+        const data = beaconAnswer(url)
+        return data == null ? [404, { code: 404, message: `no ${url}` }] : [200, { data }]
+      })
+    await BindConfigProvider.clearPortLocks()
+    ethereumServer = ethereum.server
+    beaconServer = beacon.server
+    const artifactPath = Path.join(Sandbox, "pool-ethereum", "artifacts", "contracts", "liqEth", "StakingModule.sol")
+    Fs.mkdirSync(artifactPath, { recursive: true })
+    Fs.writeFileSync(
+      Path.join(artifactPath, "StakingModule.json"),
+      JSON.stringify({ contractName: "StakingModule", abi: IndexesAbi, deployedBytecode: "0x6001" })
+    )
+    Fs.writeFileSync(Path.join(Sandbox, "pool-book.json"), JSON.stringify({ StakingModule: StakingModuleAddress }))
+    Fs.writeFileSync(
+      NetworksFile,
+      JSON.stringify({
+        networks: {
+          "stub-pool": {
+            ethereum: {
+              chainId: ProfileChainId,
+              rpc: { url: ethereum.url },
+              beacon: [{ url: beacon.url }],
+              addressBook: "./pool-book.json",
+              deployBlock: 0,
+              artifactsPath: Path.join(Sandbox, "pool-ethereum")
+            }
+          }
+        }
+      })
+    )
+  })
+
+  after(async () => {
+    await new Promise(resolve => ethereumServer.close(resolve))
+    await new Promise(resolve => beaconServer.close(resolve))
+  })
+
+  it("shows its examples in its help, and is listed among the staking views", async () => {
+    const help = await run(["staking", "record", "--help"]),
+      views = await run(["staking", "--help"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /wex staking record -n hoodi-bdj5/)
+    Assert.match(views.stdout, /wex staking record/)
+  })
+
+  it("stores the finalized slot's balance into the profile's cache, then finds it stored", async () => {
+    const environment = { ...RunEnvironment, XDG_CACHE_HOME: CacheHome },
+      args = ["staking", "record", "-n", "stub-pool", "--networks-file", NetworksFile, "--json"],
+      first = await run(args, environment),
+      second = await run(args, environment)
+    Assert.equal(first.status, 0, first.stderr)
+    Assert.equal(second.status, 0, second.stderr)
+    const firstRun = JSON.parse(first.stdout),
+      secondRun = JSON.parse(second.stdout)
+    Assert.equal(firstRun.network, "stub-pool")
+    Assert.equal(firstRun.validators, 1)
+    Assert.equal(firstRun.beacon.read, true)
+    Assert.equal(firstRun.beacon.nodes.length, 1)
+    Assert.deepEqual(
+      firstRun.records.map(record => [record.slot, record.reason, record.outcome, record.stored]),
+      [[Number(FinalizedSlot), "finalizedBlock", "stored", 1]]
+    )
+    Assert.deepEqual(
+      secondRun.records.map(record => [record.slot, record.outcome, record.stored]),
+      [[Number(FinalizedSlot), "alreadyStored", 0]]
+    )
+    Assert.equal(balanceReads, 1)
+    const stored = Fs.readFileSync(Path.join(CacheHome, "wex", "stub-pool", "balances", "4500000.jsonl"), "utf8").trim().split("\n")
+    Assert.equal(stored.length, 1)
+    Assert.deepEqual(JSON.parse(stored[0]).balances, { [ValidatorIndex]: Balance })
+  })
+
+  it("prints the run as a table", async () => {
+    const { status, stdout } = await run(["staking", "record", "-n", "stub-pool", "--networks-file", NetworksFile], {
+      ...RunEnvironment,
+      XDG_CACHE_HOME: CacheHome
+    })
+    Assert.equal(status, 0)
+    Assert.match(stdout, /1 validator · 0 balance\(s\) stored/)
+    Assert.match(stdout, /4545470 {2}\S+ \S+ {2}finalized block {2}already stored/)
   })
 })

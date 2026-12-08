@@ -169,6 +169,16 @@ export namespace LiqEthValidators {
 
   /** The stage of a deposited key (status ACTIVE): withdrawn, exiting, active, active but unrecorded, or waiting. */
   /**
+   * The validator indexes StakingModule's {@link IndexesView} returned.
+   *
+   * @param entry - The view's entry.
+   * @returns The indexes, in the contract's order; none when the entry holds no list.
+   */
+  export function indexesOf(entry: StateEntry): bigint[] {
+    return Array.isArray(entry?.value) ? entry.value.map(index => DecodedValue.toBigInt(index)).filter(index => index != null) : []
+  }
+
+  /**
    * Whether a `getKey` answer is a key KeyBondManager stores: a record naming
    * an operator. A digest it never stored, or deleted, reads as the empty
    * record (the zero address).

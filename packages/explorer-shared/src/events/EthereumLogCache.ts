@@ -1,6 +1,7 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
+import { withFileLock } from "@wireio/cluster-tool"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { getLogger } from "@wireio/shared"
 import { groupBy } from "lodash"
@@ -36,6 +37,8 @@ export const EthereumLogCacheStateCodec = SchemaCodec.create<EthereumLogCacheSta
  * has not seen: one JSON-lines file of raw logs per contract, and a state file
  * saying how far each is cached. Only finalized blocks are cached; newer ones
  * are read again on every run, so a reorganization never leaves a stale log.
+ * Writes happen under the cache's file lock, so two runs scanning at once
+ * never store a log twice.
  */
 export class EthereumLogCache {
   /**
@@ -65,22 +68,15 @@ export class EthereumLogCache {
     finalizedBlock: number
   ): Promise<EthereumLog[]> {
     const keys = [...new Set(addresses.map(address => address.toLowerCase()))],
-      state = this.readState(),
-      cacheTo = Math.min(toBlock, finalizedBlock)
-    keys
-      .filter(address => state.addresses[address] != null && state.addresses[address].fromBlock > fromBlock)
-      .forEach(address => {
-        log.debug(`[explorer] cached logs of ${address} start after block ${fromBlock}; scanning it again`)
-        Fs.rmSync(this.logsFile(address), { force: true })
-        delete state.addresses[address]
-      })
-    const behind = keys
+      state = await this.forgetLateStarts(keys, fromBlock),
+      cacheTo = Math.min(toBlock, finalizedBlock),
+      behind = keys
         .map(address => ({ address, next: (state.addresses[address]?.scannedTo ?? fromBlock - 1) + 1 }))
         .filter(({ next }) => next <= cacheTo),
       byNext = groupBy(behind, ({ next }) => next)
     for (const [next, group] of Object.entries(byNext)) {
       for await (const window of scanner.windows(group.map(({ address }) => address), Number(next), cacheTo)) {
-        this.store(state, window, fromBlock)
+        await this.store(window, fromBlock)
       }
     }
     const recent = toBlock > finalizedBlock ? await scanner.scan(keys, Math.max(finalizedBlock + 1, fromBlock), toBlock) : [],
@@ -88,6 +84,24 @@ export class EthereumLogCache {
     return EthereumLog.ordered([...cached, ...recent]).filter(
       entry => EthereumLog.blockOf(entry) >= fromBlock && EthereumLog.blockOf(entry) <= toBlock
     )
+  }
+
+  /**
+   * Under the cache's lock, forget each address whose cached logs start after
+   * `fromBlock` (its logs are scanned again from there), and return the state.
+   */
+  private async forgetLateStarts(addresses: string[], fromBlock: number): Promise<EthereumLogCacheState> {
+    return withFileLock(Path.join(this.path, EthereumLogCache.LockName), async () => {
+      const state = this.readState(),
+        late = addresses.filter(address => state.addresses[address] != null && state.addresses[address].fromBlock > fromBlock)
+      late.forEach(address => {
+        log.debug(`[explorer] cached logs of ${address} start after block ${fromBlock}; scanning it again`)
+        Fs.rmSync(this.logsFile(address), { force: true })
+        delete state.addresses[address]
+      })
+      if (late.length > 0) this.writeState(state)
+      return state
+    })
   }
 
   /** Delete everything cached (`--refresh`). */
@@ -101,14 +115,25 @@ export class EthereumLogCache {
     return Fs.existsSync(file) ? EthereumLogCacheStateCodec.deserialize(Fs.readFileSync(file, "utf8")) : { addresses: {} }
   }
 
-  /** Keep one answered window: its logs appended per address, its last block recorded as cached. */
-  private store(state: EthereumLogCacheState, window: EthereumLogScanner.Window, fromBlock: number): void {
-    const byAddress = groupBy(window.logs, entry => entry.address.toLowerCase())
-    window.addresses.forEach(address => {
-      this.append(address, byAddress[address] ?? [])
-      state.addresses[address] = { fromBlock: state.addresses[address]?.fromBlock ?? fromBlock, scannedTo: window.toBlock }
+  /**
+   * Keep one answered window, under the cache's lock: per address, the logs
+   * after the block the cache already reaches appended (another run may have
+   * stored part of the window meanwhile), and the window's last block recorded
+   * as cached.
+   */
+  private async store(window: EthereumLogScanner.Window, fromBlock: number): Promise<void> {
+    await withFileLock(Path.join(this.path, EthereumLogCache.LockName), async () => {
+      const state = this.readState(),
+        byAddress = groupBy(window.logs, entry => entry.address.toLowerCase())
+      window.addresses
+        .map(address => ({ address, cachedTo: state.addresses[address]?.scannedTo ?? fromBlock - 1 }))
+        .filter(({ cachedTo }) => cachedTo < window.toBlock)
+        .forEach(({ address, cachedTo }) => {
+          this.append(address, (byAddress[address] ?? []).filter(entry => EthereumLog.blockOf(entry) > cachedTo))
+          state.addresses[address] = { fromBlock: state.addresses[address]?.fromBlock ?? fromBlock, scannedTo: window.toBlock }
+        })
+      this.writeState(state)
     })
-    this.writeState(state)
   }
 
   /** Write the cache's state. */
@@ -148,4 +173,6 @@ export namespace EthereumLogCache {
   export const LogsExtension = ".jsonl"
   /** The cache directory under a profile's cache directory. */
   export const LogsSubpath = "logs"
+  /** The name, in the cache directory, whose `.lock` sibling guards every write. */
+  export const LockName = "cache"
 }

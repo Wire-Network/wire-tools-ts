@@ -1,12 +1,19 @@
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { match } from "ts-pattern"
 
+import type { BeaconBalanceStore } from "../balances/index.js"
 import type { BeaconClient } from "../clients/index.js"
 import type { EthereumLogCache } from "../events/index.js"
 import type { ChainInspector } from "../inspectors/index.js"
 import type { ChainInspectorEVM } from "../inspectors/evm/index.js"
 import { AddressBook } from "../interfaces/index.js"
-import type { ContractReference, StakingOperator, StakingValidator, StakingValidatorStage } from "../model/index.js"
+import type {
+  ContractReference,
+  StakingBalanceRecord,
+  StakingOperator,
+  StakingValidator,
+  StakingValidatorStage
+} from "../model/index.js"
 import type { ContractRegistry } from "../platform/index.js"
 import type { NetworkProfile } from "../profiles/index.js"
 import { StakingInspectorEVM } from "./ethereum/StakingInspectorEVM.js"
@@ -27,8 +34,9 @@ export interface StakingOperatorsOptions {
 
 /**
  * The staking views of one chain's pool: its validators and its operators, read
- * at one block. One facade over a private backend per chain; only Ethereum's
- * (liqETH) exists — Solana's answers that it is not supported yet.
+ * at one block, and the recording of its validators' balances. One facade over
+ * a private backend per chain; only Ethereum's (liqETH) exists — Solana's
+ * answers that it is not supported yet.
  */
 export interface StakingInspector {
   /** The chain it reads. */
@@ -50,6 +58,16 @@ export interface StakingInspector {
    */
   operators(options?: StakingOperatorsOptions): Promise<StakingOperator.List>
 
+  /**
+   * Record the validators' balances beacon nodes still serve, and import the
+   * yield crank's snapshots the chain confirms, into the profile's balance
+   * store (the validators and operators views also record what is missing,
+   * without the snapshots).
+   *
+   * @returns What became of each slot wanted, with where it was read.
+   */
+  record(): Promise<StakingBalanceRecord.List>
+
   /** Release the backend's connections. */
   close(): void
 }
@@ -68,6 +86,8 @@ export namespace StakingInspector {
     beacon: BeaconClient
     /** The profile's event cache. */
     logs: EthereumLogCache
+    /** The profile's recorded validator balances. */
+    balances: BeaconBalanceStore
     /** Creates the Ethereum inspector the reads go through (default a {@link ChainInspectorEVM}; tests substitute one). */
     createInspector?: (inspectorContext: ChainInspector.Context) => ChainInspectorEVM
   }

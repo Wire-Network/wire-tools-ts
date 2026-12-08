@@ -2,6 +2,8 @@ import Fs from "node:fs"
 import Path from "node:path"
 
 import {
+  BeaconBalanceSource,
+  BeaconBalanceStore,
   ChainInspector,
   ClusterContractRegistry,
   EthereumLogCache,
@@ -128,22 +130,31 @@ describe("ExplorerContext", () => {
       return Path.join(directory, "wex", TestNetworkName, EthereumLogCache.LogsSubpath)
     }
 
-    it("reads a profile's registry, its beacon nodes and its event cache", async () => {
+    /** The profile's balance store directory under the test's cache home. */
+    function balancesPath(): string {
+      return Path.join(directory, "wex", TestNetworkName, BeaconBalanceStore.BalancesSubpath)
+    }
+
+    it("reads a profile's registry, its beacon nodes, its event cache and its balance store", async () => {
       const { context, networkRegistry } = createTestContext(createFakeInspector()),
         view = toStakingViewOptions({ network: TestNetworkName }, false, environment),
         staking = await context.createStakingContext(view.network, environment, false)
       expect(staking).toMatchObject({ network: view.network, registry: networkRegistry })
       expect(staking.beacon.configured).toBe(true)
       expect(staking.logs.path).toBe(logsPath())
+      expect(staking.balances.path).toBe(balancesPath())
     })
 
-    it("clears the profile's event cache when asked to refresh", async () => {
+    it("clears the profile's event cache when asked to refresh, and never its balance store", async () => {
       Fs.mkdirSync(logsPath(), { recursive: true })
       Fs.writeFileSync(Path.join(logsPath(), EthereumLogCache.StateFilename), "{}")
       const { context } = createTestContext(createFakeInspector()),
-        view = toStakingViewOptions({ network: TestNetworkName }, false, environment)
+        view = toStakingViewOptions({ network: TestNetworkName }, false, environment),
+        { balances } = await context.createStakingContext(view.network, environment, false)
+      await balances.store({ slot: 7, source: BeaconBalanceSource.beacon, from: "beacon.example", storedAt: "2026-12-08T20:00:00.000Z", balances: { "1": "32" } })
       await context.createStakingContext(view.network, environment, true)
       expect(Fs.existsSync(Path.join(logsPath(), EthereumLogCache.StateFilename))).toBe(false)
+      expect(new BeaconBalanceStore(balancesPath()).balancesAt(7).get("1")).toBe(32n)
     })
 
     it("runs the reads through an inspector made for the chain and the read, and closes it", async () => {

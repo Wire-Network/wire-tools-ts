@@ -23,6 +23,13 @@ export const NetworkProfileEthereumSchema = z.strictObject({
   deployBlock: z.number().int().nonnegative(),
   /** The wire-ethereum checkout whose compiled artifacts decode the contracts (default `$WIRE_ETH_PATH`). */
   artifactsPath: z.string().min(1).optional(),
+  /**
+   * A yield crank's snapshot directory (`snapshot_<ts>.json` files), whose
+   * balances `wex staking record` imports when the round's committed root
+   * confirms them: the only copy of a round's exact balances once beacon nodes
+   * have dropped its state.
+   */
+  yieldSnapshotsPath: z.string().min(1).optional(),
   /** Names for addresses that are not contracts (operator and submitter wallets), shown instead of hex. */
   labels: z.record(z.string().regex(EvmAddressPattern), z.string().min(1)).default({})
 })

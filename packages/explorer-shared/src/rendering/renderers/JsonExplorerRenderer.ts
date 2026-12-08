@@ -5,6 +5,7 @@ import type {
   ContractState,
   DecodedTransaction,
   OppTrace,
+  StakingBalanceRecord,
   StakingOperator,
   StakingValidator
 } from "../../model/index.js"
@@ -67,6 +68,10 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
       { ...list, chain: ChainKind[list.chain], operators: list.operators.map(operator => ({ ...operator, chain: ChainKind[operator.chain] })) },
       config
     )
+  },
+
+  balances(list: StakingBalanceRecord.List, config: RenderConfig): string {
+    return stringify({ ...list, chain: ChainKind[list.chain] }, config)
   }
 }
 

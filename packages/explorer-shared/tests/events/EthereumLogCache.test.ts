@@ -134,6 +134,29 @@ describe("EthereumLogCache", () => {
     expect(Fs.readFileSync(Path.join(cache.path, `${pool}.jsonl`), "utf8").trim().split("\n")).toHaveLength(2)
   })
 
+  it("stores each log once when two runs scan the same windows at the same time", async () => {
+    const other = new EthereumLogCache(cache.path),
+      [first, second] = await Promise.all([
+        cache.logs(createScanner(logs, { windowSize: 50 }).scanner, [pool, token], 100, 250, 250),
+        other.logs(createScanner(logs, { windowSize: 50 }).scanner, [pool, token], 100, 250, 250)
+      ])
+    expect(first.map(entry => Number(entry.blockNumber))).toEqual([105, 120, 180, 230])
+    expect(second).toEqual(first)
+    expect(Fs.readFileSync(Path.join(cache.path, `${pool}.jsonl`), "utf8").trim().split("\n")).toHaveLength(2)
+    expect(Fs.readFileSync(Path.join(cache.path, `${token}.jsonl`), "utf8").trim().split("\n")).toHaveLength(2)
+    expect(cache.readState()).toEqual({ addresses: { [pool]: { fromBlock: 100, scannedTo: 250 }, [token]: { fromBlock: 100, scannedTo: 250 } } })
+  })
+
+  it("appends only the logs after the block another run has already cached", async () => {
+    await new EthereumLogCache(cache.path).logs(createScanner(logs).scanner, [pool], 100, 150, 150)
+    const stale = { addresses: {} },
+      readState = jest.spyOn(cache, "readState").mockReturnValueOnce(stale)
+    await cache.logs(createScanner(logs).scanner, [pool], 100, 200, 200)
+    expect(readState).toHaveBeenCalled()
+    expect(Fs.readFileSync(Path.join(cache.path, `${pool}.jsonl`), "utf8").trim().split("\n")).toHaveLength(2)
+    expect(cache.readState().addresses[pool]).toEqual({ fromBlock: 100, scannedTo: 200 })
+  })
+
   it("records each window's last block as it arrives", async () => {
     const { scanner } = createScanner(logs, { windowSize: 40 })
     await cache.logs(scanner, [pool], 100, 200, 200)

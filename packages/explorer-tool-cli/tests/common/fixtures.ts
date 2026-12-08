@@ -15,6 +15,7 @@ import {
   type NetworkContractRegistry,
   type NetworkProfile,
   type StakingInspector,
+  type StakingBalanceRecord,
   type StakingOperator,
   type StakingValidator
 } from "@wireio/explorer-shared"
@@ -121,12 +122,17 @@ export function createStakingSource(): Omit<StakingValidator.List, "validators">
   }
 }
 
-/** A staking inspector answering with `validators` and `operators`. */
-export function createFakeStakingInspector(validators: StakingValidator[] = [], operators: StakingOperator[] = []) {
+/** A staking inspector answering with `validators`, `operators` and a recording run of `records`. */
+export function createFakeStakingInspector(
+  validators: StakingValidator[] = [],
+  operators: StakingOperator[] = [],
+  records: StakingBalanceRecord[] = []
+) {
   return {
     chain: ChainKind.EVM,
     validators: jest.fn(async () => ({ ...createStakingSource(), validators })),
     operators: jest.fn(async () => ({ ...createStakingSource(), operators })),
+    record: jest.fn(async (): Promise<StakingBalanceRecord.List> => ({ ...createStakingSource(), validators: 3, records })),
     close: jest.fn()
   } satisfies StakingInspector
 }

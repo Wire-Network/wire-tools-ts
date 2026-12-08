@@ -1,0 +1,21 @@
+# Records a network profile's liqETH validator balances once: `wex staking record -n <profile>`.
+# The instance name is the profile (wex-staking-record@hoodi-bdj5.service). Read-only: wex sends
+# no transaction. Started by wex-staking-record@.timer; see the README's "wex staking record".
+#
+# Install (user units):
+#   cp etc/systemd/wex-staking-record@.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now wex-staking-record@<profile>.timer
+#
+# ExecStart expects wex at ~/.local/bin/wex; edit it if yours is elsewhere.
+
+[Unit]
+Description=wex: record the %i liqETH validators' balances
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wex staking record -n %i
+# Below the timer's 5-minute period, so a stuck run never overlaps the next.
+TimeoutStartSec=4min

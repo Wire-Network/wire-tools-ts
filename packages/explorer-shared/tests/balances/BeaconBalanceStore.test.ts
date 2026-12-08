@@ -1,0 +1,78 @@
+import Fs from "node:fs"
+import Os from "node:os"
+import Path from "node:path"
+
+import { BeaconBalanceSource, BeaconBalanceStore, type BeaconBalanceReading } from "@wireio/explorer-shared"
+import { Logger } from "@wireio/shared"
+
+/** A beacon reading at a slot. */
+function reading(slot: number, balances: Record<string, string>, from = "beacon.example"): BeaconBalanceReading {
+  return { slot, source: BeaconBalanceSource.beacon, from, storedAt: "2026-12-08T20:00:00.000Z", balances }
+}
+
+describe("BeaconBalanceStore", () => {
+  let directory: string, store: BeaconBalanceStore
+
+  beforeEach(() => {
+    directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-balances-"))
+    store = new BeaconBalanceStore(Path.join(directory, BeaconBalanceStore.BalancesSubpath))
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(directory, { recursive: true, force: true })
+  })
+
+  it("rounds a slot down to the first slot of its file", () => {
+    expect(BeaconBalanceStore.shardStart(4_545_470)).toBe(4_500_000)
+    expect(BeaconBalanceStore.shardStart(4_500_000)).toBe(4_500_000)
+    expect(BeaconBalanceStore.shardStart(99_999)).toBe(0)
+  })
+
+  it("has nothing, and misses every validator, before anything is stored", () => {
+    expect(store.balancesAt(100)).toEqual(new Map())
+    expect(store.missing(100, ["1", "2"])).toEqual(["1", "2"])
+    expect(Fs.existsSync(store.path)).toBe(false)
+  })
+
+  it("stores a reading in its slot range's file and reads it back", async () => {
+    expect(await store.store(reading(4_545_470, { "1657045": "32082923579", "1657046": "32177591923" }))).toEqual(["1657045", "1657046"])
+    expect(store.balancesAt(4_545_470)).toEqual(new Map([["1657045", 32_082_923_579n], ["1657046", 32_177_591_923n]]))
+    expect(store.missing(4_545_470, ["1657045", "1657047"])).toEqual(["1657047"])
+    expect(store.balancesAt(4_545_471)).toEqual(new Map())
+    expect(Fs.readdirSync(store.path)).toEqual([`4500000${BeaconBalanceStore.ShardExtension}`])
+  })
+
+  it("stores only what is missing, so a second reading of the same slot adds one line with the new validators", async () => {
+    await store.store(reading(200, { "1": "10" }))
+    expect(await store.store(reading(200, { "1": "10", "2": "20" }))).toEqual(["2"])
+    expect(await store.store(reading(200, { "1": "10", "2": "20" }))).toEqual([])
+    const lines = Fs.readFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), "utf8").trim().split("\n")
+    expect(lines).toHaveLength(2)
+    expect(store.balancesAt(200)).toEqual(new Map([["1", 10n], ["2", 20n]]))
+  })
+
+  it("keeps the stored balance and warns when another source reports a different one", async () => {
+    const record = jest.spyOn(Logger.prototype, "log")
+    await store.store(reading(300, { "1": "10" }))
+    expect(await store.store(reading(300, { "1": "11" }, "snapshot_1.json"))).toEqual([])
+    expect(store.balancesAt(300).get("1")).toBe(10n)
+    expect(
+      record.mock.calls.filter(([level, message]) => level === "warn" && String(message).includes("snapshot_1.json reports 11 gwei, but 10 is stored"))
+    ).toHaveLength(1)
+  })
+
+  it("stores each balance once when two stores of the same reading race", async () => {
+    const other = new BeaconBalanceStore(store.path),
+      results = await Promise.all([store.store(reading(400, { "1": "10", "2": "20" })), other.store(reading(400, { "1": "10", "2": "20" }))])
+    expect(results.flat().sort()).toEqual(["1", "2"])
+    expect(Fs.readFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), "utf8").trim().split("\n")).toHaveLength(1)
+  })
+
+  it("keeps readings of different slots apart in one file", async () => {
+    await store.store(reading(500, { "1": "10" }))
+    await store.store(reading(501, { "1": "12" }))
+    expect(store.balancesAt(500).get("1")).toBe(10n)
+    expect(store.balancesAt(501).get("1")).toBe(12n)
+  })
+})

@@ -7,6 +7,8 @@ import {
   LiqEthContract,
   ListSlots,
   OutputFormat,
+  StakingBalanceRecordOutcome,
+  StakingBalanceRecordReason,
   StakingOperatorVerdict,
   StakingValidator,
   StakingValidatorStage,
@@ -17,6 +19,7 @@ import {
   type DecodedCall,
   type DecodedTransaction,
   type LiqEthCapture,
+  type StakingBalanceRecord,
   type StakingOperator,
   type StakingSource,
   type OppHop,
@@ -656,6 +659,79 @@ describe("ExplorerRenderer", () => {
         expect(JSON.parse(ExplorerRenderer.operators(OutputFormat.json, { ...Source, operators: [Operators[0]] }))).toMatchObject({
           chain: "EVM",
           operators: [{ chain: "EVM", canAddKey: true, verdict: "spare", bond: { value: "96000000000000000000", symbol: "liqETH" } }]
+        })
+      })
+    })
+
+    describe("balances", () => {
+      const SnapshotsPath = "/home/tester/dev/testing/yield_snapshots-bdj5",
+        Records: StakingBalanceRecord[] = [
+          {
+            slot: 4_545_470,
+            time: new Date(2026, 11, 8, 12, 4, 0),
+            reason: StakingBalanceRecordReason.snapshot,
+            validators: 3,
+            stored: 3,
+            from: `${SnapshotsPath}/snapshot_1796759040.json`,
+            outcome: StakingBalanceRecordOutcome.stored,
+            detail: `round 1796759040, won by ${Deployer}`
+          },
+          {
+            slot: 4_546_000,
+            time: new Date(2026, 11, 8, 13, 50, 0),
+            reason: StakingBalanceRecordReason.lastRound,
+            validators: 3,
+            stored: 0,
+            outcome: StakingBalanceRecordOutcome.unavailable,
+            detail: "older than the finalized slot 4546100, the oldest state beacon nodes serve; 3 balance(s) missing"
+          },
+          {
+            slot: 4_546_100,
+            time: new Date(2026, 11, 8, 14, 10, 0),
+            reason: StakingBalanceRecordReason.finalizedBlock,
+            validators: 3,
+            stored: 3,
+            from: "lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+            outcome: StakingBalanceRecordOutcome.stored
+          },
+          {
+            slot: 4_546_150,
+            time: new Date(2026, 11, 8, 14, 20, 0),
+            reason: StakingBalanceRecordReason.openRound,
+            validators: 3,
+            stored: 0,
+            outcome: StakingBalanceRecordOutcome.notFinalized,
+            detail: "the finalized slot is 4546100"
+          }
+        ],
+        Run: StakingBalanceRecord.List = { ...Source, validators: 3, records: Records, snapshots: { path: SnapshotsPath, files: 13, unreadable: 1 } }
+
+      it("prints the source, the validators and balances stored, the snapshot directory, and one row per slot", () => {
+        expect(ExplorerRenderer.balances(OutputFormat.text, Run).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  3 validators · 6 balance(s) stored",
+          `  snapshots ${SnapshotsPath}: 13 files · 1 unreadable`,
+          "     SLOT  TIME              WANTED AS            OUTCOME            STORED  FROM                      DETAIL",
+          `  4545470  2026-12-08 12:04  crank snapshot       stored                3/3  snapshot_1796759040.json  round 1796759040, won by ${Deployer}`,
+          "  4546000  2026-12-08 13:50  last round's target  unavailable           0/3                            older than the finalized slot 4546100, the oldest state beacon nodes serve; 3 balance(s) missing",
+          "  4546100  2026-12-08 14:10  finalized block      stored                3/3",
+          "  4546150  2026-12-08 14:20  open round's target  not finalized yet     0/3                            the finalized slot is 4546100"
+        ])
+      })
+
+      it("says when nothing was wanted, and leaves the snapshot line out without a directory", () => {
+        expect(ExplorerRenderer.balances(OutputFormat.text, { ...Source, validators: 0, records: [] }).split("\n").slice(1)).toEqual([
+          "  0 validators · 0 balance(s) stored",
+          "  nothing to record"
+        ])
+      })
+
+      it("prints the run as JSON", () => {
+        expect(JSON.parse(ExplorerRenderer.balances(OutputFormat.json, Run))).toMatchObject({
+          chain: "EVM",
+          validators: 3,
+          snapshots: { files: 13, unreadable: 1 },
+          records: [{ slot: 4_545_470, reason: "snapshot", outcome: "stored", time: Records[0].time.toISOString() }, {}, {}, {}]
         })
       })
     })

@@ -8,12 +8,15 @@ import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
 import type { ChainInspector } from "../../inspectors/index.js"
 import {
   DecodedValue,
+  StakingBalanceRecordOutcome,
+  type StakingBalanceRecord,
   type StakingOperator,
   type StakingSource,
   type StakingValidator
 } from "../../model/index.js"
 import { NetworkEndpoint } from "../../profiles/index.js"
 import { StakingInspector, type StakingOperatorsOptions, type StakingValidatorsOptions } from "../StakingInspector.js"
+import { LiqEthBalanceRecorder } from "./LiqEthBalanceRecorder.js"
 import { LiqEthContract } from "./LiqEthContract.js"
 import { LiqEthDeployment } from "./LiqEthDeployment.js"
 import { LiqEthDiscovery } from "./LiqEthDiscovery.js"
@@ -23,6 +26,8 @@ import { LiqEthOperators } from "./LiqEthOperators.js"
 import { LiqEthPendingKeys } from "./LiqEthPendingKeys.js"
 import { LiqEthReader } from "./LiqEthReader.js"
 import { LiqEthValidators } from "./LiqEthValidators.js"
+import { LiqEthYieldRounds } from "./LiqEthYieldRounds.js"
+import { LiqEthYieldSnapshots } from "./LiqEthYieldSnapshots.js"
 
 const log = getLogger(__filename)
 
@@ -30,7 +35,8 @@ const log = getLogger(__filename)
  * Ethereum's staking views (liqETH): every contract read at one pinned block,
  * the events from the profile's cache, the pending-key queue from storage, and
  * — when the profile names a beacon node — the beacon chain's records of the
- * deposited keys and its deposit queue. Read-only.
+ * deposited keys and its deposit queue; and the recording of the validators'
+ * balances into the profile's store. Read-only on every chain.
  */
 export class StakingInspectorEVM implements StakingInspector {
   /** The chain it reads. */
@@ -94,15 +100,95 @@ export class StakingInspectorEVM implements StakingInspector {
     return { ...read.source, operators: StakingInspector.selectOperators(built, options) }
   }
 
+  /** {@inheritDoc StakingInspector.record} */
+  async record(): Promise<StakingBalanceRecord.List> {
+    const block = await this.pinnedBlock(),
+      { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
+      pinned = await this.inspector.provider.getBlock(block),
+      deployment = LiqEthDeployment.create(this.context.registry)
+    Assert.ok(
+      deployment.has(LiqEthContract.StakingModule),
+      `${this.context.network.name} has no ${LiqEthContract.StakingModule} with a known interface`
+    )
+    log.info(`[explorer] recording ${this.context.network.name}'s validator balances (contracts read at block ${block})`)
+    const reader = new LiqEthReader(this.inspector, deployment, block, concurrency),
+      indexes = await StakingInspectorEVM.readIndexes(reader),
+      targets = await StakingInspectorEVM.readTargets(reader),
+      snapshots = await this.readSnapshots(deployment, block),
+      result = await LiqEthBalanceRecorder.record(
+        { beacon: this.context.beacon, store: this.context.balances },
+        { indexes, targets, storedAt: new Date(), ...(snapshots != null && { snapshots }) }
+      )
+    return {
+      chain: ChainKind.EVM,
+      network: this.context.network.name,
+      block,
+      time: BeaconTime.toDate(BigInt(pinned.timestamp)),
+      beacon: { nodes: this.beaconNodes, ...result.beacon },
+      validators: indexes.length,
+      records: result.records,
+      ...(result.snapshots != null && { snapshots: result.snapshots })
+    }
+  }
+
   /** Release the node connection. */
   close(): void {
     this.inspector.close()
   }
 
+  /** The profile's beacon nodes, by host or variable. */
+  private get beaconNodes(): string[] {
+    return this.context.network.profile.ethereum.beacon.map(NetworkEndpoint.describe)
+  }
+
+  /** The block every contract read uses: the one asked for, else {@link LiqEthReader.PinDepth} below the latest. */
+  private async pinnedBlock(): Promise<number> {
+    const { block = (await this.inspector.provider.getBlockNumber()) - LiqEthReader.PinDepth } = this.options
+    return block
+  }
+
+  /**
+   * The crank snapshots to import, when the profile names a directory: what
+   * it holds, and every round the oracle finalized (from the event cache).
+   */
+  private async readSnapshots(deployment: LiqEthDeployment, block: number): Promise<LiqEthBalanceRecorder.Snapshots> {
+    const { yieldSnapshotsPath: path } = this.context.network.profile.ethereum
+    if (path == null) return undefined
+    const finalized = await this.inspector.provider.getBlock(StakingInspectorEVM.FinalizedTag),
+      events = await LiqEthEvents.read(this.context, this.inspector, block, finalized.number),
+      rounds = deployment.has(LiqEthContract.YieldOracle)
+        ? LiqEthYieldRounds.finalizedRounds(events.decoded, deployment.assert(LiqEthContract.YieldOracle).registered.address)
+        : []
+    return { path, directory: LiqEthYieldSnapshots.read(path), rounds, inspector: this.inspector }
+  }
+
+  /**
+   * The views' recording pass: the pool's balances the store lacks that beacon
+   * nodes still serve (no snapshots). A failure is logged and the view goes on.
+   */
+  private async recordMissing(reader: LiqEthReader): Promise<void> {
+    try {
+      const { records } = await LiqEthBalanceRecorder.record(
+        { beacon: this.context.beacon, store: this.context.balances },
+        {
+          indexes: await StakingInspectorEVM.readIndexes(reader),
+          targets: await StakingInspectorEVM.readTargets(reader),
+          storedAt: new Date()
+        }
+      )
+      records
+        .filter(record => record.outcome === StakingBalanceRecordOutcome.stored)
+        .forEach(record => log.info(`[explorer] stored ${record.stored} validator balance(s) at slot ${record.slot}`))
+    } catch (error) {
+      log.warn(`[explorer] recording validator balances failed: ${(error as Error).message}`)
+    }
+  }
+
   /** Every validator, with what it was read from (the operators view reuses the reader and events). */
   private async readValidators(): Promise<StakingInspectorEVM.ValidatorsRead> {
     const { provider } = this.inspector,
-      { block = (await provider.getBlockNumber()) - LiqEthReader.PinDepth, concurrency = LiqEthReader.DefaultConcurrency } = this.options,
+      block = await this.pinnedBlock(),
+      { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
       [pinned, finalized] = [await provider.getBlock(block), await provider.getBlock(StakingInspectorEVM.FinalizedTag)],
       deployment = LiqEthDeployment.create(this.context.registry)
     StakingInspectorEVM.RequiredContracts.forEach(contract =>
@@ -114,8 +200,9 @@ export class StakingInspectorEVM implements StakingInspector {
       reader = new LiqEthReader(this.inspector, deployment, block, concurrency),
       keys = await this.readKeys(reader, events, pending?.snapshot),
       blockTime = BeaconTime.toDate(BigInt(pinned.timestamp)),
-      beacon = await this.readBeacon(keys),
-      validators = LiqEthValidators.build({
+      beacon = await this.readBeacon(keys)
+    if (beacon.read.read) await this.recordMissing(reader)
+    const validators = LiqEthValidators.build({
         keys,
         pendingKeyHashes: pending?.snapshot.pubkeyHashes ?? [],
         beaconValidators: beacon.validators,
@@ -143,8 +230,9 @@ export class StakingInspectorEVM implements StakingInspector {
     events: LiqEthEvents.Read,
     pending: LiqEthPendingKeys.Snapshot
   ): Promise<LiqEthValidators.KeyRead[]> {
-    const indexesEntry = await reader.call(LiqEthContract.StakingModule, LiqEthValidators.IndexesView),
-      indexes = Array.isArray(indexesEntry?.value) ? indexesEntry.value.map(index => [index]) : [],
+    const indexes = LiqEthValidators.indexesOf(await reader.call(LiqEthContract.StakingModule, LiqEthValidators.IndexesView)).map(
+        index => [index]
+      ),
       metas = await reader.callEach(LiqEthContract.StakingModule, LiqEthValidators.KeyMetaFunction, indexes),
       digests = LiqEthDiscovery.keyDigests({
         pendingKeyHashes: pending?.pubkeyHashes ?? [],
@@ -177,7 +265,7 @@ export class StakingInspectorEVM implements StakingInspector {
    */
   private async readBeacon(keys: LiqEthValidators.KeyRead[]): Promise<StakingInspectorEVM.BeaconRead> {
     const { beacon } = this.context,
-      nodes = this.context.network.profile.ethereum.beacon.map(NetworkEndpoint.describe),
+      nodes = this.beaconNodes,
       unread = (error?: string): StakingInspectorEVM.BeaconRead => ({
         read: { nodes, read: false, ...(error != null && { error }) },
         validators: []
@@ -249,6 +337,26 @@ export namespace StakingInspectorEVM {
     validators: BeaconClient.Validator[]
     /** Its deposit queue, when a deposited key is not on the chain yet. */
     queue?: LiqEthValidators.BeaconQueue
+  }
+
+  /**
+   * The pool's validator indexes (StakingModule's {@link LiqEthValidators.IndexesView}).
+   *
+   * @param reader - Reads the deployment at its pinned block.
+   * @returns The indexes, as decimal strings, in the contract's order.
+   */
+  export async function readIndexes(reader: LiqEthReader): Promise<string[]> {
+    return LiqEthValidators.indexesOf(await reader.call(LiqEthContract.StakingModule, LiqEthValidators.IndexesView)).map(String)
+  }
+
+  /**
+   * The oracle's open and last round targets; none when the deployment has no oracle.
+   *
+   * @param reader - Reads the deployment at its pinned block.
+   * @returns The targets.
+   */
+  export async function readTargets(reader: LiqEthReader): Promise<LiqEthYieldRounds.Targets> {
+    return reader.deployment.has(LiqEthContract.YieldOracle) ? LiqEthYieldRounds.readTargets(reader) : {}
   }
 
   /**

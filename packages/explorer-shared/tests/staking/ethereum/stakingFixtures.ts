@@ -11,6 +11,7 @@ import {
   type DecodedEvent,
   type DecodedValue,
   type EthereumStorageLayout,
+  type LiqEthYieldSnapshot,
   type RegisteredContract,
   type StateEntry
 } from "@wireio/explorer-shared"
@@ -253,4 +254,13 @@ export function writeKeyBondManagerArtifact(directory: string): string {
     JSON.stringify({ output: { contracts: { [sourceName]: { KeyBondManagerV3: { storageLayout: PendingKeysStorageLayout } } } } })
   )
   return file
+}
+
+/** bdj5's first V3 round's snapshot (the fields the balance import reads): validators 1657045–1657047 at slot 4545470. */
+export const Bdj5Snapshot: LiqEthYieldSnapshot = {
+  ts: 1_796_759_040,
+  slot: 4_545_470,
+  yieldRoot: "0xf57c7d5dbaa3e3cf7bc09b5ab218350918541512c963a9f299e1169ddeecda3a",
+  indexes: ["1657045", "1657046", "1657047"],
+  curBalances: ["32082923579", "32177591923", "32082725999"]
 }

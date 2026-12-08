@@ -63,7 +63,7 @@ export class NetworkProfiles {
   }
 
   /**
-   * One profile, with its address book and artifacts paths absolute: a
+   * One profile, with its address book, artifacts and snapshot paths absolute: a
    * relative path is taken from the document's directory, `~` is the home
    * directory, and a missing `artifactsPath` is `$WIRE_ETH_PATH`.
    *
@@ -79,7 +79,7 @@ export class NetworkProfiles {
     }
     const { environment } = this.options,
       documentPath = Path.dirname(this.file),
-      { addressBook, artifactsPath } = profile.ethereum,
+      { addressBook, artifactsPath, yieldSnapshotsPath } = profile.ethereum,
       artifacts = artifactsPath ?? environment[StartScriptVariable.WIRE_ETH_PATH]
     if (artifacts == null || artifacts === "") {
       throw new Error(
@@ -94,7 +94,10 @@ export class NetworkProfiles {
         ethereum: {
           ...profile.ethereum,
           addressBook: ExplorerPaths.resolveDocumentPath(addressBook, documentPath, this.options),
-          artifactsPath: ExplorerPaths.resolveDocumentPath(artifacts, documentPath, this.options)
+          artifactsPath: ExplorerPaths.resolveDocumentPath(artifacts, documentPath, this.options),
+          ...(yieldSnapshotsPath != null && {
+            yieldSnapshotsPath: ExplorerPaths.resolveDocumentPath(yieldSnapshotsPath, documentPath, this.options)
+          })
         }
       }
     }

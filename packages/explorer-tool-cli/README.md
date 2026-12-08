@@ -53,9 +53,9 @@ command's flags with worked examples.
 - **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
   cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
   and the three nodes itself.
-- **Staking views** (`staking validators`, `staking operators`, `staking capture`) read a
-  liqETH deployment on a live Ethereum network (mainnet, hoodi) or a local cluster's anvil.
-  You name a network profile with `-n`.
+- **Staking views** (`staking validators`, `staking operators`, `staking capture`,
+  `staking record`) read a liqETH deployment on a live Ethereum network (mainnet, hoodi) or
+  a local cluster's anvil. You name a network profile with `-n`.
 
 ## Generic commands
 
@@ -344,6 +344,7 @@ or `$WEX_NETWORKS_FILE` names another.
         "addressBook": "~/dev/testing/liqeth-addrs-hoodi-bdj4.json",
         "deployBlock": 3780844,
         "artifactsPath": "~/dev/wire-platform/wire-ethereum",
+        "yieldSnapshotsPath": "~/dev/testing/yield_snapshots-bdj4",
         "labels": { "0x8950f8c02FC146068F05C795B6Bc313A90290800": "deployer" }
       }
     }
@@ -359,6 +360,7 @@ or `$WEX_NETWORKS_FILE` names another.
 | `addressBook` | The deployment's `liqeth-addrs` JSON (name → address). |
 | `deployBlock` | The first block events are scanned from. |
 | `artifactsPath` | The wire-ethereum checkout whose artifacts decode the contracts (default `$WIRE_ETH_PATH`). |
+| `yieldSnapshotsPath` | A yield crank's snapshot directory (`snapshot_<ts>.json`), which `wex staking record` imports from (optional). |
 | `labels` | Names to show for other addresses, such as the deployer's wallet. |
 
 A relative path is taken from the profiles document's directory, and `~` is your home
@@ -461,7 +463,7 @@ Every staking view takes:
 | `--networks-file` | The profiles document (default `$WEX_NETWORKS_FILE`, else `~/.config/wex/networks.json`) |
 | `--chain` | The pool's chain: `EVM` (default). `SVM` exits 1: Solana staking is not supported yet |
 | `--block` | The block to read at (default 3 below the latest) |
-| `--refresh` | Scan the profile's events again from `deployBlock` |
+| `--refresh` | Scan the profile's events again from `deployBlock` (the balance store is never cleared) |
 | `--concurrency` | Reads in flight at once (default 4) |
 | `--json` | Print JSON (bigints as decimal strings) |
 
@@ -502,6 +504,62 @@ The capture reads at one block, by default 3 below the latest, and writes:
   are listed in the manifest as skipped.
 - **`--concurrency`** sets how many reads are in flight at once (default 4). Public nodes
   limit request rates.
+
+### `wex staking record` — keep each round's balances
+
+```bash
+# Store the bdj5 validators' balances at the finalized slot, and import the crank's
+# snapshots the chain confirms
+wex staking record -n hoodi-bdj5
+
+# The same as JSON
+wex staking record -n mainnet --json
+```
+
+Beacon nodes serve no state older than the newest finalized block: publicnode answers 404
+for any earlier slot, and the dev lodestar does not answer at all. A yield round's balances
+are therefore readable only for the few minutes its target slot is the finalized one.
+`wex staking record` keeps them in the profile's **balance store**,
+`~/.cache/wex/<profile>/balances/` (one JSON Lines file per 100,000 slots). Each run:
+
+- stores every pool validator's balance at the newest finalized slot (the slot a yield
+  crank starting now would target), unless the store has it;
+- says what became of the open round's and the last round's targets: already stored, not
+  finalized yet, or unavailable (older than the finalized slot, so no request is made);
+- imports each snapshot in the profile's `yieldSnapshotsPath` whose balances the store
+  lacks, once the chain confirms it: its balances must give its own `yieldRoot`, and that
+  root must be the one its round's winning submission committed (the `yieldRoot` argument
+  of the winner's `submitDailyYield`, found through the `Finalized` and `YieldSubmitted`
+  events). A snapshot the chain contradicts is **rejected**; one whose round was never
+  finalized, or whose root could not be read, is **unconfirmed**. A snapshot already stored
+  is not listed.
+
+```text
+hoodi-bdj5  block 4174117  2026-12-08 14:12:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  3 validators · 3 balance(s) stored
+     SLOT  TIME              WANTED AS            OUTCOME         STORED
+  4545470  2026-12-08 12:04  last round's target  already stored     0/3
+  4546100  2026-12-08 14:10  finalized block      stored             3/3
+```
+
+The validators and operators views store a missing finalized balance too, while they read
+the beacon chain (without importing snapshots). The store is never cleared: `--refresh`
+rebuilds only the event cache. Two runs at once never store a balance twice.
+
+**Record every round.** The finalized slot moves once an epoch (6.4 minutes), so a run every
+5 minutes stores every finalized slot, each round's target among them. The package ships
+systemd user units for that, `etc/systemd/wex-staking-record@.service` and `.timer`; the
+instance name is the profile:
+
+```bash
+cp etc/systemd/wex-staking-record@.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now wex-staking-record@hoodi-bdj5.timer
+journalctl --user -u wex-staking-record@hoodi-bdj5.service    # each run's table
+```
+
+The service runs `~/.local/bin/wex`; edit `ExecStart` if yours is elsewhere. The recorder
+only reads: it sends no transaction.
 
 ## Watching a platform test
 

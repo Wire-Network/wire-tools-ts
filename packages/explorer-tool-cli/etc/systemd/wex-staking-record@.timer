@@ -1,0 +1,14 @@
+# Runs wex-staking-record@<profile>.service every 5 minutes. Beacon nodes serve no state older
+# than the newest finalized block, which moves once an epoch (6.4 minutes on Ethereum), so a
+# 5-minute period stores every finalized slot, and with it every yield round's target.
+
+[Unit]
+Description=wex: record the %i liqETH validators' balances every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
