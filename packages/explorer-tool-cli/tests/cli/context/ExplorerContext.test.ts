@@ -1,14 +1,31 @@
-import { ChainInspector, ClusterContractRegistry, InterfaceResolver, NetworkContractRegistry } from "@wireio/explorer-shared"
+import Fs from "node:fs"
+import Path from "node:path"
+
+import {
+  ChainInspector,
+  ClusterContractRegistry,
+  EthereumLogCache,
+  InterfaceResolver,
+  NetworkContractRegistry,
+  StakingInspector
+} from "@wireio/explorer-shared"
 import {
   createExplorerContextDefaultOptions,
   ExplorerContext,
   ExplorerExitCode,
-  ExplorerUsageError
+  ExplorerUsageError,
+  toStakingViewOptions
 } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { NestedError } from "@wireio/shared"
 
-import { createFakeInspector, createTestContext } from "../../common/fixtures.js"
+import {
+  createFakeInspector,
+  createFakeStakingInspector,
+  createNetworksFile,
+  createTestContext,
+  TestNetworkName
+} from "../../common/fixtures.js"
 
 describe("ExplorerContext", () => {
   it("defaults to the stdout channel and the real inspectors", () => {
@@ -16,6 +33,7 @@ describe("ExplorerContext", () => {
     expect(options.createInspector).toBe(ChainInspector.create)
     expect(options.createRegistry).toBe(ClusterContractRegistry.create)
     expect(options.createNetworkRegistry).toBe(NetworkContractRegistry.create)
+    expect(options.createStakingInspector).toBe(StakingInspector.create)
     expect(typeof options.write).toBe("function")
     expect(typeof options.stdoutIsTTY).toBe("boolean")
     expect(new ExplorerContext().exitCode).toBe(ExplorerExitCode.success)
@@ -94,5 +112,72 @@ describe("ExplorerContext", () => {
       "outer — caused by: inner"
     )
     expect(ExplorerContext.describeError("plain")).toBe("plain")
+  })
+
+  describe("staking", () => {
+    let directory: string, file: string, environment: NodeJS.ProcessEnv
+
+    beforeEach(() => {
+      ;({ directory, file } = createNetworksFile())
+      environment = { WEX_NETWORKS_FILE: file, XDG_CACHE_HOME: directory }
+    })
+    afterEach(() => Fs.rmSync(directory, { recursive: true, force: true }))
+
+    /** The profile's event cache directory under the test's cache home. */
+    function logsPath(): string {
+      return Path.join(directory, "wex", TestNetworkName, EthereumLogCache.LogsSubpath)
+    }
+
+    it("reads a profile's registry, its beacon nodes and its event cache", async () => {
+      const { context, networkRegistry } = createTestContext(createFakeInspector()),
+        view = toStakingViewOptions({ network: TestNetworkName }, false, environment),
+        staking = await context.createStakingContext(view.network, environment, false)
+      expect(staking).toMatchObject({ network: view.network, registry: networkRegistry })
+      expect(staking.beacon.configured).toBe(true)
+      expect(staking.logs.path).toBe(logsPath())
+    })
+
+    it("clears the profile's event cache when asked to refresh", async () => {
+      Fs.mkdirSync(logsPath(), { recursive: true })
+      Fs.writeFileSync(Path.join(logsPath(), EthereumLogCache.StateFilename), "{}")
+      const { context } = createTestContext(createFakeInspector()),
+        view = toStakingViewOptions({ network: TestNetworkName }, false, environment)
+      await context.createStakingContext(view.network, environment, true)
+      expect(Fs.existsSync(Path.join(logsPath(), EthereumLogCache.StateFilename))).toBe(false)
+    })
+
+    it("runs the reads through an inspector made for the chain and the read, and closes it", async () => {
+      const staking = createFakeStakingInspector(),
+        { context, createStakingInspector } = createTestContext(createFakeInspector(), undefined, undefined, staking),
+        view = toStakingViewOptions({ network: TestNetworkName, block: 9, concurrency: 2 }, false, environment)
+      await expect(context.withStakingInspector(view, async inspector => inspector.chain)).resolves.toBe(ChainKind.EVM)
+      expect(createStakingInspector).toHaveBeenCalledWith(ChainKind.EVM, expect.objectContaining({ network: view.network }), {
+        block: 9,
+        concurrency: 2
+      })
+      expect(staking.close).toHaveBeenCalledTimes(1)
+    })
+
+    it("closes the inspector when the reads fail", async () => {
+      const staking = createFakeStakingInspector(),
+        { context } = createTestContext(createFakeInspector(), undefined, undefined, staking),
+        view = toStakingViewOptions({ network: TestNetworkName }, false, environment)
+      await expect(
+        context.withStakingInspector(view, async () => {
+          throw new Error("node down")
+        })
+      ).rejects.toThrow("node down")
+      expect(staking.close).toHaveBeenCalledTimes(1)
+    })
+
+    it("refuses Solana before reading anything", async () => {
+      const { context, createNetworkRegistry, createStakingInspector } = createTestContext(createFakeInspector()),
+        view = toStakingViewOptions({ network: TestNetworkName, chain: "SVM" }, false, environment),
+        use = jest.fn()
+      await expect(context.withStakingInspector(view, use)).rejects.toThrow(StakingInspector.SolanaNotSupported)
+      expect(createNetworkRegistry).not.toHaveBeenCalled()
+      expect(createStakingInspector).not.toHaveBeenCalled()
+      expect(use).not.toHaveBeenCalled()
+    })
   })
 })

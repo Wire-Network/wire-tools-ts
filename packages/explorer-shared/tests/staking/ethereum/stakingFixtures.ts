@@ -1,3 +1,6 @@
+import Fs from "node:fs"
+import Path from "node:path"
+
 import {
   ContractInterface,
   ContractRegistry,
@@ -230,4 +233,24 @@ export function createFakeInspector(
 /** A decoded event with typed arguments. */
 export function createEvent(name: string, args: Array<[string, string, DecodedValue]>, emitter = ethers.ZeroAddress): DecodedEvent {
   return { emitter: { address: emitter }, name, arguments: args.map(([argument, type, value]) => ({ name: argument, type, value })) }
+}
+
+/**
+ * KeyBondManager's compiled artifact, debug file and build info under
+ * `directory`, giving the pending-key layout ({@link PendingKeysStorageLayout}).
+ *
+ * @param directory - Where to write them.
+ * @returns The artifact file (a registered contract's `interfaceSource`).
+ */
+export function writeKeyBondManagerArtifact(directory: string): string {
+  const file = Path.join(directory, "KeyBondManager.sol", "KeyBondManagerV3.json"),
+    sourceName = "contracts/liqEth/v3/KeyBondManager.sol"
+  Fs.mkdirSync(Path.dirname(file), { recursive: true })
+  Fs.writeFileSync(file, JSON.stringify({ contractName: "KeyBondManagerV3", sourceName, abi: [], deployedBytecode: "0x" }))
+  Fs.writeFileSync(file.replace(".json", ".dbg.json"), JSON.stringify({ buildInfo: "../build-info.json" }))
+  Fs.writeFileSync(
+    Path.join(directory, "build-info.json"),
+    JSON.stringify({ output: { contracts: { [sourceName]: { KeyBondManagerV3: { storageLayout: PendingKeysStorageLayout } } } } })
+  )
+  return file
 }

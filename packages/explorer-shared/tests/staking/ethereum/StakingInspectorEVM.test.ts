@@ -1,0 +1,316 @@
+import Fs from "node:fs"
+import Os from "node:os"
+import Path from "node:path"
+
+import {
+  BeaconClient,
+  BeaconUnavailableError,
+  BeaconValidatorStatus,
+  EthereumLogCache,
+  EthereumLogScanner,
+  LiqEthContract,
+  LiqEthDiscovery,
+  LiqEthPendingKeys,
+  LiqEthReader,
+  StakingInspector,
+  StakingInspectorEVM,
+  StakingOperatorVerdict,
+  StakingValidator,
+  StakingValidatorStage,
+  type DecodedEvent,
+  type DecodedValue,
+  type EthereumLog,
+  type NetworkProfile
+} from "@wireio/explorer-shared"
+import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
+import { ChainKind } from "@wireio/opp-typescript-models"
+import { Logger } from "@wireio/shared"
+import { ethers } from "ethers"
+
+import type { GetLogsFilter } from "../../events/eventFixtures.js"
+import { FixedRegistry } from "../../platform/registry/registryFixtures.js"
+import {
+  contractAddress,
+  createDeployment,
+  createFakeInspector,
+  LiveAbis,
+  PendingKeysStorageLayout,
+  word,
+  writeKeyBondManagerArtifact,
+  type DeploymentFixture,
+  type FakeAnswer
+} from "./stakingFixtures.js"
+
+const Latest = 1_000,
+  Finalized = 990,
+  DeployBlock = 100,
+  LogBlock = 500,
+  BlockTimestamp = 1_796_000_000,
+  Deployer = ethers.getAddress("0x8950f8c02fc146068f05c795b6bc313a90290800"),
+  X = ethers.getAddress("0x22abc0da6dd4a6b36c7007ec06fdf8f89552a2e8"),
+  Purse = ethers.getAddress("0x00000000000000000000000000000000000000f5"),
+  Ether = 10n ** 18n,
+  ValidatorIndex = 1_657_045n,
+  ActivePubkey = `0x${"aa".repeat(48)}`,
+  DepositedPubkey = `0x${"bb".repeat(48)}`,
+  RegisteredPubkey = `0x${"cc".repeat(48)}`,
+  ActiveDigest = LiqEthDiscovery.pubkeyDigest(ActivePubkey),
+  DepositedDigest = LiqEthDiscovery.pubkeyDigest(DepositedPubkey),
+  RegisteredDigest = LiqEthDiscovery.pubkeyDigest(RegisteredPubkey),
+  UploadHash = `0x${"01".repeat(32)}`,
+  DepositHash = `0x${"02".repeat(32)}`,
+  DepositedTopic = ethers.id("Deposited(uint256)"),
+  UploadedTopic = ethers.id("KeyUploaded(uint256,address)"),
+  Genesis = { genesis_time: "1742213400" },
+  Spec = { SECONDS_PER_SLOT: "12", SLOTS_PER_EPOCH: "32", [StakingInspectorEVM.ChurnLimitKey]: "256000000000" },
+  HeadSlot = 4_000_000
+
+/** A raw log the StakingModule emitted at {@link LogBlock}. */
+function rawLog(topic: string, transactionHash: string, logIndex: number): EthereumLog {
+  return {
+    address: contractAddress(LiqEthContract.StakingModule).toLowerCase(),
+    topics: [topic],
+    data: "0x",
+    blockNumber: ethers.toQuantity(LogBlock),
+    blockHash: `0x${"0f".repeat(32)}`,
+    transactionHash,
+    transactionIndex: "0x0",
+    logIndex: ethers.toQuantity(logIndex),
+    removed: false
+  }
+}
+
+/** The event a raw log decodes to: V1's upload of the active key, or the deposit of the waiting one. */
+function decodeLog(entry: EthereumLog): DecodedEvent {
+  const emitter = { address: contractAddress(LiqEthContract.StakingModule) }
+  return entry.topics[0] === UploadedTopic
+    ? { emitter, name: LiqEthDiscovery.KeyUploadedEvent, arguments: [{ name: "id", type: "uint256", value: 1n }, { name: "operator", type: "address", value: Deployer }] }
+    : { emitter, name: LiqEthDiscovery.DepositedEvent, arguments: [{ name: "id", type: "uint256", value: BigInt(DepositedDigest) }] }
+}
+
+/** Each key KeyBondManager stores, by digest. */
+const Keys = new Map<string, DecodedValue>([
+  [ActiveDigest, { operator: Deployer, pubkey: ActivePubkey, signature: "0x", status: 1n, activeTime: 0n }],
+  [DepositedDigest, { operator: X, pubkey: DepositedPubkey, signature: "0x", status: 1n, activeTime: BigInt(BlockTimestamp) }],
+  [RegisteredDigest, { operator: Deployer, pubkey: RegisteredPubkey, signature: "0x", status: 0n, activeTime: 0n }]
+])
+
+/** The contracts' answers: the deployer bonded with no spare key, X with no purse. */
+function answer(_contract: LiqEthContract, name: string, [first]: DecodedValue[]): FakeAnswer {
+  const answers: Record<string, () => FakeAnswer> = {
+    getAllValIndexes: () => [ValidatorIndex],
+    getKeyMetaByindex: () => ({ exists: true, id: BigInt(ActiveDigest), operator: Deployer, status: 1n }),
+    getKey: () => Keys.get(String(first)) ?? { operator: ethers.ZeroAddress, pubkey: "0x", signature: "0x", status: 0n, activeTime: 0n },
+    valIndexByPubkeyHash: () => (first === ActiveDigest ? ValidatorIndex : 0n),
+    validatorByIndex: () => ({
+      activationEpoch: 90n,
+      exitEpoch: 0n,
+      withdrawableEpoch: 0n,
+      withdrawn: false,
+      fullExitStakeGwei: 0n,
+      exitRequestExpiresAt: 0n
+    }),
+    ops: () => ({ bondShares: 1n, penalties: 0n, depositFees: 0n, purse: first === Deployer ? Purse : ethers.ZeroAddress }),
+    bondTokensOf: () => (first === Deployer ? 64n * Ether : 32n * Ether),
+    excessKeyBondedCapacity: () => (first === Deployer ? 0n : { revert: "LIQETH_OperatorNotInitialized" }),
+    reservedBond: () => 64n * Ether
+  }
+  return answers[name]?.()
+}
+
+/** A beacon node running the active key and queueing the deposited one. */
+function createBeacon(): BeaconClient {
+  return {
+    configured: true,
+    genesis: jest.fn(async () => Genesis),
+    spec: jest.fn(async () => Spec),
+    header: jest.fn(async () => ({ header: { message: { slot: String(HeadSlot) } } })),
+    validators: jest.fn(async () => [
+      {
+        index: String(ValidatorIndex),
+        balance: "32083000000",
+        status: BeaconValidatorStatus.active_ongoing,
+        validator: {
+          pubkey: ActivePubkey,
+          withdrawal_credentials: "0x02",
+          effective_balance: "32000000000",
+          slashed: false,
+          activation_eligibility_epoch: "80",
+          activation_epoch: "90",
+          exit_epoch: "18446744073709551615",
+          withdrawable_epoch: "18446744073709551615"
+        }
+      }
+    ]),
+    pendingDeposits: jest.fn(async () => [
+      { pubkey: `0x${"01".repeat(48)}`, withdrawal_credentials: "0x02", amount: "512000000000", signature: "0x", slot: "1" },
+      { pubkey: DepositedPubkey, withdrawal_credentials: "0x02", amount: "32000000000", signature: "0x", slot: "2" }
+    ])
+  } as unknown as BeaconClient
+}
+
+describe("StakingInspectorEVM", () => {
+  let directory: string, fixture: DeploymentFixture, fake: ChainInspectorEVM, context: StakingInspector.Context
+
+  beforeEach(() => {
+    directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-staking-"))
+    fixture = createDeployment()
+    fixture.contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = writeKeyBondManagerArtifact(directory)
+    const layout = LiqEthPendingKeys.layoutOf(PendingKeysStorageLayout),
+      storage = new Map([
+        [layout.headSlot, RegisteredDigest],
+        [layout.lengthSlot, word(1n)]
+      ]),
+      { inspector } = createFakeInspector(answer)
+    fake = Object.assign(inspector, {
+      provider: {
+        getBlockNumber: jest.fn(async () => Latest),
+        getBlock: jest.fn(async (tag: number | string) => ({
+          number: tag === StakingInspectorEVM.FinalizedTag ? Finalized : tag,
+          timestamp: BlockTimestamp
+        })),
+        getStorage: jest.fn(async (_address: string, slot: bigint) => storage.get(BigInt(slot)) ?? word(0n)),
+        send: jest.fn(async (method: string, [filter]: [GetLogsFilter]) =>
+          method === EthereumLogScanner.GetLogsMethod && Number(filter.fromBlock) <= LogBlock
+            ? [rawLog(UploadedTopic, UploadHash, 0), rawLog(DepositedTopic, DepositHash, 1)]
+            : []
+        )
+      },
+      decodeLog: jest.fn(decodeLog),
+      transactionCall: jest.fn(async () => ({
+        function: LiqEthDiscovery.UploadKeyFunction,
+        arguments: [{ name: LiqEthDiscovery.PubkeyMember, type: "bytes", value: ActivePubkey }],
+        accounts: []
+      })),
+      close: jest.fn()
+    }) as unknown as ChainInspectorEVM
+    const network: NetworkProfile.Named = {
+      name: "hoodi-test",
+      profile: {
+        ethereum: {
+          chainId: 560_048,
+          rpc: { url: "https://rpc.example" },
+          beacon: [{ url: "https://beacon.example/eth" }],
+          addressBook: Path.join(directory, "book.json"),
+          deployBlock: DeployBlock,
+          labels: {}
+        }
+      }
+    }
+    fixture.registry.interfaces.addressBook.set(ChainKind.EVM, Deployer, "deployer").set(ChainKind.EVM, X, "X")
+    context = {
+      network,
+      registry: fixture.registry,
+      beacon: createBeacon(),
+      logs: new EthereumLogCache(Path.join(directory, "cache")),
+      createInspector: jest.fn(() => fake)
+    }
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(directory, { recursive: true, force: true })
+  })
+
+  describe("validators", () => {
+    it("lists every key in its stage: queued in the pool, waiting in the beacon queue, and active, a V1 key found from its upload call", async () => {
+      const list = await new StakingInspectorEVM(context).validators()
+      expect(list).toMatchObject({
+        chain: ChainKind.EVM,
+        network: "hoodi-test",
+        block: Latest - LiqEthReader.PinDepth,
+        time: new Date(BlockTimestamp * 1_000),
+        beacon: { nodes: ["beacon.example"], read: true }
+      })
+      expect(list.validators.map(validator => [validator.stage, validator.id, validator.operator.label])).toEqual([
+        [StakingValidatorStage.registered, RegisteredDigest, "deployer"],
+        [StakingValidatorStage.deposited, DepositedDigest, "X"],
+        [StakingValidatorStage.active, ActiveDigest, "deployer"]
+      ])
+      const [registered, deposited, active] = list.validators
+      expect(registered.queue).toEqual({ queue: StakingValidator.Queue.pool, position: 1, length: 1 })
+      expect(deposited.queue).toMatchObject({ queue: StakingValidator.Queue.beacon, position: 2, length: 2, ahead: { value: 512n * Ether } })
+      expect(deposited.depositedAt).toEqual(new Date(BlockTimestamp * 1_000))
+      expect(active).toMatchObject({ index: ValidatorIndex, indexRecorded: true, activationEpoch: 90n, beacon: { status: BeaconValidatorStatus.active_ongoing } })
+      expect(fake.transactionCall).toHaveBeenCalledWith(UploadHash)
+      expect(context.beacon.validators).toHaveBeenCalledWith(HeadSlot, [ActivePubkey, DepositedPubkey])
+      expect(context.beacon.pendingDeposits).toHaveBeenCalledWith(HeadSlot)
+    })
+
+    it("reads at the block it is given, and keeps the stages and operators asked for", async () => {
+      const list = await new StakingInspectorEVM(context, { block: 777, concurrency: 1 }).validators({
+        stages: [StakingValidatorStage.registered, StakingValidatorStage.deposited],
+        operators: ["x"]
+      })
+      expect(list.block).toBe(777)
+      expect(list.validators.map(validator => validator.id)).toEqual([DepositedDigest])
+      expect(fake.provider.getBlockNumber).not.toHaveBeenCalled()
+    })
+
+    it("leaves the beacon columns out when the profile names no beacon node", async () => {
+      context.beacon = BeaconClient.create([])
+      const list = await new StakingInspectorEVM(context).validators()
+      expect(list.beacon).toEqual({ nodes: ["beacon.example"], read: false })
+      expect(list.validators.map(validator => validator.stage)).toEqual([
+        StakingValidatorStage.registered,
+        StakingValidatorStage.deposited,
+        StakingValidatorStage.active
+      ])
+      expect(list.validators.every(validator => validator.beacon == null)).toBe(true)
+      expect(list.validators[1].queue).toBeUndefined()
+    })
+
+    it("leaves the beacon columns out with the reason, and warns, when no beacon node answers", async () => {
+      const record = jest.spyOn(Logger.prototype, "log")
+      jest.mocked(context.beacon.genesis).mockRejectedValue(new BeaconUnavailableError("no beacon node answers", { cause: new Error("ECONNREFUSED") }))
+      const list = await new StakingInspectorEVM(context).validators()
+      expect(list.beacon).toMatchObject({ read: false, error: expect.stringContaining("no beacon node answers") })
+      expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("the beacon columns are left out"))).toBe(true)
+    })
+
+    it("fails on any other beacon error", async () => {
+      jest.mocked(context.beacon.spec).mockRejectedValue(new Error("malformed spec"))
+      await expect(new StakingInspectorEVM(context).validators()).rejects.toThrow("malformed spec")
+    })
+
+    it("refuses a deployment without a KeyBondManager or StakingModule it can read", async () => {
+      const { registry } = createDeployment({ [LiqEthContract.KeyBondManager]: LiveAbis[LiqEthContract.KeyBondManager] })
+      await expect(new StakingInspectorEVM({ ...context, registry }).validators()).rejects.toThrow(
+        "hoodi-test has no StakingModule with a known interface"
+      )
+    })
+  })
+
+  describe("operators", () => {
+    it("gives each operator its bond, reservation and verdict, counting its keys by stage", async () => {
+      const list = await new StakingInspectorEVM(context).operators()
+      expect(list).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, beacon: { read: true } })
+      expect(list.operators.map(operator => [operator.operator.label, operator.verdict, operator.keys])).toEqual([
+        ["deployer", StakingOperatorVerdict.fullyReserved, { [StakingValidatorStage.registered]: 1, [StakingValidatorStage.active]: 1 }],
+        ["X", StakingOperatorVerdict.notBonded, { [StakingValidatorStage.deposited]: 1 }]
+      ])
+      const [deployer, x] = list.operators
+      expect(deployer).toMatchObject({ bond: { value: 64n * Ether, symbol: "liqETH" }, reserved: { value: 64n * Ether }, purse: { address: Purse } })
+      expect(x.reserved.value).toBe(0n)
+      expect(jest.mocked(fake.readFunction).mock.calls.filter(([, name]) => name === "reservedBond").map(([, , args]) => args)).toEqual([[Deployer]])
+    })
+
+    it("keeps only the operators that can add a key when asked", async () => {
+      expect((await new StakingInspectorEVM(context).operators({ canAddOnly: true })).operators).toEqual([])
+    })
+  })
+
+  it("reads through an inspector on the registry's Ethereum endpoint, and closes it", () => {
+    const staking = new StakingInspectorEVM(context)
+    expect(context.createInspector).toHaveBeenCalledWith({ endpoint: FixedRegistry.Endpoint, interfaces: fixture.registry.interfaces })
+    staking.close()
+    expect(fake.close).toHaveBeenCalledTimes(1)
+    expect(staking.chain).toBe(ChainKind.EVM)
+  })
+
+  it("creates an Ethereum inspector by default", () => {
+    const inspector = StakingInspectorEVM.createInspector({ endpoint: FixedRegistry.Endpoint, interfaces: fixture.registry.interfaces })
+    expect(inspector).toBeInstanceOf(ChainInspectorEVM)
+    inspector.close()
+  })
+})

@@ -114,4 +114,19 @@ export namespace DecodedValue {
       .with(P.array(), list => list.map(toJsonSafe))
       .otherwise(record => mapValues(record as DecodedValueRecord, toJsonSafe))
   }
+
+  /**
+   * A decoded integer as a `bigint` (an ABI decoder gives a `uint256` as a
+   * bigint, a small one sometimes as a number).
+   *
+   * @param value - A decoded value.
+   * @returns The integer; `undefined` for anything that is not a number.
+   */
+  export function toBigInt(value: DecodedValue): bigint {
+    // Matched as `unknown`: narrowing the recursive DecodedValue union is too deep for tsc.
+    return match(value as unknown)
+      .with(P.bigint, identity)
+      .with(P.number, number => BigInt(number))
+      .otherwise(() => undefined)
+  }
 }

@@ -248,9 +248,13 @@ network profile rather than a cluster directory.
   proxy matched to its implementation artifact by bytecode, labels and interfaces
   registered.
 - **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
-  ranges that shrink when a node refuses and grow back after it answers.
-  `EthereumLogCache` keeps decoded-ready logs per address up to the finalized block, one
-  JSON Lines file each, and scans only the blocks after them.
+  ranges no wider than its learned limit (`blockRangeLimit`), which halves the span of
+  each request the node refuses and holds for the scanner's life; a transient failure
+  (`EthereumLogScanner.isTransient`: a 5xx or 429 answer, a timeout, a dropped
+  connection) is retried through cluster-tool's `retry` instead. `windows(…)` yields each
+  answered request as it arrives; `scan(…)` collects them. `EthereumLogCache` keeps
+  decoded-ready logs per address up to the finalized block, one JSON Lines file each,
+  saving after every window, and scans only the blocks after them.
 - **`BeaconClient`** reads the beacon API (genesis, spec, headers, validators, balances,
   pending deposits) from the first configured node that answers. A failure names each
   node by host only.
@@ -264,6 +268,22 @@ network profile rather than a cluster directory.
 - **`LiqEthCapture.run(context, outputPath, options)`** writes all of it to a directory
   and returns its `Manifest`; `ExplorerRenderer.capture(format, manifest)` prints the
   manifest. `wex staking capture` is its command line.
+- **Keys.** `LiqEthDiscovery` finds every key digest: KeyBondManager's pending queue,
+  its key records, the deposit events, and `readUploadedPubkeys` for keys uploaded before
+  version 2, whose `KeyUploaded` events carry only a sequence number: it reads each
+  upload's `uploadKey` call (`ChainInspectorEVM.transactionCall`) and hashes its pubkey
+  (`pubkeyDigest`). A registry also registers each Ethereum contract's earlier artifact
+  versions, unbound and searched after the bound one, so events an earlier version emitted
+  still decode.
+- **Staking views.** `StakingInspector.create(chain, context, options)` is the one entry
+  point (`assertSupported` refuses Solana, which has no views yet). `validators(options)`
+  returns a `StakingValidator.List`: every key in its `StakingValidatorStage`, its queue
+  place (the pool's, or the beacon chain's with the ETH ahead and the earliest activation),
+  and its beacon record when a beacon node answers. `operators(options)` returns a
+  `StakingOperator.List`: bond, reservation, penalties, spare keys and a
+  `StakingOperatorVerdict` per operator. `selectValidators` / `selectOperators` apply
+  `--state`, `--operator` and `--can-add`. `ExplorerRenderer.validators` /
+  `.operators` print them as tables (`TextTable`) or JSON.
 
 ## Development
 

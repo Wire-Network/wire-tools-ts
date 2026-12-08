@@ -1,8 +1,13 @@
 import Assert from "node:assert"
 
+import { getLogger } from "@wireio/shared"
 import { ethers } from "ethers"
 
-import type { EthereumStorageLayout, EthereumStorageType } from "../../platform/index.js"
+import { EthereumArtifactIndex, type EthereumStorageLayout, type EthereumStorageType } from "../../platform/index.js"
+import { LiqEthContract } from "./LiqEthContract.js"
+import type { LiqEthDeployment } from "./LiqEthDeployment.js"
+
+const log = getLogger(__filename)
 
 /**
  * KeyBondManager's pending-key queue: the `keccak256(pubkey)` digests of the
@@ -35,6 +40,16 @@ export namespace LiqEthPendingKeys {
     lengthSlot: bigint
     /** `_next`'s slot within a node. */
     nextOffset: bigint
+  }
+
+  /** A deployment's queue: the snapshot, the slots it was read at, and the artifact that gave them. */
+  export interface DeploymentRead {
+    /** The queue. */
+    snapshot: Snapshot
+    /** The slots read. */
+    layout: Layout
+    /** The KeyBondManager artifact whose storage layout gave the slots. */
+    interfaceName: string
   }
 
   /** The queue as read at one block. */
@@ -95,6 +110,30 @@ export namespace LiqEthPendingKeys {
       current = await slot(nodeSlot(layout, current) + layout.nextOffset)
     }
     return { pubkeyHashes, length }
+  }
+
+  /**
+   * A deployment's queue at a block, from KeyBondManager's storage at the slots
+   * its artifact's storage layout gives. A length that disagrees with the
+   * digests the links hold is logged.
+   *
+   * @param provider - The node.
+   * @param deployment - The deployment.
+   * @param block - The block to read at.
+   * @returns The queue; `undefined` when the deployment has no KeyBondManager.
+   */
+  export async function readDeployment(
+    provider: ethers.JsonRpcProvider,
+    deployment: LiqEthDeployment,
+    block: number
+  ): Promise<DeploymentRead> {
+    if (!deployment.has(LiqEthContract.KeyBondManager)) return undefined
+    const { registered } = deployment.assert(LiqEthContract.KeyBondManager),
+      layout = layoutOf(EthereumArtifactIndex.readStorageLayout(registered.interfaceSource)),
+      snapshot = await read(provider, registered.address, layout, block)
+    if (snapshot.length !== snapshot.pubkeyHashes.length)
+      log.warn(`[explorer] ${ListVariable} records ${snapshot.length} keys but its links hold ${snapshot.pubkeyHashes.length}`)
+    return { snapshot, layout, interfaceName: registered.interfaceName }
   }
 
   /**

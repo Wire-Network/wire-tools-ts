@@ -3,6 +3,7 @@ import Os from "node:os"
 import Path from "node:path"
 
 import { EthereumLogCache, type EthereumLog, type EthereumLogScanner } from "@wireio/explorer-shared"
+import { range } from "lodash"
 
 import { createAddress, createLog } from "./eventFixtures.js"
 
@@ -19,15 +20,32 @@ interface ScannerFixture {
   scans: Scan[]
 }
 
-/** A scanner over fixed logs, recording each scan. */
-function createScanner(logs: EthereumLog[]): ScannerFixture {
+/** How a fake scanner answers: windows of `windowSize` blocks, failing after `failAfter` of them. */
+interface ScannerBehaviour {
+  windowSize?: number
+  failAfter?: number
+}
+
+/** A scanner over fixed logs, recording each scan (whole, or window by window). */
+function createScanner(logs: EthereumLog[], behaviour: ScannerBehaviour = {}): ScannerFixture {
   const scans: Scan[] = [],
+    { windowSize = Number.MAX_SAFE_INTEGER, failAfter = Number.POSITIVE_INFINITY } = behaviour,
+    select = (addresses: string[], from: number, to: number) =>
+      logs.filter(
+        entry => addresses.includes(entry.address.toLowerCase()) && Number(entry.blockNumber) >= from && Number(entry.blockNumber) <= to
+      ),
     scanner = {
       scan: jest.fn(async (addresses: string[], from: number, to: number) => {
         scans.push({ addresses, from, to })
-        return logs.filter(
-          entry => addresses.includes(entry.address.toLowerCase()) && Number(entry.blockNumber) >= from && Number(entry.blockNumber) <= to
-        )
+        return select(addresses, from, to)
+      }),
+      windows: jest.fn(async function* (addresses: string[], from: number, to: number) {
+        scans.push({ addresses, from, to })
+        for (const [answered, start] of range(from, to + 1, Math.min(windowSize, to - from + 1)).entries()) {
+          if (answered >= failAfter) throw new Error("node down")
+          const end = Math.min(start + windowSize - 1, to)
+          yield { addresses, fromBlock: start, toBlock: end, logs: select(addresses, start, end) }
+        }
       })
     } as unknown as EthereumLogScanner
   return { scanner, scans }
@@ -100,5 +118,26 @@ describe("EthereumLogCache", () => {
     cache.clear()
     expect(Fs.existsSync(cache.path)).toBe(false)
     expect(cache.readState()).toEqual({ addresses: {} })
+  })
+
+  it("keeps the windows answered before a scan fails, and continues after them on the next run", async () => {
+    const failing = createScanner(logs, { windowSize: 50, failAfter: 1 })
+    await expect(cache.logs(failing.scanner, [pool, token], 100, 250, 200)).rejects.toThrow("node down")
+    expect(cache.readState()).toEqual({ addresses: { [pool]: { fromBlock: 100, scannedTo: 149 }, [token]: { fromBlock: 100, scannedTo: 149 } } })
+    const { scanner, scans } = createScanner(logs, { windowSize: 50 }),
+      found = await cache.logs(scanner, [pool, token], 100, 250, 200)
+    expect(scans).toEqual([
+      { addresses: [pool, token], from: 150, to: 200 },
+      { addresses: [pool, token], from: 201, to: 250 }
+    ])
+    expect(found.map(entry => Number(entry.blockNumber))).toEqual([105, 120, 180, 230])
+    expect(Fs.readFileSync(Path.join(cache.path, `${pool}.jsonl`), "utf8").trim().split("\n")).toHaveLength(2)
+  })
+
+  it("records each window's last block as it arrives", async () => {
+    const { scanner } = createScanner(logs, { windowSize: 40 })
+    await cache.logs(scanner, [pool], 100, 200, 200)
+    expect(cache.readState().addresses[pool]).toEqual({ fromBlock: 100, scannedTo: 200 })
+    expect(cache.readState()).toEqual({ addresses: { [pool]: { fromBlock: 100, scannedTo: 200 } } })
   })
 })

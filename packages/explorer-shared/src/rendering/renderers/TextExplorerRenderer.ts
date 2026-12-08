@@ -22,11 +22,18 @@ import {
   type OppHop,
   type OppTrace,
   type OppUnresolvedPayload,
+  StakingOperatorVerdict,
+  StakingValidator,
+  StakingValidatorStage,
+  type StakingOperator,
+  type StakingSource,
   type StateEntry
 } from "../../model/index.js"
 import type { LiqEthCapture } from "../../staking/index.js"
+import { unitUtils } from "../../utils/index.js"
 import { OutputFormat } from "../OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig } from "../RenderOptions.js"
+import { TextTable, TextTableAlign, type TextTableColumn } from "../TextTable.js"
 
 /** A `styleText` format. */
 type StyleFormat = Parameters<typeof styleText>[0]
@@ -116,8 +123,95 @@ const Labels = {
   operators: "operators",
   beaconRecords: "beacon records",
   skipped: "skipped (not in these versions):",
-  beaconError: "beacon not read:"
+  beaconError: "beacon not read:",
+  noValidators: "no validators",
+  noOperators: "no operators",
+  canAddCount: "can add a key",
+  none: "-",
+  ahead: "ahead",
+  earliest: "earliest",
+  /** A deposited key the beacon chain neither has nor queues (a dropped deposit, or one made moments ago). */
+  notOnBeacon: "not on the beacon chain or in its deposit queue",
+  yes: "yes",
+  no: "no",
+  keyWord: "key",
+  validator: "validator",
+  operator: "operator",
+  noKeys: "none"
 } as const
+
+/** The headings of the validators table. */
+const ValidatorColumns = {
+  stage: "STAGE",
+  index: "INDEX",
+  operator: "OPERATOR",
+  pubkey: "PUBKEY",
+  deposited: "DEPOSITED",
+  queue: "QUEUE",
+  status: "BEACON STATUS",
+  balance: "BALANCE (ETH)",
+  effective: "EFFECTIVE (ETH)"
+} as const
+
+/** The headings of the operators table (`{symbol}` is the pool token's). */
+const OperatorColumns = {
+  operator: "OPERATOR",
+  address: "ADDRESS",
+  bond: "BOND",
+  reserved: "RESERVED",
+  spare: "SPARE KEYS",
+  penalties: "PENALTIES",
+  keys: "KEYS",
+  canAdd: "CAN ADD A KEY"
+} as const
+
+/** Each stage as the tables print it. */
+const StageNames: Record<StakingValidatorStage, string> = {
+  [StakingValidatorStage.registered]: "registered",
+  [StakingValidatorStage.deposited]: "deposited",
+  [StakingValidatorStage.activeUnrecorded]: "active, unrecorded",
+  [StakingValidatorStage.active]: "active",
+  [StakingValidatorStage.exiting]: "exiting",
+  [StakingValidatorStage.withdrawn]: "withdrawn",
+  [StakingValidatorStage.slashed]: "slashed",
+  [StakingValidatorStage.invalid]: "invalid",
+  [StakingValidatorStage.unregistered]: "unregistered"
+}
+
+/** Each verdict as the operators table prints it (after yes / no). */
+const VerdictNames: Record<StakingOperatorVerdict, string> = {
+  [StakingOperatorVerdict.spare]: "spare bond",
+  [StakingOperatorVerdict.fullyReserved]: "bond fully reserved",
+  [StakingOperatorVerdict.penaltiesOutstanding]: "penalties outstanding",
+  [StakingOperatorVerdict.purseShortfall]: "purse short of its bond",
+  [StakingOperatorVerdict.notBonded]: "never bonded",
+  [StakingOperatorVerdict.unreadable]: "capacity unreadable"
+}
+
+/** Each queue as the validators table prints it. */
+const QueueNames: Record<StakingValidator.Queue, string> = {
+  [StakingValidator.Queue.pool]: "pool",
+  [StakingValidator.Queue.beacon]: "beacon"
+}
+
+/** Decimals a beacon balance prints with. */
+const BalanceDigits = 4
+/** Decimals a bond prints with. */
+const BondDigits = 4
+/** Decimals the amount ahead in a queue prints with. */
+const AheadDigits = 0
+/** Hex digits a public key keeps at its start in a table, after `0x`. */
+const PubkeyHead = 10
+/** Hex digits a public key keeps at its end in a table. */
+const PubkeyTail = 4
+/** Characters of a local time kept for a date and minute (`YYYY-MM-DD HH:mm`). */
+const MinuteLength = 16
+/** Characters of a local time kept for a date (`YYYY-MM-DD`). */
+const DateLength = 10
+/** Separates a verdict from its reason. */
+const ReasonSeparator = ": "
+/** Separates a queue position from the queue's length. */
+const PositionSeparator = "/"
 
 /** Appended to a noun counting more than one. */
 const PluralSuffix = "s"
@@ -268,7 +362,136 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
         ...manifest.beaconErrors.map(error => paint(config, Styles.failure, `${Labels.beaconError} ${error}`))
       ])
     ].join("\n")
+  },
+
+  validators(list: StakingValidator.List, config: RenderConfig): string {
+    const counts = StakingValidator.StageOrder.map(stage => [stage, list.validators.filter(validator => validator.stage === stage).length] as const)
+      .filter(([, count]) => count > 0)
+      .map(([stage, count]) => `${count} ${StageNames[stage]}`),
+      columns: TextTableColumn[] = [
+        { header: ValidatorColumns.stage },
+        { header: ValidatorColumns.index, align: TextTableAlign.right },
+        { header: ValidatorColumns.operator },
+        { header: ValidatorColumns.pubkey },
+        { header: ValidatorColumns.deposited, omitEmpty: true },
+        { header: ValidatorColumns.queue, omitEmpty: true },
+        ...(list.beacon.read
+          ? [
+              { header: ValidatorColumns.status },
+              { header: ValidatorColumns.balance, align: TextTableAlign.right },
+              { header: ValidatorColumns.effective, align: TextTableAlign.right }
+            ]
+          : [])
+      ],
+      rows = list.validators.map(validator => validatorRow(config, validator, list.beacon.read))
+    return [
+      sourceLine(config, list),
+      ...indented(1, [
+        list.validators.length === 0 ? Labels.noValidators : `${counted(list.validators.length, Labels.validator)}: ${counts.join(DetailSeparator)}`,
+        ...TextTable.render(columns, rows, { header: text => paint(config, Styles.heading, text) })
+      ])
+    ].join("\n")
+  },
+
+  operators(list: StakingOperator.List, config: RenderConfig): string {
+    const symbol = list.operators[0]?.bond.symbol ?? "",
+      columns: TextTableColumn[] = [
+        { header: OperatorColumns.operator },
+        { header: OperatorColumns.address, omitEmpty: true },
+        { header: `${OperatorColumns.bond} (${symbol})`, align: TextTableAlign.right },
+        { header: `${OperatorColumns.reserved} (${symbol})`, align: TextTableAlign.right },
+        { header: OperatorColumns.spare, align: TextTableAlign.right },
+        { header: `${OperatorColumns.penalties} (${symbol})`, align: TextTableAlign.right, omitEmpty: true },
+        { header: OperatorColumns.keys },
+        { header: OperatorColumns.canAdd }
+      ],
+      canAdd = list.operators.filter(operator => operator.canAddKey).length,
+      rows = list.operators.map(operator => operatorRow(config, operator))
+    return [
+      sourceLine(config, list),
+      ...indented(1, [
+        list.operators.length === 0
+          ? Labels.noOperators
+          : `${counted(list.operators.length, Labels.operator)}${DetailSeparator}${canAdd} ${Labels.canAddCount}`,
+        ...TextTable.render(columns, rows, { header: text => paint(config, Styles.heading, text) })
+      ])
+    ].join("\n")
   }
+}
+
+/** A staking view's first line: the network, the block and its time, and the beacon nodes read (or why not). */
+function sourceLine(config: RenderConfig, source: StakingSource): string {
+  const beacon = source.beacon.nodes.length === 0
+    ? `${Labels.beacon} ${Labels.noBeacon}`
+    : source.beacon.read
+      ? `${Labels.beacon} ${source.beacon.nodes.join(ItemSeparator)}`
+      : paint(config, Styles.failure, `${Labels.beaconError} ${source.beacon.error ?? source.beacon.nodes.join(ItemSeparator)}`)
+  return [paint(config, Styles.heading, source.network), `${Labels.block} ${source.block}`, localTime(source.time), beacon].join(ColumnGap)
+}
+
+/** One validator's cells. */
+function validatorRow(config: RenderConfig, validator: StakingValidator, withBeacon: boolean): string[] {
+  const stage = StageNames[validator.stage],
+    style = match(validator.stage)
+      .with(StakingValidatorStage.active, () => Styles.success)
+      .with(P.union(StakingValidatorStage.slashed, StakingValidatorStage.invalid), () => Styles.failure)
+      .with(P.union(StakingValidatorStage.withdrawn, StakingValidatorStage.unregistered), () => Styles.muted)
+      .otherwise(() => Styles.label)
+  return [
+    paint(config, style, stage),
+    validator.index == null ? Labels.none : String(validator.index),
+    validator.operator.label ?? validator.operator.address,
+    config.fullValues ? validator.pubkey : shortPubkey(validator.pubkey),
+    validator.depositedAt == null ? "" : localTime(validator.depositedAt).slice(0, MinuteLength),
+    validator.queue != null
+      ? queueText(validator.queue)
+      : withBeacon && validator.stage === StakingValidatorStage.deposited
+        ? paint(config, Styles.failure, Labels.notOnBeacon)
+        : "",
+    ...(withBeacon
+      ? [
+          validator.beacon?.status ?? Labels.none,
+          validator.beacon == null ? Labels.none : unitUtils.formatAmount(validator.beacon.balance, BalanceDigits, false),
+          validator.beacon == null ? Labels.none : unitUtils.formatAmount(validator.beacon.effectiveBalance, BalanceDigits, false)
+        ]
+      : [])
+  ]
+}
+
+/** A validator's place in its queue: `beacon 13313/13315 · 2715251 ETH ahead · earliest 2027-01-24`. */
+function queueText(queue: StakingValidator.QueuePosition): string {
+  return [
+    `${QueueNames[queue.queue]} ${queue.position}${PositionSeparator}${queue.length}`,
+    ...(queue.ahead != null ? [`${unitUtils.formatAmount(queue.ahead, AheadDigits)} ${Labels.ahead}`] : []),
+    ...(queue.earliestAt != null ? [`${Labels.earliest} ${localTime(queue.earliestAt).slice(0, DateLength)}`] : [])
+  ].join(DetailSeparator)
+}
+
+/** One operator's cells. */
+function operatorRow(config: RenderConfig, operator: StakingOperator): string[] {
+  const keys = StakingValidator.StageOrder.filter(stage => (operator.keys[stage] ?? 0) > 0).map(
+      stage => `${operator.keys[stage]} ${StageNames[stage]}`
+    ),
+    reason = `${VerdictNames[operator.verdict]}${operator.error != null ? ` (${operator.error})` : ""}`,
+    verdict = operator.canAddKey
+      ? paint(config, Styles.success, `${Labels.yes}${ReasonSeparator}${counted(operator.spareKeys, Labels.keyWord)}`)
+      : paint(config, Styles.failure, `${Labels.no}${ReasonSeparator}${reason}`)
+  return [
+    paint(config, Styles.label, operator.operator.label ?? operator.operator.address),
+    operator.operator.label != null ? operator.operator.address : "",
+    unitUtils.formatAmount(operator.bond, BondDigits, false),
+    unitUtils.formatAmount(operator.reserved, BondDigits, false),
+    String(operator.spareKeys),
+    operator.penalties.value > 0n ? unitUtils.formatAmount(operator.penalties, BondDigits, false) : "",
+    keys.length > 0 ? keys.join(ItemSeparator) : Labels.noKeys,
+    verdict
+  ]
+}
+
+/** A public key shortened for a table: `0xae184f6217…3c2a`. */
+function shortPubkey(pubkey: string): string {
+  const head = DecodedValue.HexPrefix.length + PubkeyHead
+  return pubkey.length <= head + PubkeyTail ? pubkey : `${pubkey.slice(0, head)}${Ellipsis}${pubkey.slice(-PubkeyTail)}`
 }
 
 /**

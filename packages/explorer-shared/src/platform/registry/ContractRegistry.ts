@@ -1,4 +1,5 @@
 import type { ChainKind } from "@wireio/opp-typescript-models"
+import { uniqBy } from "lodash"
 
 import { AddressBook, type InterfaceResolver } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
@@ -84,7 +85,9 @@ export namespace ContractRegistry {
    * interface, then the chain's other labels (a recorded contract name wins
    * over them), then each proxy's implementation bound to the proxy's
    * interface, so the implementation's `DELEGATECALL` frames decode with the
-   * artifact matched to its code.
+   * artifact matched to its code, and last every contract's other compiled
+   * versions, unbound (each once), so a call or event from before an upgrade
+   * decodes where the current interface does not know it.
    *
    * @param resolver - The resolver.
    * @param chainContracts - The chain's discovered contracts and labels.
@@ -108,6 +111,10 @@ export namespace ContractRegistry {
           resolver.forAddress(contract.chain, contract.implementation) == null
       )
       .forEach(({ contract, contractInterface }) => resolver.bind(contractInterface, contract.implementation))
+    uniqBy(
+      contracts.flatMap(({ versionInterfaces = [] }) => versionInterfaces),
+      ({ name }) => name
+    ).forEach(versionInterface => resolver.add(versionInterface))
     return resolver
   }
 }

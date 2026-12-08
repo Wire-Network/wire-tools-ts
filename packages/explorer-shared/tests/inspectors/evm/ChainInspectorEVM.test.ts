@@ -339,6 +339,34 @@ describe("ChainInspectorEVM", () => {
     })
   })
 
+  describe("transactionCall", () => {
+    it("decodes a transaction's call from its input alone, reading neither receipt, block nor trace", async () => {
+      const send = stubProvider(createMined({ data: pool.encodeFunctionData("syndicate", [5n, Recipient]) })),
+        receipt = jest.spyOn(ethers.JsonRpcProvider.prototype, "getTransactionReceipt"),
+        call = await inspector.transactionCall(Hash)
+      expect(call).toMatchObject({
+        function: "syndicate",
+        selector: pool.getFunction("syndicate").selector,
+        arguments: [
+          { name: "amount", type: "uint256", value: 5n },
+          { name: "recipient", type: "address", value: Recipient }
+        ]
+      })
+      expect(receipt).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it("keeps an unknown selector's raw data", async () => {
+      stubProvider(createMined({ data: "0xdeadbeef0000" }))
+      expect(await inspector.transactionCall(Hash)).toMatchObject({ function: "0xdeadbeef", arguments: [{ name: "data" }] })
+    })
+
+    it("fails for a transaction the node does not have", async () => {
+      jest.spyOn(ethers.JsonRpcProvider.prototype, "getTransaction").mockResolvedValue(null)
+      await expect(inspector.transactionCall(Hash)).rejects.toThrow(`no transaction ${Hash}`)
+    })
+  })
+
   describe("state", () => {
     /** Stub `eth_call` to answer each function with `results` (or revert with `revert`). */
     function stubCalls(results: Record<string, unknown[]>, revert?: string) {

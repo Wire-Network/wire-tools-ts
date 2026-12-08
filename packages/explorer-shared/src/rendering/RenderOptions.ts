@@ -1,4 +1,11 @@
-import type { RegisteredContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type {
+  RegisteredContract,
+  ContractState,
+  DecodedTransaction,
+  OppTrace,
+  StakingOperator,
+  StakingValidator
+} from "../model/index.js"
 import type { LiqEthCapture } from "../staking/index.js"
 import type { OutputFormat } from "./OutputFormat.js"
 
@@ -63,4 +70,18 @@ export interface ExplorerRendererBackend {
    * @returns The text.
    */
   capture(manifest: LiqEthCapture.Manifest, config: RenderConfig): string
+  /**
+   * Render a pool's validators.
+   * @param list - The validators and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  validators(list: StakingValidator.List, config: RenderConfig): string
+  /**
+   * Render a pool's operators.
+   * @param list - The operators and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  operators(list: StakingOperator.List, config: RenderConfig): string
 }

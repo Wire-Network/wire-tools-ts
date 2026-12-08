@@ -1,8 +1,14 @@
 import { getLogger, getStdoutLogger, StdoutAppender } from "@wireio/cluster-tool"
+import Path from "node:path"
+
 import {
+  BeaconClient,
   ChainInspector,
   ClusterContractRegistry,
+  EthereumLogCache,
+  ExplorerPaths,
   NetworkContractRegistry,
+  StakingInspector,
   type InterfaceResolver,
   type NetworkProfile
 } from "@wireio/explorer-shared"
@@ -10,6 +16,7 @@ import type { ChainKind } from "@wireio/opp-typescript-models"
 import { defaults } from "lodash"
 import { match, P } from "ts-pattern"
 
+import type { StakingViewOptions } from "../args/index.js"
 import { ExplorerExitCode, ExplorerUsageError } from "../exit/index.js"
 
 const log = getLogger(__filename)
@@ -23,6 +30,9 @@ export type RegistryFactory = typeof ClusterContractRegistry.create
 /** Reads a network profile's contracts: {@link NetworkContractRegistry.create}, unless a test substitutes one. */
 export type NetworkRegistryFactory = typeof NetworkContractRegistry.create
 
+/** Creates a staking inspector: {@link StakingInspector.create}, unless a test substitutes one. */
+export type StakingInspectorFactory = typeof StakingInspector.create
+
 /** What a caller may set on an {@link ExplorerContext}. */
 export interface ExplorerContextOptions {
   /** Writes one piece of command output (default: the stdout data channel). */
@@ -33,6 +43,8 @@ export interface ExplorerContextOptions {
   createRegistry?: RegistryFactory
   /** Reads a network command's profile (default: {@link NetworkContractRegistry.create}). */
   createNetworkRegistry?: NetworkRegistryFactory
+  /** Creates a staking view's inspector (default: {@link StakingInspector.create}). */
+  createStakingInspector?: StakingInspectorFactory
   /** Whether stdout is a terminal, which turns colour on by default. */
   stdoutIsTTY?: boolean
 }
@@ -53,6 +65,7 @@ export function createExplorerContextDefaultOptions(): ExplorerContextOptions {
     createInspector: ChainInspector.create,
     createRegistry: ClusterContractRegistry.create,
     createNetworkRegistry: NetworkContractRegistry.create,
+    createStakingInspector: StakingInspector.create,
     stdoutIsTTY: StdoutAppender.isTTY()
   }
 }
@@ -124,6 +137,64 @@ export class ExplorerContext {
    */
   createNetworkRegistry(network: NetworkProfile.Named, environment: NodeJS.ProcessEnv): Promise<NetworkContractRegistry> {
     return this.config.createNetworkRegistry(network, environment)
+  }
+
+  /**
+   * What a network's staking reads go through: its contracts, its beacon nodes,
+   * and its event cache (cleared first when `refresh`).
+   * @param network - The profile.
+   * @param environment - Where the profile's endpoint variables and the cache directory's base are read.
+   * @param refresh - Whether to rebuild the event cache from the deploy block.
+   * @returns The staking context.
+   */
+  async createStakingContext(
+    network: NetworkProfile.Named,
+    environment: NodeJS.ProcessEnv,
+    refresh: boolean
+  ): Promise<StakingInspector.Context> {
+    const registry = await this.createNetworkRegistry(network, environment),
+      logs = new EthereumLogCache(
+        Path.join(ExplorerPaths.profileCachePath(network.name, { environment }), EthereumLogCache.LogsSubpath)
+      )
+    if (refresh) logs.clear()
+    return { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs }
+  }
+
+  /**
+   * A staking view's inspector.
+   * @param chain - The pool's chain.
+   * @param stakingContext - What it reads through ({@link createStakingContext}).
+   * @param options - The block and the reads in flight.
+   * @returns The inspector; the caller closes it.
+   */
+  createStakingInspector(
+    chain: ChainKind,
+    stakingContext: StakingInspector.Context,
+    options: StakingInspector.ReadOptions
+  ): StakingInspector {
+    return this.config.createStakingInspector(chain, stakingContext, options)
+  }
+
+  /**
+   * Run a staking view's reads through its inspector, closing the inspector
+   * afterwards whatever happens. A chain without staking views is refused
+   * before anything is read.
+   * @param view - The network, chain, read and refresh the view asks for.
+   * @param use - The reads.
+   * @returns What the reads return.
+   */
+  async withStakingInspector<T>(view: StakingViewOptions, use: (inspector: StakingInspector) => Promise<T>): Promise<T> {
+    StakingInspector.assertSupported(view.chain)
+    const inspector = this.createStakingInspector(
+      view.chain,
+      await this.createStakingContext(view.network, view.environment, view.refresh),
+      view.read
+    )
+    try {
+      return await use(inspector)
+    } finally {
+      inspector.close()
+    }
   }
 
   /** Stop the running command at its next wait, and exit {@link ExplorerExitCode.interrupted}. */

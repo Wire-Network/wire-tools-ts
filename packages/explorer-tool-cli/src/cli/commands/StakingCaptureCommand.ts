@@ -1,39 +1,28 @@
 import Path from "node:path"
 
-import {
-  BeaconClient,
-  EthereumLogCache,
-  ExplorerPaths,
-  ExplorerRenderer,
-  LiqEthCapture,
-  type LiqEthCaptureOptions,
-  type NetworkProfile
-} from "@wireio/explorer-shared"
+import { ExplorerRenderer, LiqEthCapture, type LiqEthCaptureOptions, type NetworkProfile } from "@wireio/explorer-shared"
 import type { Argv, CommandModule } from "yargs"
 
 import {
   applyNetworkArgs,
   applyOutputArgs,
+  applyStakingReadArgs,
   toNetwork,
   toOutputOptions,
+  toStakingReadOptions,
   type NetworkArgs,
   type OutputArgs,
-  type OutputOptions
+  type OutputOptions,
+  type StakingReadArgs
 } from "../args/index.js"
 import type { ExplorerContext } from "../context/index.js"
 import { ExplorerUsageError } from "../exit/index.js"
 import { StakingCommand } from "./StakingCommand.js"
 
 /** Parsed `staking capture` flags. */
-export interface StakingCaptureArgs extends NetworkArgs, OutputArgs {
+export interface StakingCaptureArgs extends NetworkArgs, OutputArgs, StakingReadArgs {
   /** `--out`: the directory the copy is written to. */
   out?: string
-  /** `--block`: the block to read at (default a few below the latest). */
-  block?: number
-  /** `--refresh`: rebuild the profile's event cache from the deploy block. */
-  refresh?: boolean
-  /** `--concurrency`: reads in flight at once. */
-  concurrency?: number
 }
 
 /** A `staking capture` run. */
@@ -65,11 +54,10 @@ export const StakingCaptureCommandExamples: [string, string][] = [
  * @returns The builder.
  */
 export function applyStakingCaptureArgs(builder: Argv): Argv {
-  return applyOutputArgs(applyNetworkArgs(builder))
-    .option("out", { type: "string", describe: "the directory the copy is written to (created; its files are replaced)" })
-    .option("block", { type: "number", describe: `the block to read at (default ${LiqEthCapture.PinDepth} below the latest)` })
-    .option("refresh", { type: "boolean", describe: "rebuild the profile's event cache from the deploy block" })
-    .option("concurrency", { type: "number", describe: "reads in flight at once (default 4)" })
+  return applyStakingReadArgs(applyOutputArgs(applyNetworkArgs(builder))).option("out", {
+    type: "string",
+    describe: "the directory the copy is written to (created; its files are replaced)"
+  })
 }
 
 /**
@@ -85,12 +73,13 @@ export function toStakingCaptureCommandOptions(
   stdoutIsTTY: boolean,
   environment: NodeJS.ProcessEnv = process.env
 ): StakingCaptureCommandOptions {
-  const { out, block, concurrency, refresh = false } = args
+  const { out } = args,
+    { read, refresh } = toStakingReadOptions(args)
   if (out == null || out === "") throw new ExplorerUsageError("name the output directory with --out <dir>")
   return {
     network: toNetwork(args, environment),
     outputPath: Path.resolve(out),
-    capture: { block, concurrency },
+    capture: read,
     refresh,
     output: toOutputOptions(args, stdoutIsTTY),
     environment
@@ -105,16 +94,8 @@ export function toStakingCaptureCommandOptions(
  */
 export async function runStakingCapture(context: ExplorerContext, options: StakingCaptureCommandOptions): Promise<void> {
   const { network, output, environment } = options,
-    registry = await context.createNetworkRegistry(network, environment),
-    logs = new EthereumLogCache(
-      Path.join(ExplorerPaths.profileCachePath(network.name, { environment }), EthereumLogCache.LogsSubpath)
-    )
-  if (options.refresh) logs.clear()
-  const manifest = await LiqEthCapture.run(
-    { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs, environment },
-    options.outputPath,
-    options.capture
-  )
+    stakingContext = await context.createStakingContext(network, environment, options.refresh),
+    manifest = await LiqEthCapture.run({ ...stakingContext, environment }, options.outputPath, options.capture)
   context.write(ExplorerRenderer.capture(output.format, manifest, output.render))
 }
 

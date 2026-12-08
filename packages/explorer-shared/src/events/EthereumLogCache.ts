@@ -46,7 +46,9 @@ export class EthereumLogCache {
   /**
    * The logs the addresses emitted from `fromBlock` to `toBlock`: blocks up to
    * `finalizedBlock` from the cache (scanning and storing those it lacks), and
-   * the blocks after it scanned now.
+   * the blocks after it scanned now. What the cache lacks is stored one
+   * answered request at a time, so a scan that fails part way keeps every
+   * window before the failure and the next run continues after it.
    *
    * @param scanner - Reads what the cache lacks.
    * @param addresses - The emitting contracts.
@@ -77,13 +79,9 @@ export class EthereumLogCache {
         .filter(({ next }) => next <= cacheTo),
       byNext = groupBy(behind, ({ next }) => next)
     for (const [next, group] of Object.entries(byNext)) {
-      const scanned = await scanner.scan(group.map(({ address }) => address), Number(next), cacheTo),
-        byAddress = groupBy(scanned, entry => entry.address.toLowerCase())
-      group.forEach(({ address }) => {
-        this.append(address, byAddress[address] ?? [])
-        state.addresses[address] = { fromBlock: state.addresses[address]?.fromBlock ?? fromBlock, scannedTo: cacheTo }
-      })
-      this.writeState(state)
+      for await (const window of scanner.windows(group.map(({ address }) => address), Number(next), cacheTo)) {
+        this.store(state, window, fromBlock)
+      }
     }
     const recent = toBlock > finalizedBlock ? await scanner.scan(keys, Math.max(finalizedBlock + 1, fromBlock), toBlock) : [],
       cached = keys.flatMap(address => this.read(address))
@@ -101,6 +99,16 @@ export class EthereumLogCache {
   readState(): EthereumLogCacheState {
     const file = Path.join(this.path, EthereumLogCache.StateFilename)
     return Fs.existsSync(file) ? EthereumLogCacheStateCodec.deserialize(Fs.readFileSync(file, "utf8")) : { addresses: {} }
+  }
+
+  /** Keep one answered window: its logs appended per address, its last block recorded as cached. */
+  private store(state: EthereumLogCacheState, window: EthereumLogScanner.Window, fromBlock: number): void {
+    const byAddress = groupBy(window.logs, entry => entry.address.toLowerCase())
+    window.addresses.forEach(address => {
+      this.append(address, byAddress[address] ?? [])
+      state.addresses[address] = { fromBlock: state.addresses[address]?.fromBlock ?? fromBlock, scannedTo: window.toBlock }
+    })
+    this.writeState(state)
   }
 
   /** Write the cache's state. */

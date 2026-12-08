@@ -2,7 +2,7 @@ import Fs from "node:fs"
 import Path from "node:path"
 
 import type { ethers } from "ethers"
-import { maxBy } from "lodash"
+import { maxBy, orderBy } from "lodash"
 
 /** A compiled contract from a Hardhat `artifacts/` tree. */
 export interface EthereumArtifact {
@@ -146,6 +146,23 @@ export class EthereumArtifactIndex {
       this.parsed.set(contractName, { contractName, file, abi, deployedBytecode })
     }
     return this.parsed.get(contractName)
+  }
+
+  /**
+   * Every compiled version of a contract: the artifacts whose names differ from
+   * `contractName` only in the upgrade version (`StakingModule`,
+   * `StakingModuleV2`, … `StakingModuleV4`), newest first, `contractName`
+   * itself included. Test contracts are not versions of a deployed one.
+   *
+   * @param contractName - Any version's name.
+   * @returns The versions; empty when none is compiled.
+   */
+  versions(contractName: string): EthereumArtifact[] {
+    const base = EthereumArtifactIndex.baseName(contractName),
+      names = [...this.files.entries()]
+        .filter(([name, file]) => EthereumArtifactIndex.baseName(name) === base && !file.includes(EthereumArtifactIndex.TestSegment))
+        .map(([name]) => name)
+    return orderBy(names, EthereumArtifactIndex.version, "desc").map(name => this.get(name))
   }
 }
 

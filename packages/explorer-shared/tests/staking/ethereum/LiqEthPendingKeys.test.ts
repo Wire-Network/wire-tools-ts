@@ -1,7 +1,20 @@
-import { LiqEthPendingKeys } from "@wireio/explorer-shared"
+import Fs from "node:fs"
+import Os from "node:os"
+import Path from "node:path"
+
+import { LiqEthContract, LiqEthPendingKeys } from "@wireio/explorer-shared"
+import { Logger } from "@wireio/shared"
 import { ethers } from "ethers"
 
-import { createStorageNode, PendingKeysStorageLayout, word } from "./stakingFixtures.js"
+import {
+  contractAddress,
+  createDeployment,
+  createStorageNode,
+  LiveAbis,
+  PendingKeysStorageLayout,
+  word,
+  writeKeyBondManagerArtifact
+} from "./stakingFixtures.js"
 
 describe("LiqEthPendingKeys", () => {
   const address = ethers.getAddress("0x0a93e95f22d493fa3ec9f19b9767bf384291c5ea"),
@@ -59,5 +72,43 @@ describe("LiqEthPendingKeys", () => {
     const slots = listStorage([first, second])
     slots.set(LiqEthPendingKeys.nodeSlot(layout, second) + layout.nextOffset, first)
     await expect(LiqEthPendingKeys.read(createStorageNode(slots).provider, address, layout, 1)).rejects.toThrow(`loops at ${first}`)
+  })
+
+  describe("readDeployment", () => {
+    let directory: string
+    beforeEach(() => {
+      directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-pending-"))
+    })
+    afterEach(() => {
+      jest.restoreAllMocks()
+      Fs.rmSync(directory, { recursive: true, force: true })
+    })
+
+    it("reads the deployment's queue at the slots its KeyBondManager artifact's layout gives, naming the artifact", async () => {
+      const { deployment, contracts } = createDeployment(),
+        { provider, reads } = createStorageNode(listStorage([first, second]))
+      contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = writeKeyBondManagerArtifact(directory)
+      await expect(LiqEthPendingKeys.readDeployment(provider, deployment, 9)).resolves.toEqual({
+        snapshot: { pubkeyHashes: [first, second], length: 2 },
+        layout,
+        interfaceName: "KeyBondManagerV3"
+      })
+      expect(reads.every(([target, , block]) => target === contractAddress(LiqEthContract.KeyBondManager) && block === 9)).toBe(true)
+    })
+
+    it("warns when the recorded length disagrees with the walk", async () => {
+      const record = jest.spyOn(Logger.prototype, "log"),
+        { deployment, contracts } = createDeployment()
+      contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = writeKeyBondManagerArtifact(directory)
+      await LiqEthPendingKeys.readDeployment(createStorageNode(listStorage([first], 3)).provider, deployment, 1)
+      expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("records 3 keys but its links hold 1"))).toBe(true)
+    })
+
+    it("reads nothing for a deployment without a KeyBondManager", async () => {
+      const { deployment } = createDeployment({ [LiqEthContract.StakingModule]: LiveAbis[LiqEthContract.StakingModule] }),
+        { provider, reads } = createStorageNode(new Map())
+      await expect(LiqEthPendingKeys.readDeployment(provider, deployment, 1)).resolves.toBeUndefined()
+      expect(reads).toEqual([])
+    })
   })
 })

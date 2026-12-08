@@ -52,6 +52,27 @@ describe("ContractRegistry", () => {
       expect(resolver.addressBook.label(ChainKind.EVM, Wallet)).toBe("deployer")
     })
 
+    it("adds every contract's other versions unbound, once each, after the bound interfaces, so a call from before an upgrade decodes", () => {
+      const poolInterface = ContractInterface.createEVM({ contractName: "PoolV2", abi: Abi }, "test", "Pool"),
+        earlier = ContractInterface.createEVM(
+          { contractName: "PoolV1", abi: ["function owner() view returns (address)", "function legacy(bytes key)"] },
+          "PoolV1.json",
+          "PoolV1"
+        ),
+        duplicate = ContractInterface.createEVM({ contractName: "PoolV1", abi: Abi }, "PoolV1.json", "PoolV1"),
+        resolver = ContractRegistry.register(new InterfaceResolver(), {
+          contracts: [
+            { contract: Pool, contractInterface: poolInterface, versionInterfaces: [earlier] },
+            { contract: { ...Pool, address: Wallet }, versionInterfaces: [duplicate] }
+          ],
+          labels: []
+        }),
+        search = resolver.ofChain(ChainKind.EVM, Proxy)
+      expect(search).toEqual([poolInterface, earlier])
+      expect(resolver.forAddress(ChainKind.EVM, Proxy)).toBe(poolInterface)
+      expect(search.find(candidate => candidate.abi.getFunction("legacy") != null)).toBe(earlier)
+    })
+
     it("labels a contract with no interface without binding it", () => {
       const resolver = ContractRegistry.register(new InterfaceResolver(), {
         contracts: [{ contract: { ...Pool, label: "Token" } }],

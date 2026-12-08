@@ -73,6 +73,12 @@ describe("ClusterContractDiscovery", () => {
         implementation: PoolImplementation
       })
       expect(byAddress.get(PoolAddress).contractInterface).toMatchObject({ chain: ChainKind.EVM, name: "Pool" })
+      expect(byAddress.get(PoolAddress).versionInterfaces.map(({ name, address }) => [name, address])).toEqual([
+        ["PoolV1", undefined],
+        ["Pool", undefined]
+      ])
+      expect(byAddress.get(LibAddress).versionInterfaces).toEqual([])
+      expect(byAddress.get(TokenAddress).versionInterfaces).toEqual([])
       expect(byAddress.get(LibAddress).contract).toMatchObject({ label: "Lib", interfaceName: "Lib", aliases: [] })
       expect(byAddress.get(LibAddress).contract.implementation).toBeUndefined()
       expect(byAddress.get(TokenAddress).contract.interfaceName).toBeUndefined()

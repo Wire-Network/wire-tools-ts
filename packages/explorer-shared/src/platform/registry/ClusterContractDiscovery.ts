@@ -56,6 +56,12 @@ export namespace ClusterContractDiscovery {
     contract: RegisteredContract
     /** Its interface. */
     contractInterface?: ContractInterface
+    /**
+     * The other compiled versions of its interface (an upgraded proxy's earlier
+     * implementations), searched by selector and topic only, so calls and
+     * events from before an upgrade still decode.
+     */
+    versionInterfaces?: ContractInterface[]
   }
 
   /** A chain's contracts, and labels for its other well-known addresses. */
@@ -217,7 +223,20 @@ export namespace ClusterContractDiscovery {
       contractInterface:
         artifact == null
           ? undefined
-          : ContractInterface.createEVM({ contractName: label, abi: artifact.abi }, artifact.file, label)
+          : ContractInterface.createEVM({ contractName: label, abi: artifact.abi }, artifact.file, label),
+      versionInterfaces:
+        artifact == null
+          ? []
+          : artifacts
+              .versions(artifact.contractName)
+              .filter(version => version.contractName !== artifact.contractName)
+              .map(version =>
+                ContractInterface.createEVM(
+                  { contractName: version.contractName, abi: version.abi },
+                  version.file,
+                  version.contractName
+                )
+              )
     }
   }
 

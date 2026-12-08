@@ -30,6 +30,19 @@ describe("EthereumArtifactIndex", () => {
     expect(index.get("Missing")).toBeUndefined()
   })
 
+  it("lists every compiled version of a contract, newest first, leaving test contracts and other names out", () => {
+    writeArtifact(ethereumPath, "liqEth/v1", "Vault", "0x01")
+    writeArtifact(ethereumPath, "liqEth/v2", "VaultV2", "0x02")
+    writeArtifact(ethereumPath, "liqEth", "VaultV3", "0x03")
+    writeArtifact(ethereumPath, "test", "VaultV9", "0x09")
+    writeArtifact(ethereumPath, "liqEth", "IVault", "0x04")
+    const index = EthereumArtifactIndex.load(ethereumPath)
+    expect(index.versions("VaultV2").map(({ contractName }) => contractName)).toEqual(["VaultV3", "VaultV2", "Vault"])
+    expect(index.versions("Vault").map(({ contractName }) => contractName)).toEqual(["VaultV3", "VaultV2", "Vault"])
+    expect(index.versions("IVault").map(({ contractName }) => contractName)).toEqual(["IVault"])
+    expect(index.versions("Missing")).toEqual([])
+  })
+
   it("is empty for a checkout that was never compiled", () => {
     expect(EthereumArtifactIndex.load(ethereumPath).size).toBe(0)
   })

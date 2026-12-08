@@ -218,8 +218,48 @@ describe("wex", () => {
     const help = await run(["staking", "--help"]),
       bare = await run(["staking"])
     Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /wex staking validators/)
+    Assert.match(help.stdout, /wex staking operators/)
     Assert.match(help.stdout, /wex staking capture/)
     Assert.equal(bare.status, 2)
+  })
+
+  it("shows the validators and operators views' selections and examples in their help", async () => {
+    const validators = await run(["staking", "validators", "--help"]),
+      operators = await run(["staking", "operators", "--help"])
+    Assert.equal(validators.status, 0)
+    Assert.match(validators.stdout, /--state/)
+    Assert.match(validators.stdout, /"registered"/)
+    Assert.match(validators.stdout, /--operator/)
+    Assert.match(validators.stdout, /wex staking validators -n hoodi-bdj5 --state registered deposited/)
+    Assert.equal(operators.status, 0)
+    Assert.match(operators.stdout, /--can-add/)
+    Assert.match(operators.stdout, /wex staking operators -n mainnet --can-add/)
+  })
+
+  it("exits 2 when a staking view names no profile", async () => {
+    const { status, stderr } = await run(["staking", "validators"])
+    Assert.equal(status, 2)
+    Assert.match(stderr, /name the network profile with -n <profile>/)
+  })
+
+  it("exits 1 on a Solana pool before reading the profile's node", async () => {
+    const networksFile = Path.join(Sandbox, "solana-networks.json")
+    Fs.writeFileSync(
+      networksFile,
+      JSON.stringify({
+        networks: {
+          "stub-net": {
+            ethereum: { chainId: ProfileChainId, rpc: { url: `${rpcUrl}/` }, addressBook: "./book.json", deployBlock: 0, artifactsPath: Sandbox }
+          }
+        }
+      })
+    )
+    const { status, stdout, stderr } = await run(["staking", "operators", "-n", "stub-net", "--networks-file", networksFile, "--chain", "SVM"])
+    Assert.equal(status, 1)
+    Assert.equal(stdout, "")
+    Assert.match(stderr, /Solana staking is not supported yet/)
+    Assert.doesNotMatch(stderr, /chain id/)
   })
 
   it("shows staking capture's flags and examples in its help", async () => {

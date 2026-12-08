@@ -1,7 +1,14 @@
 import { defaults } from "lodash"
 import { match } from "ts-pattern"
 
-import type { RegisteredContract, ContractState, DecodedTransaction, OppTrace } from "../model/index.js"
+import type {
+  RegisteredContract,
+  ContractState,
+  DecodedTransaction,
+  OppTrace,
+  StakingOperator,
+  StakingValidator
+} from "../model/index.js"
 import type { LiqEthCapture } from "../staking/index.js"
 import { OutputFormat } from "./OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig, RenderOptions } from "./RenderOptions.js"
@@ -89,6 +96,30 @@ export namespace ExplorerRenderer {
    */
   export function capture(format: OutputFormat, manifest: LiqEthCapture.Manifest, options: RenderOptions = {}): string {
     return backendFor(format).capture(manifest, resolve(options))
+  }
+
+  /**
+   * Render a pool's validators (`wex staking validators`).
+   *
+   * @param format - Text (a table) or JSON.
+   * @param list - The validators and where they were read.
+   * @param options - Colour and full values (text), indentation (JSON).
+   * @returns The rendered list.
+   */
+  export function validators(format: OutputFormat, list: StakingValidator.List, options: RenderOptions = {}): string {
+    return backendFor(format).validators(list, resolve(options))
+  }
+
+  /**
+   * Render a pool's operators (`wex staking operators`).
+   *
+   * @param format - Text (a table) or JSON.
+   * @param list - The operators and where they were read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered list.
+   */
+  export function operators(format: OutputFormat, list: StakingOperator.List, options: RenderOptions = {}): string {
+    return backendFor(format).operators(list, resolve(options))
   }
 
   /** Options over their defaults. */

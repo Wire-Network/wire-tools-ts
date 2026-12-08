@@ -166,6 +166,20 @@ export class ChainInspectorEVM implements ChainInspector {
     return this.decode(await this.withTrace(await this.fetch(id)))
   }
 
+  /**
+   * The call a transaction makes, decoded from its input alone: no receipt,
+   * block or trace is read, so it costs one request.
+   *
+   * @param id - The transaction hash.
+   * @returns The called function and its arguments (the raw selector and data when no interface knows it).
+   * @throws When the node has no such transaction.
+   */
+  async transactionCall(id: string): Promise<ChainInspectorEVM.DecodedInputCall> {
+    const transaction = await this.provider.getTransaction(id)
+    Assert.ok(transaction != null, `ChainInspectorEVM: no transaction ${id}`)
+    return this.decodeInput(transaction.to, transaction.data).call
+  }
+
   /** The transaction, its receipt, its block and (optionally) its call trace. */
   private async fetch(
     hash: string,

@@ -1,4 +1,4 @@
-import { LiqEthCallPlan, LiqEthContract, LiqEthReader, type DecodedValue } from "@wireio/explorer-shared"
+import { LiqEthCallPlan, LiqEthContract, LiqEthDiscovery, LiqEthReader, type DecodedValue } from "@wireio/explorer-shared"
 import { ethers } from "ethers"
 
 import { contractAddress, createDeployment, createEvent, createFakeInspector, type FakeAnswer } from "./stakingFixtures.js"
@@ -13,6 +13,7 @@ const Deployer = "0x8950f8c02FC146068F05C795B6Bc313A90290800",
   PendingKey = `0x${"11".repeat(32)}`,
   DepositedKey = 2n ** 64n + 5n,
   Pubkey = `0x${"aa".repeat(48)}`,
+  UploadedPubkey = `0x${"bb".repeat(48)}`,
   Indexes = [1_657_045n, 1_657_046n]
 
 /** The key digest StakingModule records for validator `index`. */
@@ -64,6 +65,7 @@ describe("LiqEthCallPlan", () => {
         createEvent("RoleGranted", [["roleId", "uint64", 1n], ["account", "address", Member], ["delay", "uint32", 0n], ["since", "uint48", 0n], ["newMember", "bool", true]])
       ],
       pendingKeyHashes: [PendingKey],
+      uploadedPubkeys: [UploadedPubkey],
       knownWallets: [Deployer.toLowerCase()],
       contractAddresses: [contractAddress(LiqEthContract.LiqEthToken)]
     })
@@ -78,8 +80,13 @@ describe("LiqEthCallPlan", () => {
     expect(argumentsOf(reader, "StakingModule.getExitIndexes")).toEqual([LiqEthCallPlan.ExitIndexesPage])
   })
 
-  it("reads every key the pending queue, the key metadata and large deposit ids name, with its public key", () => {
-    const digests = [PendingKey, ...Indexes.map(index => LiqEthCallPlan.toWord(metaId(index))), LiqEthCallPlan.toWord(DepositedKey)]
+  it("reads every key the pending queue, the key metadata, large deposit ids and V1's uploads name, with its public key", () => {
+    const digests = [
+      PendingKey,
+      ...Indexes.map(index => LiqEthDiscovery.toWord(metaId(index))),
+      LiqEthDiscovery.toWord(DepositedKey),
+      LiqEthDiscovery.pubkeyDigest(UploadedPubkey)
+    ]
     expect([...result.keys.keys()]).toEqual(digests)
     expect([...result.keys.values()].every(pubkey => pubkey === Pubkey)).toBe(true)
     expect(argumentsOf(reader, "KeyBondManager.getKey")).toEqual(digests.map(digest => [digest]))
@@ -122,16 +129,5 @@ describe("LiqEthCallPlan", () => {
       "WithdrawalVault.partialExitAvailableGwei/1",
       "WithdrawalVault.partialExitMarginGwei/1"
     ])
-  })
-
-  it("spells a key digest as a 32-byte word whatever form a contract gave it in", () => {
-    expect(LiqEthCallPlan.toWord(5n)).toBe(`0x${"0".repeat(63)}5`)
-    expect(LiqEthCallPlan.toWord(5)).toBe(`0x${"0".repeat(63)}5`)
-    expect(LiqEthCallPlan.toWord(`0x${"AB".repeat(32)}`)).toBe(`0x${"ab".repeat(32)}`)
-    expect(LiqEthCallPlan.toWord("0x05")).toBe(`0x${"0".repeat(63)}5`)
-  })
-
-  it("reads the arguments of each event with a name", () => {
-    expect(LiqEthCallPlan.eventRecords([createEvent("Deposited", [["id", "uint256", 7n]])], "Deposited")).toEqual([{ id: 7n }])
   })
 })

@@ -8,17 +8,19 @@ import type { ethers } from "ethers"
 import { defaults } from "lodash"
 
 import { BeaconClient, BeaconUnavailableError } from "../../clients/index.js"
-import { EthereumLog, type EthereumLogCache, EthereumLogScanner } from "../../events/index.js"
+import type { EthereumLogCache } from "../../events/index.js"
 import type { ChainInspector } from "../../inspectors/index.js"
 import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
 import { DecodedEvent, type ContractState, type DecodedValue } from "../../model/index.js"
-import { EthereumArtifactIndex, type ContractRegistry } from "../../platform/index.js"
+import type { ContractRegistry } from "../../platform/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { OutputFormat, ExplorerRenderer } from "../../rendering/index.js"
 import { jsonUtils, mapConcurrent } from "../../utils/index.js"
 import { LiqEthCallPlan } from "./LiqEthCallPlan.js"
-import { LiqEthContract } from "./LiqEthContract.js"
+import type { LiqEthContract } from "./LiqEthContract.js"
 import { LiqEthDeployment } from "./LiqEthDeployment.js"
+import { LiqEthDiscovery } from "./LiqEthDiscovery.js"
+import { LiqEthEvents } from "./LiqEthEvents.js"
 import { LiqEthPendingKeys } from "./LiqEthPendingKeys.js"
 import { LiqEthReader } from "./LiqEthReader.js"
 
@@ -36,14 +38,14 @@ export interface LiqEthCaptureOptions {
 export interface LiqEthCaptureConfig extends Required<LiqEthCaptureOptions> {}
 
 /**
- * The defaults of a capture: {@link LiqEthCapture.PinDepth} blocks below the
+ * The defaults of a capture: {@link LiqEthReader.PinDepth} blocks below the
  * node's latest, {@link LiqEthReader.DefaultConcurrency} reads in flight.
  *
  * @param provider - The node.
  * @returns The default options.
  */
 export async function createLiqEthCaptureDefaultOptions(provider: ethers.JsonRpcProvider): Promise<LiqEthCaptureOptions> {
-  return { block: (await provider.getBlockNumber()) - LiqEthCapture.PinDepth, concurrency: LiqEthReader.DefaultConcurrency }
+  return { block: (await provider.getBlockNumber()) - LiqEthReader.PinDepth, concurrency: LiqEthReader.DefaultConcurrency }
 }
 
 /**
@@ -55,8 +57,6 @@ export async function createLiqEthCaptureDefaultOptions(provider: ethers.JsonRpc
  * deployment's validators. Read-only: it sends nothing.
  */
 export namespace LiqEthCapture {
-  /** How many blocks below the latest a capture reads by default, so every read sees the same block on a load-balanced node. */
-  export const PinDepth = 3
   /** The manifest. */
   export const ManifestFilename = "manifest.json"
   /** The registry's contracts. */
@@ -122,12 +122,6 @@ export namespace LiqEthCapture {
     interfaceName: string
     /** Its version (1 when the artifact names none). */
     version: number
-  }
-
-  /** The events a capture read: as the node returned them, and decoded. */
-  interface EventsRead {
-    raw: EthereumLog[]
-    decoded: DecodedEvent[]
   }
 
   /** The transactions a capture decoded and wrote, and those it could not decode. */
@@ -260,6 +254,7 @@ export namespace LiqEthCapture {
         views,
         events: events.decoded,
         pendingKeyHashes: pending?.pubkeyHashes ?? [],
+        uploadedPubkeys: await LiqEthDiscovery.readUploadedPubkeys(inspector, events.decoded, config.concurrency),
         knownWallets: Object.keys(network.profile.ethereum.labels),
         contractAddresses: registry.ofChain(ChainKind.EVM).map(contract => contract.address)
       })
@@ -328,37 +323,24 @@ export namespace LiqEthCapture {
     return new Map((state?.entries ?? []).filter(entry => entry.error == null).map(entry => [entry.name, entry.value]))
   }
 
-  /** Every log the registry's contracts emitted from the deploy block, raw and decoded. */
+  /** Every log the registry's contracts emitted from the deploy block ({@link LiqEthEvents.read}), written raw and decoded. */
   async function captureEvents(
     context: Context,
     inspector: ChainInspectorEVM,
     block: number,
     finalizedBlock: number,
     outputPath: string
-  ): Promise<EventsRead> {
-    const addresses = context.registry.ofChain(ChainKind.EVM).map(contract => contract.address),
-      raw = await context.logs.logs(
-        new EthereumLogScanner(inspector.provider),
-        addresses,
-        context.network.profile.ethereum.deployBlock,
-        block,
-        finalizedBlock
-      ),
-      decoded = raw.map(entry => ({
-        ...inspector.decodeLog(entry),
-        block: EthereumLog.blockOf(entry),
-        transactionHash: entry.transactionHash,
-        logIndex: Number(entry.logIndex)
-      }))
-    writeFile(outputPath, RawEventsFile, raw.map(jsonUtils.toLine).join(""))
-    writeFile(outputPath, DecodedEventsFile, decoded.map(jsonUtils.toLine).join(""))
-    return { raw, decoded }
+  ): Promise<LiqEthEvents.Read> {
+    const events = await LiqEthEvents.read(context, inspector, block, finalizedBlock)
+    writeFile(outputPath, RawEventsFile, events.raw.map(jsonUtils.toLine).join(""))
+    writeFile(outputPath, DecodedEventsFile, events.decoded.map(jsonUtils.toLine).join(""))
+    return events
   }
 
   /** Each transaction that emitted an event, decoded; a failure is logged and counted. */
   async function captureTransactions(
     inspector: ChainInspectorEVM,
-    events: EventsRead,
+    events: LiqEthEvents.Read,
     concurrency: number,
     write: (file: string, value: unknown) => void
   ): Promise<TransactionsWritten> {
@@ -381,20 +363,17 @@ export namespace LiqEthCapture {
     return { written: outcomes.filter(Boolean).length, failed: outcomes.filter(outcome => !outcome).length }
   }
 
-  /** The pending-key queue, read from KeyBondManager's storage at the slots its artifact's layout gives. */
+  /** The pending-key queue ({@link LiqEthPendingKeys.readDeployment}), written with its layout. */
   async function capturePendingKeys(
     inspector: ChainInspectorEVM,
     deployment: LiqEthDeployment,
     block: number,
     write: (file: string, value: unknown) => void
   ): Promise<LiqEthPendingKeys.Snapshot> {
-    if (!deployment.has(LiqEthContract.KeyBondManager)) return undefined
-    const { registered } = deployment.assert(LiqEthContract.KeyBondManager),
-      layout = LiqEthPendingKeys.layoutOf(EthereumArtifactIndex.readStorageLayout(registered.interfaceSource)),
-      snapshot = await LiqEthPendingKeys.read(inspector.provider, registered.address, layout, block)
-    if (snapshot.length !== snapshot.pubkeyHashes.length)
-      log.warn(`[explorer] ${LiqEthPendingKeys.ListVariable} records ${snapshot.length} keys but its links hold ${snapshot.pubkeyHashes.length}`)
-    write(LiqEthCapture.PendingKeysFile, { ...snapshot, layout, artifact: registered.interfaceName })
+    const read = await LiqEthPendingKeys.readDeployment(inspector.provider, deployment, block)
+    if (read == null) return undefined
+    const { snapshot, layout, interfaceName } = read
+    write(LiqEthCapture.PendingKeysFile, { ...snapshot, layout, artifact: interfaceName })
     return snapshot
   }
 

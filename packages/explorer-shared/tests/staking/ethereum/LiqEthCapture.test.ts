@@ -10,7 +10,9 @@ import {
   EthereumLogScanner,
   LiqEthCapture,
   LiqEthContract,
+  LiqEthDiscovery,
   LiqEthPendingKeys,
+  LiqEthReader,
   StateEntryKind,
   TransactionStatus,
   type ContractState,
@@ -25,7 +27,14 @@ import { ethers } from "ethers"
 
 import type { GetLogsFilter } from "../../events/eventFixtures.js"
 import { FixedRegistry } from "../../platform/registry/registryFixtures.js"
-import { contractAddress, createDeployment, createFakeInspector, PendingKeysStorageLayout, word } from "./stakingFixtures.js"
+import {
+  contractAddress,
+  createDeployment,
+  createFakeInspector,
+  PendingKeysStorageLayout,
+  word,
+  writeKeyBondManagerArtifact
+} from "./stakingFixtures.js"
 
 const FixedRegistryEndpoint = FixedRegistry.Endpoint
 
@@ -50,20 +59,6 @@ function createRawLog(): EthereumLog {
     logIndex: "0x0",
     removed: false
   }
-}
-
-/** KeyBondManager's compiled artifact, debug file and build info, giving the pending-key layout. */
-function writeKeyBondManagerArtifact(directory: string): string {
-  const file = Path.join(directory, "KeyBondManager.sol", "KeyBondManagerV3.json"),
-    sourceName = "contracts/liqEth/v3/KeyBondManager.sol"
-  Fs.mkdirSync(Path.dirname(file), { recursive: true })
-  Fs.writeFileSync(file, JSON.stringify({ contractName: "KeyBondManagerV3", sourceName, abi: [], deployedBytecode: "0x" }))
-  Fs.writeFileSync(file.replace(".json", ".dbg.json"), JSON.stringify({ buildInfo: "../build-info.json" }))
-  Fs.writeFileSync(
-    Path.join(directory, "build-info.json"),
-    JSON.stringify({ output: { contracts: { [sourceName]: { KeyBondManagerV3: { storageLayout: PendingKeysStorageLayout } } } } })
-  )
-  return file
 }
 
 describe("LiqEthCapture", () => {
@@ -161,7 +156,7 @@ describe("LiqEthCapture", () => {
       network: "hoodi-test",
       chainId: 560_048,
       rpc: "rpc.example",
-      block: Latest - LiqEthCapture.PinDepth,
+      block: Latest - LiqEthReader.PinDepth,
       finalizedBlock: Finalized,
       deployBlock: DeployBlock,
       blockTime: new Date(1_700_000_000_000).toISOString(),
@@ -198,6 +193,28 @@ describe("LiqEthCapture", () => {
       { arguments: [ethers.getAddress(Deployer)], entry: { kind: "view", name: "ops", value: "1" } }
     ])
     expect(manifest.skippedCalls).toContain("KeyBondManager.retiredPubkeys/1")
+  })
+
+  it("reads the keys V1 took from the calls its upload events name", async () => {
+    const pubkey = `0x${"dd".repeat(48)}`
+    Object.assign(fake, {
+      decodeLog: jest.fn(() => ({
+        emitter: { address: contractAddress(LiqEthContract.StakingModule) },
+        name: LiqEthDiscovery.KeyUploadedEvent,
+        arguments: [{ name: "id", type: "uint256", value: 1n }]
+      })),
+      transactionCall: jest.fn(async () => ({
+        function: LiqEthDiscovery.UploadKeyFunction,
+        arguments: [{ name: LiqEthDiscovery.PubkeyMember, type: "bytes", value: pubkey }],
+        accounts: []
+      }))
+    })
+    await LiqEthCapture.run(context, outputPath)
+    expect(fake.transactionCall).toHaveBeenCalledWith(Hash)
+    expect(read(Path.join(LiqEthCapture.CallsSubpath, "KeyBondManager.getKey.json")).map((record: any) => record.arguments[0])).toEqual([
+      PendingKey,
+      LiqEthDiscovery.pubkeyDigest(pubkey)
+    ])
   })
 
   it("reads through an inspector on the registry's Ethereum endpoint, and closes it", async () => {

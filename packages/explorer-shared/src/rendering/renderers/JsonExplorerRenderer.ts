@@ -1,6 +1,13 @@
 import { ChainKind } from "@wireio/opp-typescript-models"
 
-import type { RegisteredContract, ContractState, DecodedTransaction, OppTrace } from "../../model/index.js"
+import type {
+  RegisteredContract,
+  ContractState,
+  DecodedTransaction,
+  OppTrace,
+  StakingOperator,
+  StakingValidator
+} from "../../model/index.js"
 import type { LiqEthCapture } from "../../staking/index.js"
 import { jsonUtils } from "../../utils/index.js"
 import { OutputFormat } from "../OutputFormat.js"
@@ -46,6 +53,20 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
 
   capture(manifest: LiqEthCapture.Manifest, config: RenderConfig): string {
     return stringify(manifest, config)
+  },
+
+  validators(list: StakingValidator.List, config: RenderConfig): string {
+    return stringify(
+      { ...list, chain: ChainKind[list.chain], validators: list.validators.map(validator => ({ ...validator, chain: ChainKind[validator.chain] })) },
+      config
+    )
+  },
+
+  operators(list: StakingOperator.List, config: RenderConfig): string {
+    return stringify(
+      { ...list, chain: ChainKind[list.chain], operators: list.operators.map(operator => ({ ...operator, chain: ChainKind[operator.chain] })) },
+      config
+    )
   }
 }
 

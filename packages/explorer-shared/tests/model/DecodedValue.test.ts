@@ -12,6 +12,19 @@ describe("DecodedValue", () => {
     })
   })
 
+  describe("toBigInt", () => {
+    it("reads a bigint or a number as a bigint", () => {
+      expect(DecodedValue.toBigInt(5n)).toBe(5n)
+      expect(DecodedValue.toBigInt(7)).toBe(7n)
+    })
+
+    it("gives undefined for anything else", () => {
+      expect(DecodedValue.toBigInt("5")).toBeUndefined()
+      expect(DecodedValue.toBigInt(undefined)).toBeUndefined()
+      expect(DecodedValue.toBigInt([1n])).toBeUndefined()
+    })
+  })
+
   describe("fromJson", () => {
     it("keeps primitives", () => {
       expect(DecodedValue.fromJson("a")).toBe("a")

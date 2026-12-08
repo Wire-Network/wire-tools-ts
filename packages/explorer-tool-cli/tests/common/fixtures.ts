@@ -13,7 +13,10 @@ import {
   type ContractState,
   type DecodedTransaction,
   type NetworkContractRegistry,
-  type NetworkProfile
+  type NetworkProfile,
+  type StakingInspector,
+  type StakingOperator,
+  type StakingValidator
 } from "@wireio/explorer-shared"
 import { ExplorerContext } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
@@ -107,24 +110,64 @@ export function createFakeNetworkRegistry(): NetworkContractRegistry {
   return createFakeRegistry(ClusterContracts.filter(contract => contract.chain === ChainKind.EVM)) as unknown as NetworkContractRegistry
 }
 
-/** A run whose output is captured, whose inspector is `inspector` and whose cluster is `registry`. */
+/** The source line every fake staking list reads from: {@link TestNetworkName} at block 777, beacon read. */
+export function createStakingSource(): Omit<StakingValidator.List, "validators"> {
+  return {
+    chain: ChainKind.EVM,
+    network: TestNetworkName,
+    block: 777,
+    time: new Date(2026, 11, 8, 12, 0, 0),
+    beacon: { nodes: ["beacon.example"], read: true }
+  }
+}
+
+/** A staking inspector answering with `validators` and `operators`. */
+export function createFakeStakingInspector(validators: StakingValidator[] = [], operators: StakingOperator[] = []) {
+  return {
+    chain: ChainKind.EVM,
+    validators: jest.fn(async () => ({ ...createStakingSource(), validators })),
+    operators: jest.fn(async () => ({ ...createStakingSource(), operators })),
+    close: jest.fn()
+  } satisfies StakingInspector
+}
+
+/**
+ * A run whose output is captured, whose inspector is `inspector`, whose cluster
+ * is `registry`, whose network profiles read `networkRegistry`, and whose
+ * staking views read through `stakingInspector`.
+ */
 export function createTestContext(
   inspector: ChainInspector,
   registry: ClusterContractRegistry = createFakeRegistry(),
-  networkRegistry: NetworkContractRegistry = createFakeNetworkRegistry()
+  networkRegistry: NetworkContractRegistry = createFakeNetworkRegistry(),
+  stakingInspector: StakingInspector = createFakeStakingInspector()
 ) {
   const written: string[] = [],
     createInspector = jest.fn((_chain: ChainKind, _context: ChainInspector.Context) => inspector),
     createRegistry = jest.fn(async (_clusterPath: string) => registry),
     createNetworkRegistry = jest.fn(async (_network: NetworkProfile.Named, _environment: NodeJS.ProcessEnv) => networkRegistry),
+    createStakingInspector = jest.fn(
+      (_chain: ChainKind, _context: StakingInspector.Context, _options: StakingInspector.ReadOptions) => stakingInspector
+    ),
     context = new ExplorerContext({
       write: text => written.push(text),
       createInspector,
       createRegistry,
       createNetworkRegistry,
+      createStakingInspector,
       stdoutIsTTY: false
     })
-  return { context, written, createInspector, createRegistry, createNetworkRegistry, registry, networkRegistry }
+  return {
+    context,
+    written,
+    createInspector,
+    createRegistry,
+    createNetworkRegistry,
+    createStakingInspector,
+    registry,
+    networkRegistry,
+    stakingInspector
+  }
 }
 
 /** A temporary network profiles document and the directory holding it. */

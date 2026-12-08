@@ -117,6 +117,8 @@ export class LiqEthReader {
 }
 
 export namespace LiqEthReader {
+  /** How many blocks below the latest a read is pinned by default, so every call sees the same block on a load-balanced node. */
+  export const PinDepth = 3
   /** Calls in flight at once by default (public nodes rate-limit bursts). */
   export const DefaultConcurrency = 4
   /** The most elements {@link LiqEthReader.callUntilError} reads from one array. */

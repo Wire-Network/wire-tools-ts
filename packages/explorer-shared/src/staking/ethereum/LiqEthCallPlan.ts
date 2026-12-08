@@ -1,8 +1,9 @@
 import { ethers } from "ethers"
-import { match, P } from "ts-pattern"
 
-import type { DecodedEvent, DecodedValue, DecodedValueRecord } from "../../model/index.js"
+import type { DecodedEvent, DecodedValue } from "../../model/index.js"
 import { LiqEthContract } from "./LiqEthContract.js"
+import { LiqEthDiscovery } from "./LiqEthDiscovery.js"
+import { LiqEthKeyStatus } from "./LiqEthKeyStatus.js"
 import type { LiqEthReader } from "./LiqEthReader.js"
 
 /**
@@ -39,16 +40,12 @@ export namespace LiqEthCallPlan {
   export const ValidatorIndexByKeyFunction = "valIndexByPubkeyHash"
   /** KeyBondManager's count of keys per status. */
   export const StatusCountsFunction = "statusCounts"
-  /** The statuses {@link StatusCountsFunction} is read for (`ValidatorKeyStatus` 0–5). */
-  export const KeyStatuses = [0n, 1n, 2n, 3n, 4n, 5n]
+  /** The statuses {@link StatusCountsFunction} is read for (every {@link LiqEthKeyStatus}). */
+  export const KeyStatuses = LiqEthKeyStatus.All.map(status => BigInt(status))
   /** KeyBondManager views read per operator. */
   export const OperatorFunctions = ["ops", "bondSharesOf", "bondTokensOf", "activeKeysOf", "reservedBond", "excessKeyBondedCapacity"] as const
   /** KeyBondManager's purse of an operator (a holder of liqETH). */
   export const PurseFunction = "getOperatorPurse"
-  /** Events whose address arguments are operators. */
-  export const OperatorEvents = ["BondLocked", "BondUnlocked", "ValidatorDeposited", "OperatorPurseFunded"] as const
-  /** StakingModule's deposit event, whose `id` is a key digest. */
-  export const DepositedEvent = "Deposited"
   /** LiqEthToken views read per holder. */
   export const HolderFunctions = ["balanceOf", "sharesOf"] as const
   /** The token transfer event, whose `from` / `to` are holders. */
@@ -99,20 +96,10 @@ export namespace LiqEthCallPlan {
   export const FunctionRoleFunction = "getTargetFunctionRole"
   /** LiqEthAuthority's function-role event. */
   export const FunctionRoleEvent = "TargetFunctionRoleUpdated"
-  /** The smallest StakingModule `Deposited` id that is a key digest (smaller ids are counters). */
-  export const DigestThreshold = 2n ** 64n
-  /** The `ValidatorKey` member holding the public key. */
-  export const PubkeyMember = "pubkey"
-  /** The `ValidatorKey` member holding the operator. */
-  export const OperatorMember = "operator"
-  /** The key metadata member holding the key digest. */
-  export const IdMember = "id"
   /** A round record's round number. */
   export const RoundMember = "round"
   /** A round record's (or event's) beacon timestamp. */
   export const TimestampMember = "ts"
-  /** The ABI type of an address argument. */
-  export const AddressType = "address"
 
   /** What the plan starts from. */
   export interface Inputs {
@@ -122,6 +109,8 @@ export namespace LiqEthCallPlan {
     events: DecodedEvent[]
     /** The pending-key queue's digests. */
     pendingKeyHashes: string[]
+    /** The public keys V1 took (`LiqEthDiscovery.readUploadedPubkeys`). */
+    uploadedPubkeys: string[]
     /** Wallets to read as operators, submitters and holders whatever the events say (the profile's named wallets). */
     knownWallets: string[]
     /** The deployment's contract addresses, read as liqETH holders. */
@@ -181,14 +170,12 @@ export namespace LiqEthCallPlan {
         KeyMetaFunction,
         indexes.map(index => [index])
       ),
-      deposited = argumentValues(inputs.events, [DepositedEvent], IdMember).filter(
-        value => typeof value === "bigint" && value >= DigestThreshold
-      ),
-      digests = unique(
-        [...inputs.pendingKeyHashes, ...metas.map(meta => member(meta?.value, IdMember)), ...deposited]
-          .filter(value => value != null)
-          .map(toWord)
-      ),
+      digests = LiqEthDiscovery.keyDigests({
+        pendingKeyHashes: inputs.pendingKeyHashes,
+        keyMetas: metas,
+        events: inputs.events,
+        uploadedPubkeys: inputs.uploadedPubkeys
+      }),
       perDigest = digests.map(digest => [digest]),
       records = await reader.callEach(LiqEthContract.KeyBondManager, KeyFunction, perDigest)
     for (const name of KeyDigestFunctions) await reader.callEach(LiqEthContract.KeyBondManager, name, perDigest)
@@ -198,8 +185,8 @@ export namespace LiqEthCallPlan {
       digests.map((digest, position) => [
         digest,
         {
-          pubkey: member(records[position]?.value, PubkeyMember) as string,
-          operator: member(records[position]?.value, OperatorMember) as string
+          pubkey: LiqEthDiscovery.member(records[position]?.value, LiqEthDiscovery.PubkeyMember) as string,
+          operator: LiqEthDiscovery.member(records[position]?.value, LiqEthDiscovery.OperatorMember) as string
         }
       ])
     )
@@ -207,20 +194,20 @@ export namespace LiqEthCallPlan {
 
   /** Operators (bonds, purses) and the liqETH holders they and the events name. */
   async function readOperators(reader: LiqEthReader, inputs: Inputs, keys: Map<string, KeyRecord>): Promise<string[]> {
-    const operators = uniqueAddresses([
-        ...inputs.knownWallets,
-        ...addressArguments(inputs.events, OperatorEvents),
-        ...[...keys.values()].map(key => key.operator)
-      ]),
+    const operators = LiqEthDiscovery.operators(
+        inputs.events,
+        [...keys.values()].map(key => key.operator),
+        inputs.knownWallets
+      ),
       perOperator = operators.map(operator => [operator])
     for (const name of OperatorFunctions) await reader.callEach(LiqEthContract.KeyBondManager, name, perOperator)
     const purses = await reader.callEach(LiqEthContract.KeyBondManager, PurseFunction, perOperator)
     await reader.callEach(LiqEthContract.YieldOracle, OracleBondFunction, perOperator)
-    const holders = uniqueAddresses([
+    const holders = LiqEthDiscovery.uniqueAddresses([
       ...operators,
       ...inputs.contractAddresses,
       ...purses.map(purse => purse?.value as string),
-      ...TransferHolders.flatMap(name => argumentValues(inputs.events, [TransferEvent], name) as string[])
+      ...TransferHolders.flatMap(name => LiqEthDiscovery.argumentValues(inputs.events, [TransferEvent], name) as string[])
     ]).filter(holder => holder !== ethers.ZeroAddress)
     for (const name of HolderFunctions) await reader.callEach(LiqEthContract.LiqEthToken, name, holders.map(holder => [holder]))
     return operators
@@ -229,12 +216,12 @@ export namespace LiqEthCallPlan {
   /** The oracle: submitters' bonds and submissions in the current and previous rounds, and the beacon timestamps it recorded. */
   async function readOracle(reader: LiqEthReader, inputs: Inputs): Promise<void> {
     const oracleViews = inputs.views.get(LiqEthContract.YieldOracle),
-      submitters = uniqueAddresses([...inputs.knownWallets, ...addressArguments(inputs.events, SubmitterEvents)]),
-      rounds = unique(RoundViews.map(name => member(oracleViews?.get(name), RoundMember)).filter(value => value != null).map(String)).map(BigInt),
-      timestamps = unique(
+      submitters = LiqEthDiscovery.uniqueAddresses([...inputs.knownWallets, ...LiqEthDiscovery.addressArguments(inputs.events, SubmitterEvents)]),
+      rounds = LiqEthDiscovery.unique(RoundViews.map(name => LiqEthDiscovery.member(oracleViews?.get(name), RoundMember)).filter(value => value != null).map(String)).map(BigInt),
+      timestamps = LiqEthDiscovery.unique(
         [
-          ...RoundViews.map(name => member(oracleViews?.get(name), TimestampMember)),
-          ...argumentValues(inputs.events, TimestampEvents, TimestampMember)
+          ...RoundViews.map(name => LiqEthDiscovery.member(oracleViews?.get(name), TimestampMember)),
+          ...LiqEthDiscovery.argumentValues(inputs.events, TimestampEvents, TimestampMember)
         ]
           .filter(value => value != null && BigInt(value as bigint) !== 0n)
           .map(String)
@@ -267,68 +254,14 @@ export namespace LiqEthCallPlan {
 
   /** The authority: each role grant and function role its events name. */
   async function readAuthority(reader: LiqEthReader, inputs: Inputs): Promise<void> {
-    const grants = eventRecords(inputs.events, RoleGrantedEvent).map(record => [record.roleId, record.account]),
-      functionRoles = eventRecords(inputs.events, FunctionRoleEvent).map(record => [record.target, record.selector])
+    const grants = LiqEthDiscovery.eventRecords(inputs.events, RoleGrantedEvent).map(record => [record.roleId, record.account]),
+      functionRoles = LiqEthDiscovery.eventRecords(inputs.events, FunctionRoleEvent).map(record => [record.target, record.selector])
     await reader.callEach(LiqEthContract.LiqEthAuthority, HasRoleFunction, grants)
     await reader.callEach(LiqEthContract.LiqEthAuthority, FunctionRoleFunction, functionRoles)
-  }
-
-  /**
-   * A value as a 32-byte word: a key digest whether a contract gave it as
-   * `bytes32` or `uint256`.
-   *
-   * @param value - A bigint or hex string.
-   * @returns `0x` + 64 lower-case hex digits.
-   */
-  export function toWord(value: DecodedValue): string {
-    // Matched as `unknown`: narrowing the recursive DecodedValue union is too deep for tsc.
-    return match(value as unknown)
-      .with(P.bigint, big => ethers.toBeHex(big, 32))
-      .with(P.number, number => ethers.toBeHex(number, 32))
-      .otherwise(text => ethers.zeroPadValue(String(text), 32).toLowerCase())
-  }
-
-  /** The arguments of each event with a name, as name → value records. */
-  export function eventRecords(events: DecodedEvent[], name: string): DecodedValueRecord[] {
-    return events
-      .filter(event => event.name === name)
-      .map(event => Object.fromEntries(event.arguments.map(argument => [argument.name, argument.value])))
-  }
-
-  /** One argument's value in every event with one of the names. */
-  function argumentValues(events: DecodedEvent[], names: readonly string[], argument: string): DecodedValue[] {
-    return names.flatMap(name => eventRecords(events, name).map(record => record[argument])).filter(value => value !== undefined)
-  }
-
-  /** Every address-typed argument of the events with one of the names. */
-  function addressArguments(events: DecodedEvent[], names: readonly string[]): string[] {
-    return events
-      .filter(event => names.includes(event.name))
-      .flatMap(event => event.arguments.filter(argument => argument.type === AddressType).map(argument => argument.value as string))
-  }
-
-  /** A record member, when the value is a record. */
-  function member(value: DecodedValue, name: string): DecodedValue {
-    return isRecord(value) ? value[name] : undefined
   }
 
   /** A list value's elements; an empty list for anything else. */
   function asList(value: DecodedValue): DecodedValue[] {
     return Array.isArray(value) ? value : []
-  }
-
-  /** Whether a value is a record. */
-  function isRecord(value: DecodedValue): value is DecodedValueRecord {
-    return typeof value === "object" && value != null && !Array.isArray(value)
-  }
-
-  /** Distinct strings, in first-seen order. */
-  function unique(values: string[]): string[] {
-    return [...new Set(values)]
-  }
-
-  /** Distinct addresses, checksummed, in first-seen order; anything that is not an address is dropped. */
-  function uniqueAddresses(values: string[]): string[] {
-    return unique(values.filter(value => value != null && ethers.isAddress(value)).map(value => ethers.getAddress(value.toLowerCase())))
   }
 }

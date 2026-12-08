@@ -7,6 +7,9 @@ import {
   LiqEthContract,
   ListSlots,
   OutputFormat,
+  StakingOperatorVerdict,
+  StakingValidator,
+  StakingValidatorStage,
   StateEntryKind,
   TransactionStatus,
   type RegisteredContract,
@@ -14,6 +17,8 @@ import {
   type DecodedCall,
   type DecodedTransaction,
   type LiqEthCapture,
+  type StakingOperator,
+  type StakingSource,
   type OppHop,
   type OppTrace
 } from "@wireio/explorer-shared"
@@ -495,6 +500,164 @@ describe("ExplorerRenderer", () => {
 
     it("prints the manifest as JSON", () => {
       expect(JSON.parse(ExplorerRenderer.capture(OutputFormat.json, manifest))).toEqual(manifest)
+    })
+  })
+
+  describe("staking", () => {
+    const Deployer = "0x8950f8c02FC146068F05C795B6Bc313A90290800",
+      X = "0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8",
+      Ether = 10n ** 18n,
+      ReadTime = new Date(2026, 11, 8, 12, 39, 36),
+      Source: StakingSource = {
+        chain: ChainKind.EVM,
+        network: "hoodi-bdj5",
+        block: 4_173_675,
+        time: ReadTime,
+        beacon: { nodes: ["lodestar.dev.wire-dev.com", "ethereum-hoodi-beacon-api.publicnode.com"], read: true }
+      },
+      Validators: StakingValidator[] = [
+        {
+          chain: ChainKind.EVM,
+          stage: StakingValidatorStage.deposited,
+          id: "0x01",
+          pubkey: `0xae184f6217${"00".repeat(41)}a93a`,
+          operator: { address: Deployer, label: "deployer" },
+          indexRecorded: false,
+          depositedAt: new Date(2026, 11, 8, 12, 22, 5),
+          queue: {
+            queue: StakingValidator.Queue.beacon,
+            position: 13_312,
+            length: 13_314,
+            ahead: { value: 2_713_203n * Ether, symbol: "ETH", decimals: 18 },
+            earliestAt: new Date(2027, 0, 24, 9, 0)
+          }
+        },
+        {
+          chain: ChainKind.EVM,
+          stage: StakingValidatorStage.deposited,
+          id: "0x02",
+          pubkey: `0xa31da8351d${"00".repeat(41)}9183`,
+          operator: { address: X },
+          indexRecorded: false
+        },
+        {
+          chain: ChainKind.EVM,
+          stage: StakingValidatorStage.active,
+          id: "0x03",
+          pubkey: `0xaf74b7b6a6${"00".repeat(41)}50e2`,
+          operator: { address: Deployer, label: "deployer" },
+          index: 1_657_045n,
+          indexRecorded: true,
+          depositedAt: new Date(2026, 9, 12, 17, 11),
+          beacon: {
+            status: "active_ongoing" as StakingValidator.Beacon["status"],
+            balance: { value: 32_082_800_000n * 10n ** 9n, symbol: "ETH", decimals: 18 },
+            effectiveBalance: { value: 32n * Ether, symbol: "ETH", decimals: 18 },
+            slashed: false
+          }
+        }
+      ],
+      liqEth = (value: bigint) => ({ value, symbol: "liqETH", decimals: 18 }),
+      Operators: StakingOperator[] = [
+        {
+          chain: ChainKind.EVM,
+          operator: { address: X, label: "X" },
+          bond: liqEth(96n * Ether),
+          reserved: liqEth(32n * Ether),
+          spareKeys: 2,
+          penalties: liqEth(0n),
+          depositFees: liqEth(0n),
+          keys: { [StakingValidatorStage.deposited]: 1 },
+          canAddKey: true,
+          verdict: StakingOperatorVerdict.spare
+        },
+        {
+          chain: ChainKind.EVM,
+          operator: { address: Deployer },
+          bond: liqEth(128_166_500_000_000_000_000n),
+          reserved: liqEth(128n * Ether),
+          spareKeys: 0,
+          penalties: liqEth(Ether / 2n),
+          depositFees: liqEth(0n),
+          keys: {},
+          canAddKey: false,
+          verdict: StakingOperatorVerdict.unreadable,
+          error: "Panic"
+        }
+      ]
+
+    describe("validators", () => {
+      it("prints the source, the count by stage and a table: queue places, beacon columns, and a deposit the beacon chain does not hold", () => {
+        expect(ExplorerRenderer.validators(OutputFormat.text, { ...Source, validators: Validators }).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  3 validators: 2 deposited · 1 active",
+          "  STAGE        INDEX  OPERATOR                                    PUBKEY             DEPOSITED         QUEUE                                                         BEACON STATUS   BALANCE (ETH)  EFFECTIVE (ETH)",
+          "  deposited        -  deployer                                    0xae184f6217…a93a  2026-12-08 12:22  beacon 13312/13314 · 2713203 ETH ahead · earliest 2027-01-24  -                           -                -",
+          "  deposited        -  0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8  0xa31da8351d…9183                    not on the beacon chain or in its deposit queue               -                           -                -",
+          "  active     1657045  deployer                                    0xaf74b7b6a6…50e2  2026-10-12 17:11                                                                active_ongoing        32.0828          32.0000"
+        ])
+      })
+
+      it("leaves out the beacon columns, and the empty ones, when no beacon node was read, saying why", () => {
+        const text = ExplorerRenderer.validators(OutputFormat.text, {
+          ...Source,
+          beacon: { nodes: ["lodestar.dev.wire-dev.com"], read: false, error: "no beacon node answers" },
+          validators: [Validators[1]]
+        })
+        expect(text.split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon not read: no beacon node answers",
+          "  1 validator: 1 deposited",
+          "  STAGE      INDEX  OPERATOR                                    PUBKEY",
+          "  deposited      -  0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8  0xa31da8351d…9183"
+        ])
+      })
+
+      it("says when there are no validators or no beacon node, and prints a whole key with full values", () => {
+        expect(ExplorerRenderer.validators(OutputFormat.text, { ...Source, beacon: { nodes: [], read: false }, validators: [] })).toBe(
+          ["hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon none", "  no validators"].join("\n")
+        )
+        expect(ExplorerRenderer.validators(OutputFormat.text, { ...Source, validators: [Validators[2]] }, { fullValues: true })).toContain(
+          Validators[2].pubkey
+        )
+      })
+
+      it("colours the stage and the header line on a terminal", () => {
+        const text = ExplorerRenderer.validators(OutputFormat.text, { ...Source, validators: Validators }, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+      })
+
+      it("prints the list as JSON, chains by name and numbers as strings", () => {
+        const json = JSON.parse(ExplorerRenderer.validators(OutputFormat.json, { ...Source, validators: [Validators[2]] }))
+        expect(json).toMatchObject({
+          chain: "EVM",
+          network: "hoodi-bdj5",
+          block: 4_173_675,
+          validators: [{ chain: "EVM", stage: "active", index: "1657045", beacon: { balance: { value: "32082800000000000000" } } }]
+        })
+      })
+    })
+
+    describe("operators", () => {
+      it("prints the source, how many can add a key, and a table with the token's symbol, addresses beside labels, and penalties when any", () => {
+        expect(ExplorerRenderer.operators(OutputFormat.text, { ...Source, operators: Operators }).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  2 operators · 1 can add a key",
+          "  OPERATOR                                    ADDRESS                                     BOND (liqETH)  RESERVED (liqETH)  SPARE KEYS  PENALTIES (liqETH)  KEYS         CAN ADD A KEY",
+          "  X                                           0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8        96.0000            32.0000           2                      1 deposited  yes: 2 keys",
+          "  0x8950f8c02FC146068F05C795B6Bc313A90290800                                                   128.1665           128.0000           0              0.5000  none         no: capacity unreadable (Panic)"
+        ])
+      })
+
+      it("says when there are no operators", () => {
+        expect(ExplorerRenderer.operators(OutputFormat.text, { ...Source, operators: [] }).split("\n")[1]).toBe("  no operators")
+      })
+
+      it("prints the list as JSON", () => {
+        expect(JSON.parse(ExplorerRenderer.operators(OutputFormat.json, { ...Source, operators: [Operators[0]] }))).toMatchObject({
+          chain: "EVM",
+          operators: [{ chain: "EVM", canAddKey: true, verdict: "spare", bond: { value: "96000000000000000000", symbol: "liqETH" } }]
+        })
+      })
     })
   })
 })

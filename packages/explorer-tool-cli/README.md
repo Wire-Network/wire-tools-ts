@@ -53,8 +53,9 @@ command's flags with worked examples.
 - **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
   cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
   and the three nodes itself.
-- **Staking views** (`staking capture`) read a liqETH deployment on a live Ethereum network
-  (mainnet, hoodi) or a local cluster's anvil. You name a network profile with `-n`.
+- **Staking views** (`staking validators`, `staking operators`, `staking capture`) read a
+  liqETH deployment on a live Ethereum network (mainnet, hoodi) or a local cluster's anvil.
+  You name a network profile with `-n`.
 
 ## Generic commands
 
@@ -365,6 +366,105 @@ directory. **Keep keyed URLs out of the document:** a URL that carries an access
 (such as a blockpi beacon URL) goes in an environment variable named with `env`. `wex`
 prints only an endpoint's host, or the variable's name, never its path or query.
 
+### `wex staking validators` — every key and its stage
+
+```bash
+# Every key of the bdj5 pool
+wex staking validators -n hoodi-bdj5
+
+# Only the keys still waiting, in the pool's queue or the beacon chain's
+wex staking validators -n hoodi-bdj5 --state registered deposited
+
+# One operator's validators, by label or address, as JSON
+wex staking validators -n mainnet --operator deployer --json
+```
+
+```
+hoodi-bdj5  block 4173787  2026-12-08 13:05:12.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  5 validators: 2 deposited · 3 active
+  STAGE        INDEX  OPERATOR  PUBKEY             DEPOSITED         QUEUE                                                         BEACON STATUS   BALANCE (ETH)  EFFECTIVE (ETH)
+  deposited        -  deployer  0xae184f6217…a93a  2026-12-08 12:22  beacon 13312/13317 · 2713203 ETH ahead · earliest 2027-01-24  -                           -                -
+  deposited        -  X         0x864dec3c29…5708  2026-12-08 12:22  beacon 13313/13317 · 2713235 ETH ahead · earliest 2027-01-24  -                           -                -
+  active     1657045  deployer  0xaf74b7b6a6…50e2  2026-10-12 17:11                                                                active_ongoing        32.0829          32.0000
+  active     1657046  deployer  0xaaeb123785…3b7e  2026-10-12 17:11                                                                active_ongoing        32.1776          32.0000
+  active     1657047  deployer  0x84efa662ef…cdeb  2026-10-12 17:11                                                                active_ongoing        32.0827          32.0000
+```
+
+Each key is in one **stage**, which `--state` selects (several may be named):
+
+| Stage | Meaning |
+|---|---|
+| `registered` | Registered with its bond, waiting in the pool's queue to be deposited |
+| `deposited` | Its 32 ETH was deposited; the beacon chain has not activated it yet |
+| `activeUnrecorded` | Active on the beacon chain, but the pool has not recorded its validator index |
+| `active` | Active, and recorded in the pool |
+| `exiting` | Its exit was requested or is under way |
+| `withdrawn` | Exited and its balance swept back |
+| `slashed` | Slashed on the beacon chain |
+| `invalid` | The pool marked the key invalid |
+| `unregistered` | Removed from the pool before it was deposited |
+
+- **Queue.** A registered key shows its place in the pool's queue (`pool 1/3`). A
+  deposited key shows its place in the beacon chain's deposit queue, the ETH ahead of it,
+  and the earliest date it can activate at the chain's churn limit. A deposited key that
+  is in neither the beacon chain nor its queue is flagged in red: `not on the beacon chain
+  or in its deposit queue`.
+- **Beacon columns.** With a beacon node in the profile, each deposited key shows its
+  beacon status, balance and effective balance. Without one, or when no beacon node
+  answers, those columns are left out and the first line says why.
+- **Keys from every version.** Keys are found from KeyBondManager's queue and its
+  records, the deposit events, and, for keys uploaded before version 2, the `uploadKey`
+  transactions their `KeyUploaded` events name (version 1 recorded only a sequence
+  number). Each contract's earlier versions are registered too, so their events still
+  decode after an upgrade.
+- **`--operator`** takes an address in any case, or a label from the profile.
+
+### `wex staking operators` — who can add a key
+
+```bash
+# Every operator, with its bond and whether it can add a key now
+wex staking operators -n hoodi-bdj5
+
+# Only the operators whose bond covers another key
+wex staking operators -n mainnet --can-add
+```
+
+```
+hoodi-bdj5  block 4173788  2026-12-08 13:05:24.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  2 operators · 0 can add a key
+  OPERATOR  ADDRESS                                     BOND (liqETH)  RESERVED (liqETH)  SPARE KEYS  KEYS                   CAN ADD A KEY
+  deployer  0x8950f8c02FC146068F05C795B6Bc313A90290800       128.1665           128.0000           0  1 deposited, 3 active  no: bond fully reserved
+  X         0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8        32.0000            32.0000           0  1 deposited            no: bond fully reserved
+```
+
+An operator is any account a bond, deposit or purse event names, or a key names as its
+operator. For each, the view reads its
+bond, the bond its keys reserve, any penalties, and the keys its spare bond still covers
+(`excessKeyBondedCapacity`). The last column gives the verdict:
+
+| Verdict | Meaning |
+|---|---|
+| `yes: N keys` | Its spare bond covers N more keys |
+| `no: bond fully reserved` | Every bonded token is reserved by its keys |
+| `no: penalties outstanding` | It owes penalties, which block new keys |
+| `no: purse short of its bond` | The capacity call reverted because its purse holds less than its bond |
+| `no: never bonded` | It has no bond purse (the contract never initialized it) |
+| `no: capacity unreadable` | The capacity call reverted for another reason, shown in brackets |
+
+### Reading options
+
+Every staking view takes:
+
+| Flag | Meaning |
+|---|---|
+| `-n`, `--network` | The network profile (required) |
+| `--networks-file` | The profiles document (default `$WEX_NETWORKS_FILE`, else `~/.config/wex/networks.json`) |
+| `--chain` | The pool's chain: `EVM` (default). `SVM` exits 1: Solana staking is not supported yet |
+| `--block` | The block to read at (default 3 below the latest) |
+| `--refresh` | Scan the profile's events again from `deployBlock` |
+| `--concurrency` | Reads in flight at once (default 4) |
+| `--json` | Print JSON (bigints as decimal strings) |
+
 ### `wex staking capture` — copy a deployment
 
 ```bash
@@ -388,10 +488,15 @@ The capture reads at one block, by default 3 below the latest, and writes:
 | `transactions/<hash>.json` | Every transaction that emitted one of those events, decoded |
 | `beacon/*.json` | Genesis, spec, the finalized header, the validators and balances at head and at finalized, and the pending deposits that are ours |
 
-- **Event cache.** Events are scanned once and kept under
-  `~/.cache/wex/<profile>/logs/` (`$XDG_CACHE_HOME/wex/…`). A later capture scans only
-  the blocks after the last finalized block it kept; `--refresh` scans again from
-  `deployBlock`.
+- **Event cache.** Every staking view scans events once and keeps them under
+  `~/.cache/wex/<profile>/logs/` (`$XDG_CACHE_HOME/wex/…`). A later run scans only the
+  blocks after the last finalized block it kept; `--refresh` scans again from
+  `deployBlock`. The cache is saved after each answered request, so an interrupted first
+  scan continues where it stopped. The scanner halves its block range when the node
+  refuses one and keeps that limit for the rest of the run, so a node that accepts 10,000
+  blocks per request is asked at most that many after its first refusals. A transient
+  failure (a 5xx or 429 answer, a timeout, a dropped connection) is tried again up to 5
+  times, 2 seconds apart, without narrowing the range.
 - **Versions.** Each proxy is matched to its implementation's artifact by bytecode, so a
   deployment on older versions is read with its own ABIs. Calls a version does not have
   are listed in the manifest as skipped.
