@@ -31,6 +31,7 @@
     { "path": "./packages/flow-fixed-batch-op-group/tsconfig.json" },
     { "path": "./packages/flow-liq-syndication/tsconfig.json" },
     { "path": "./packages/flow-solana-spl-custody/tsconfig.json" },
+    { "path": "./packages/flow-ethereum-token-custody/tsconfig.json" },
     { "path": "./packages/flow-lco-import/tsconfig.json" },
     { "path": "./packages/flow-batch-operator-prefunding/tsconfig.json" },
     { "path": "./packages/flow-liq-kicker/tsconfig.json" },

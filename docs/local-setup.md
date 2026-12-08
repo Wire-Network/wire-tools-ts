@@ -338,6 +338,8 @@ Each `flow-*` package is a standalone scenario that bootstraps its own cluster. 
 
 The plain SPL prototype is exercised by `flow-solana-spl-custody`. Bootstrap deploys `sysio.cust` with an empty mint allowlist. The flow creates local classic SPL mints and uses prototype builds of WIRE and Solana.
 
+`flow-ethereum-token-custody` exercises ERC-20 custody on Ethereum. It deploys a local Circle-shaped token and binds `TokenCustody` to it; every local cluster deploys `TokenCustody` unbound.
+
 Launch one with `scripts/run-flow.mjs` and watch it with `scripts/flow-heartbeat-monitor.mjs` (one monitor
 per run, pointed at the same cluster path):
 

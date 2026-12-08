@@ -638,7 +638,7 @@ schema behind `SchemaCodec.create<T>(schema)`).
 A flow is a `FlowScenario` composed onto the same engine via
 `FlowCLI.create(<Name>Scenario).run()`. See the `flow-*` packages —
 `flow-batch-operator-slashing`, `flow-batch-operator-termination`,
-`flow-emergency-stop`, `flow-emissions-soak`, `flow-governance-handoff`,
+`flow-emergency-stop`, `flow-emissions-soak`, `flow-ethereum-token-custody`, `flow-governance-handoff`,
 `flow-liq-syndication`, `flow-liq-yield`, `flow-node-owner-nft`,
 `flow-operator-collateral-deposit`,
 `flow-producer-registration`, `flow-solana-spl-custody`, `flow-syndication-challenge`,

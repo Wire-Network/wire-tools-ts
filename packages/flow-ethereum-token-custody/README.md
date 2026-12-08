@@ -1,0 +1,5 @@
+# Ethereum token custody
+
+Run `flow-ethereum-token-custody` through `scripts/run-flow.mjs` with a new local cluster and the matching prototype Sysio and Ethereum builds. Run `scripts/flow-heartbeat-monitor.mjs` against the same cluster path. The flow deploys a Circle-shaped `MockFiatToken`, registers it as the pair `(ETHEREUM, USDCETH)` and calls `TokenCustody.setCustodyToken` as the deploy owner. A local cluster deploys the current contracts directly and never climbs wire-ethereum's outpost upgrade ladder, so ladder step 015 (which needs a custody token) is skipped.
+
+The flow checks irreversible WIRE state and final token balances. It covers the strict-tier and foreign-token refusals, the risk-tier acknowledgement, LIQSOL underwriting, transfer and withdrawal, a parked credit and its sweep, a blacklisted recipient and a blacklisted depositor, address screening, and a token pause: the pair's incident opens with the emergency stop clear, LIQETH still settles, and the pending withdrawal is paid once the incident clears.

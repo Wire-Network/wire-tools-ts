@@ -11,6 +11,7 @@ const RepoPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const ProbeTimeoutMs = 3_000
 const Flows = [
   "flow-ethereum-round-trip",
+  "flow-ethereum-token-custody",
   "flow-batch-relay-restart",
   "flow-batch-roster-replacement",
   "flow-solana-spl-custody"
@@ -29,6 +30,7 @@ Module._load = request => {
   }})}}
   if (request.endsWith("Scenario.js")) return {
     EthereumHappyScenario: Scenario,
+    EthereumTokenCustodyScenario: Scenario,
     BatchRelayRestartScenario: Scenario, BatchRosterReplacementScenario: Scenario,
     SolanaSplCustodyScenario: Scenario
   }

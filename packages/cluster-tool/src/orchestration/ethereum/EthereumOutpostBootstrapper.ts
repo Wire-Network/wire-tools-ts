@@ -158,6 +158,11 @@ export class EthereumOutpostBootstrapper {
    * up by mistake. The hardhat invocation itself is serialized host-wide:
    * parallel runs share the repo's compile cache/artifacts, and concurrent
    * compiles corrupt them.
+   *
+   * `deployLocal.ts` deploys the current outpost and never climbs wire-ethereum's
+   * outpost upgrade ladder, so the ladder's token-custody step, which needs a
+   * custody token, is skipped: `TokenCustody` is deployed and registered with no
+   * token, and a flow that uses it calls `setCustodyToken`.
    */
   private async deployContracts(
     ethereumPath: string,

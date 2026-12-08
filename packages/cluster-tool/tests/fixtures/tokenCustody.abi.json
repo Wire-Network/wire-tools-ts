@@ -1,0 +1,229 @@
+{
+  "abi": [
+    {
+      "inputs": [],
+      "name": "WIRE_DepositsClosed",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "WIRE_RiskTierMismatch",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "custodyState",
+      "outputs": [
+        {
+          "components": [
+            {
+              "internalType": "address",
+              "name": "token",
+              "type": "address"
+            },
+            {
+              "internalType": "uint64",
+              "name": "tokenCode",
+              "type": "uint64"
+            },
+            {
+              "internalType": "address",
+              "name": "liqETH",
+              "type": "address"
+            },
+            {
+              "internalType": "uint64",
+              "name": "chainCode",
+              "type": "uint64"
+            },
+            {
+              "internalType": "bool",
+              "name": "screening",
+              "type": "bool"
+            },
+            {
+              "internalType": "uint64",
+              "name": "revision",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint64",
+              "name": "minDeposit",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint64",
+              "name": "maxDeposit",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint64",
+              "name": "positionCap",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint64",
+              "name": "liability",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint64",
+              "name": "incidentSequence",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint64",
+              "name": "highestDesyndicationId",
+              "type": "uint64"
+            },
+            {
+              "internalType": "uint32",
+              "name": "depositFeeBps",
+              "type": "uint32"
+            },
+            {
+              "internalType": "uint8",
+              "name": "incidentKinds",
+              "type": "uint8"
+            },
+            {
+              "internalType": "TokenAdmission",
+              "name": "admission",
+              "type": "uint8"
+            },
+            {
+              "internalType": "uint8",
+              "name": "decimals",
+              "type": "uint8"
+            },
+            {
+              "internalType": "TokenRiskTier",
+              "name": "riskTier",
+              "type": "uint8"
+            }
+          ],
+          "internalType": "struct TokenCustodyLib.CustodyState",
+          "name": "",
+          "type": "tuple"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint64",
+          "name": "desyndicationId",
+          "type": "uint64"
+        }
+      ],
+      "name": "desyndication",
+      "outputs": [
+        {
+          "components": [
+            {
+              "internalType": "bytes32",
+              "name": "digest",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "address",
+              "name": "recipient",
+              "type": "address"
+            },
+            {
+              "internalType": "uint64",
+              "name": "amount",
+              "type": "uint64"
+            },
+            {
+              "internalType": "enum TokenCustodyLib.DesyndicationState",
+              "name": "state",
+              "type": "uint8"
+            },
+            {
+              "internalType": "enum TokenCustodyLib.DesyndicationReason",
+              "name": "reason",
+              "type": "uint8"
+            },
+            {
+              "internalType": "DesyndicateTokenPurpose",
+              "name": "purpose",
+              "type": "uint8"
+            }
+          ],
+          "internalType": "struct TokenCustodyLib.Desyndication",
+          "name": "",
+          "type": "tuple"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint64",
+          "name": "desyndicationId",
+          "type": "uint64"
+        }
+      ],
+      "name": "payPendingDesyndication",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "token",
+          "type": "address"
+        },
+        {
+          "internalType": "uint64",
+          "name": "tokenCode",
+          "type": "uint64"
+        }
+      ],
+      "name": "setCustodyToken",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint64",
+          "name": "amount",
+          "type": "uint64"
+        },
+        {
+          "internalType": "bytes",
+          "name": "compressedPubkey",
+          "type": "bytes"
+        },
+        {
+          "internalType": "uint64",
+          "name": "expectedRevision",
+          "type": "uint64"
+        },
+        {
+          "internalType": "TokenRiskTier",
+          "name": "riskTier",
+          "type": "uint8"
+        },
+        {
+          "internalType": "uint64",
+          "name": "maxFee",
+          "type": "uint64"
+        }
+      ],
+      "name": "syndicate",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    }
+  ]
+}
