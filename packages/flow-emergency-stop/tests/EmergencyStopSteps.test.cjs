@@ -463,6 +463,46 @@ test("probe mismatch identity rejects wrong token, kind or admitted epoch", () =
     )
 })
 
+test("the replacing yield report is awaited until its artifact is saved", async () => {
+  const report = { sequence: 4n, totalSyndicated: 112600350001n }
+  let reads = 0
+  const found = await EmergencyStopSteps.awaitYieldReport(
+    async () => {
+      reads += 1
+      return reads === 1 ? [] : [{ sequence: 3n, totalSyndicated: 0n }, report]
+    },
+    4n,
+    1000,
+    1
+  )
+  Assert.strictEqual(found, report)
+  Assert.strictEqual(reads, 2)
+  await Assert.rejects(
+    EmergencyStopSteps.awaitYieldReport(async () => [], 4n, 20, 1),
+    /Timed out waiting for/
+  )
+})
+
+test("a yield report's mismatch matches its token, kind, sequence and custody", () => {
+  const report = { sequence: 4n, totalSyndicated: 112600350001n },
+    valid = {
+      token_code: "LIQSOL",
+      kind: "YIELD",
+      sequence: "4",
+      reported: "112600350001"
+    }
+  EmergencyStopSteps.assertYieldReportMismatch(valid, report)
+  for (const wrong of [
+    { token_code: "LIQETH" },
+    { kind: "SYNDICATION" },
+    { sequence: "3" },
+    { reported: "112600350000" }
+  ])
+    Assert.throws(() =>
+      EmergencyStopSteps.assertYieldReportMismatch({ ...valid, ...wrong }, report)
+    )
+})
+
 test("frozen pending payment requires the exact Solana error code", async () => {
   const ctx = context()
   ctx.outputs.set(Constants.Pending, { requestId: 23n })
@@ -664,4 +704,22 @@ test("Ethereum recovery funds before the final custody measurement and propagate
   quote.mock.mockImplementation(async () => { throw new Error("custody quote failed") })
   await Assert.rejects(run(Action.fundEthereumRecovery), /Unexpected emergency-stop action refusal/)
   Assert.equal(deposit.mock.calls.length, 1)
+})
+
+/** An `envlog` row `id` that starts on `start`, as the RPC renders it. */
+function envlogRow(id, start) {
+  return { id: String(id), endpoints: { start: { kind: start }, end: { kind: "CHAIN_KIND_WIRE" } } }
+}
+
+test("a Solana envelope accepted after the snapshot proves circulation under the cord", () => {
+  Assert.equal(
+    EmergencyStopSteps.hasSolanaEnvelopeSince([envlogRow(7, "CHAIN_KIND_EVM"), envlogRow(9, "CHAIN_KIND_SVM")], 8n),
+    true
+  )
+})
+
+test("no Solana envelope past the snapshot, or only older or other-chain rows, proves nothing", () => {
+  Assert.equal(EmergencyStopSteps.hasSolanaEnvelopeSince([], 8n), false)
+  Assert.equal(EmergencyStopSteps.hasSolanaEnvelopeSince([envlogRow(8, "CHAIN_KIND_SVM")], 8n), false)
+  Assert.equal(EmergencyStopSteps.hasSolanaEnvelopeSince([envlogRow(12, "CHAIN_KIND_EVM")], 8n), false)
 })

@@ -1,9 +1,9 @@
-import { SlugName } from "@wireio/sdk-core"
-import { Constants, ProtocolTiming } from "@wireio/cluster-tool"
+import { OutpostChainCodename } from "@wireio/cluster-tool-shared"
+import { ProtocolTiming } from "@wireio/cluster-tool"
 
 /**
  * Constants for the batch-operator-termination flow: the doomed operator's
- * identity, the termination threshold, the WIRE bond it posts on the depot
+ * identity and the chain it serves, the eviction threshold, the WIRE bond it posts on the depot
  * through `sysio.opreg::deposit` (in depot atomic units — WIRE has 9
  * decimals), and the epoch budgets of its waits. Every poll deadline derives
  * from the epoch duration so the flow scales with it.
@@ -13,35 +13,50 @@ export namespace TerminationScenarioConstants {
    * The flow's DOOMED non-bootstrapped batch operator's durable harness `label`
    * handle (provisioned by the scenario; its daemon is deliberately never
    * started), which is also its on-chain `account`. Slots next to the
-   * bootstrap's `batchop.[a-i]` roster without colliding.
+   * bootstrap's `batchop.[a-c]` roster without colliding.
    */
   export const DoomedOperatorLabel = "newop"
 
-  /** Registered outpost chain codes whose inbound cursors must keep advancing. */
-  export const EthereumChainCode = SlugName.from(
-    Constants.ETHEREUM_CHAIN_CODENAME
-  )
-  export const SolanaChainCode = SlugName.from(Constants.SOLANA_CHAIN_CODENAME)
+  /**
+   * The outpost chain the doomed operator serves and misses — the one chain its
+   * miss rails evict it from.
+   */
+  export const MissedChain = OutpostChainCodename.ETHEREUM
+  /** The outpost chain the doomed operator never joins, so it never holds a membership there. */
+  export const UnservedChain = OutpostChainCodename.SOLANA
+  /** The `status_reason` governance terminates the evicted operator with. */
+  export const GovernanceTerminationReason = "governance termination after a chain eviction"
 
-  /** Epoch duration (s) — the bare-cluster working baseline (`sysio.epoch::setconfig` floor is 60). */
+  /** Consensus epoch duration (s) of every outpost chain — the bare-cluster working baseline. */
   export const EpochDurationSec = 60
   /**
-   * Bootstrapped batch operators stood up by the harness. 9 → 3 odd-sized
-   * groups of 3; with the doomed operator never delivering, the remaining 8
-   * still cover consensus majority on every group.
+   * Bootstrapped batch operators stood up by the harness: one group of three on
+   * each chain, production's shape. The draw that seats the doomed operator on
+   * the missed chain keeps two of them, a strict majority that decides every
+   * epoch while it never delivers; the draw after its eviction seats all three
+   * again, so every draw stays full.
    */
-  export const BatchOperatorCount = 9
+  export const BatchOperatorCount = 3
   /**
-   * Override for `terminate_max_consecutive_misses` so `termcheck` fires inside
-   * the flow's budget: 2 consecutive missed scheduled epochs flip TERMINATED.
+   * Override for `terminate_max_consecutive_misses`: a run of more than 2 missed
+   * scheduled epochs of the missed chain evicts it by the consecutive rail.
    */
   export const TerminateMaxConsecutiveMisses = 2
+  /**
+   * Override for `terminate_min_pct_samples` so `termcheck` fires inside the
+   * flow's budget: the percent rail applies from the operator's second duty
+   * epoch of the missed chain, so 2 missed scheduled epochs (a 100 % miss rate,
+   * above the 5 % default) flip its membership EVICTED, one before the
+   * consecutive rail would.
+   */
+  export const TerminateMinimumPercentSamples = 2
 
   /** `requiredBatchOperatorCollateral` `(WIRE, WIRE)` minimum — 1 WIRE. */
   export const MinimumBond = 1_000_000_000n
   /**
-   * WIRE bonded in total — 2 WIRE. Termination credits the whole of it to the
-   * operator's WIRE claim, so the exact value just needs to clear the minimum.
+   * WIRE bonded in total — 2 WIRE. The eviction leaves it bonded; governance
+   * termination credits the whole of it to the operator's WIRE claim, so the
+   * exact value just needs to clear the minimum.
    */
   export const BondAmount = 2_000_000_000n
   /** The first deposit — half the minimum, so the operator stays UNKNOWN on it. */
@@ -49,18 +64,28 @@ export namespace TerminationScenarioConstants {
   /** The second deposit — the rest of the bond, which crosses the minimum. */
   export const SecondDepositAmount = BondAmount - FirstDepositAmount
   /**
-   * Epochs budgeted for the newly-ACTIVE operator to ride into a schedule-window
-   * tail group — at most N advances after the ACTIVE flip (N=3 groups), and
-   * non-bootstrapped operators are picked first.
+   * Epochs budgeted for the newly-ACTIVE operator to be seated on the missed
+   * chain: the first advance after the ACTIVE flip draws it first (non-bootstrapped
+   * operators are drawn ahead of the group's members) and announces it in
+   * `epochstate.next_group`; the rest is margin.
    */
-  export const ScheduleWindowEpochs = 5
+  export const SeatEpochs = 5
   /**
-   * Epochs to wait for termination once the operator is in rotation. With
-   * `TerminateMaxConsecutiveMisses = 2` and 3 groups, the operator's slot
-   * rotates every 3 epochs in the worst case, so 10 epochs is comfortably above
-   * the ~6-epoch theoretical worst.
+   * Epochs of the missed chain to wait for the eviction once the operator is seated. Announced at
+   * one advance, the operator is on duty every epoch from the advance after it, and with
+   * `TerminateMinimumPercentSamples = 2` the eviction lands when the books of its second missed
+   * duty epoch close, at the latest at the advance after the next one: about four epochs, so 10 is
+   * comfortably above it.
    */
   export const MissAccumulationEpochs = 10
+
+  /**
+   * Epochs of the missed chain to wait, after the eviction, for the evicted operator's seat to
+   * go: the draw at the evicting advance, or at the next one, announces a group without it, and
+   * the advance after that puts the group on duty; the rest is margin. Changing it moves the
+   * wait's deadline.
+   */
+  export const EvictedSeatEpochs = 4
 
   /** Interval for long-running chain-state polls (ms). */
   export const PollIntervalMs = 3_000
@@ -70,33 +95,45 @@ export namespace TerminationScenarioConstants {
   /** `getCode` length floor proving a contract is deployed (above the `"0x"` empty response). */
   export const MinimumContractCodeLength = 4
 
-  /** Deadline for the operator to appear in `epochstate.batch_op_groups`. */
-  export function scheduleWindowDeadlineMs(): number {
-    return (
-      ProtocolTiming.effectiveEpochSec(EpochDurationSec) *
-      ScheduleWindowEpochs *
-      ProtocolTiming.MsPerSecond
-    )
+  /**
+   * Epochs of its own chain each outpost must accept after the eviction, past the later of the
+   * chain's epoch index and the outpost's inbound cursor. Changing it moves the post-eviction
+   * target and deadline.
+   */
+  export const PostEvictionEpochs = 3
+
+  /**
+   * Epochs of a chain the post-eviction wait allows on top of {@link PostEvictionEpochs}: the one
+   * that accepts the final envelope. Changing it moves the post-eviction deadline.
+   */
+  export const FinalEnvelopeEpochs = 1
+
+  /**
+   * Deadline for the operator to be seated on the missed chain: in its group or the group it
+   * announced (ms).
+   *
+   * @returns {@link SeatEpochs} effective epochs of {@link EpochDurationSec}.
+   */
+  export function seatDeadlineMs(): number {
+    return ProtocolTiming.effectiveEpochsMs(EpochDurationSec, SeatEpochs)
   }
 
-  /** Deadline for the miss window to accumulate and `termcheck` to flip TERMINATED. */
+  /**
+   * Deadline for the miss window to accumulate and `termcheck` to flip the membership EVICTED (ms).
+   *
+   * @returns {@link MissAccumulationEpochs} effective epochs of {@link EpochDurationSec}.
+   */
   export function terminationDeadlineMs(): number {
-    return (
-      ProtocolTiming.effectiveEpochSec(EpochDurationSec) *
-      MissAccumulationEpochs *
-      ProtocolTiming.MsPerSecond
-    )
+    return ProtocolTiming.effectiveEpochsMs(EpochDurationSec, MissAccumulationEpochs)
   }
 
-  /** A full group rotation plus the epoch needed to accept its final envelope. */
-  export function rotationDeadlineMs(
-    epochDurationSec: number,
-    groupCount: number
-  ): number {
-    return (
-      ProtocolTiming.effectiveEpochSec(epochDurationSec) *
-      (groupCount + 1) *
-      ProtocolTiming.MsPerSecond
-    )
+  /**
+   * Deadline for the evicted operator's seat on the missed chain to go: a group without it
+   * announced and on duty (ms).
+   *
+   * @returns {@link EvictedSeatEpochs} effective epochs of {@link EpochDurationSec}.
+   */
+  export function evictedSeatDeadlineMs(): number {
+    return ProtocolTiming.effectiveEpochsMs(EpochDurationSec, EvictedSeatEpochs)
   }
 }

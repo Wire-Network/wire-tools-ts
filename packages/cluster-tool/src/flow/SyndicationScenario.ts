@@ -37,7 +37,7 @@ import { FlowScenario } from "./FlowScenario.js"
 import { readEnvelopeAttestations } from "./oppEnvelopeScan.js"
 
 const { Actor } = Report
-const { SysioContractName, SysioSyndItemKind } = SysioContracts
+const { SysioSyndItemKind } = SysioContracts
 
 /** Common provisioning and reads for the live syndication scenarios. */
 export abstract class SyndicationScenario extends FlowScenario {
@@ -295,7 +295,10 @@ export namespace SyndicationScenario {
    * @return The fee in base units.
    */
   export import feeOf = WireSyndicationTool.feeOf
-  /** Shortest supported depot epoch. */
+  /**
+   * The consensus epoch duration (s) every syndication scenario pins as its `epochDurationSec`,
+   * so every outpost chain runs it rather than its own default.
+   */
   export const EpochDurationSec = 60
   /** Wallet funding including transaction headroom. */
   export const Funding = 20_000_000_000n
@@ -322,6 +325,13 @@ export namespace SyndicationScenario {
   export const QueryLimit = 1_000
   /** Poll interval for state and artifact reads. */
   export const PollMs = 1_000
+  /**
+   * How long {@link readSyndicationReleased} re-reads an envelope whose release moved while its
+   * items were read (ms), one block apart. Raising it tolerates a longer run of back-to-back
+   * releases before the read fails; it stays inside the
+   * {@link ProtocolTiming.PollDeadlineBufferMs} margin of the verify steps that call it.
+   */
+  export const ReleaseSettleBudgetMs = 10 * ProtocolTiming.BlockIntervalMs
   /** Irreversible depot write budget. */
   export const WriteOptions = {
     timeoutMs: ProtocolTiming.IrreversibilityBaseMs
@@ -348,13 +358,18 @@ export namespace SyndicationScenario {
     const scale = 10n ** BigInt(Precision)
     return `${amount / scale}.${String(amount % scale).padStart(Precision, "0")} ${Token}`
   }
-  /** Current consensus epoch from the generated accessor. */
+  /**
+   * The current consensus epoch of the syndication's chain ({@link Chain}) — each outpost chain
+   * runs its own epoch, and this scenario's envelopes, buckets and freezes are that chain's.
+   *
+   * @param ctx - The build context.
+   * @returns The chain's `epochstate.current_epoch_index`.
+   * @throws When the chain has no `epochstate` row.
+   */
   export async function readEpoch(ctx: ClusterBuildContext): Promise<number> {
-    const { rows } = await ctx.wire
-      .getSysioContract(SysioContractName.epoch)
-      .tables.epochstate.query({ limit: 1 })
-    Assert.ok(rows.length === 1, "missing epoch state")
-    return rows[0].current_epoch_index
+    const row = await Steps.contracts.sysio.epoch.readEpochState(ctx, Chain)
+    Assert.ok(row != null, `missing the ${Chain} epoch state`)
+    return row.current_epoch_index
   }
   /** Liquid shadow held by one account, zero before its first credit. */
   export async function readBalance(
@@ -385,6 +400,42 @@ export namespace SyndicationScenario {
     )
     Assert.ok(row, "missing scenario envelope")
     return row
+  }
+  /**
+   * What a previously identified envelope released to its syndications, yield excluded
+   * ({@link WireSyndicationTool.syndicationReleasedOf}). The row is read again after its items and
+   * the reading counts only when `released` and `yield_total` did not move between the two row
+   * reads; otherwise it reads again, for up to {@link ReleaseSettleBudgetMs}.
+   *
+   * @param ctx - The build context.
+   * @param epoch - The output key the envelope's epoch was recorded under.
+   * @return The base units released to the envelope's syndications.
+   * @throws When the envelope is missing, or its release keeps moving for the whole budget.
+   */
+  export async function readSyndicationReleased(
+    ctx: ClusterBuildContext,
+    epoch: OutputKey<number>
+  ): Promise<bigint> {
+    const epochIndex = ctx.outputs.assert(epoch)
+    return pollFor(
+      `the release of the ${Chain} ${Token} envelope of epoch ${epochIndex} to stay unchanged while its items are read`,
+      async () => {
+        const envelope = await readEnvelope(ctx, epoch),
+          items = await WireSyndicationTool.readItems(
+            ctx,
+            Chain,
+            Token,
+            epochIndex
+          ),
+          again = await readEnvelope(ctx, epoch)
+        return BigInt(again.released) === BigInt(envelope.released) &&
+          BigInt(again.yield_total) === BigInt(envelope.yield_total)
+          ? WireSyndicationTool.syndicationReleasedOf(envelope, items)
+          : null
+      },
+      ReleaseSettleBudgetMs,
+      ProtocolTiming.BlockIntervalMs
+    )
   }
   /**
    * The decoded `SyndicateLIQ` attestations the Solana outpost relayed to the depot for `user`'s
@@ -501,7 +552,12 @@ export namespace SyndicationScenario {
       totalSyndicated: message.totalSyndicated
     }
   }
-  /** Wait for intake, prove it is held and capture the consensus epoch and request. */
+  /**
+   * Wait for intake, prove it is held and capture the consensus epoch and request. The intake is
+   * an outpost → depot message, so the wait adds no traffic: the outpost emits it with its reply
+   * to the depot's next envelope, and the relays' report of the outpost's backlog
+   * (`sysio.msgch::reportqueue`) is what makes the syndication's chain due for that envelope.
+   */
   export function planVerifyIntake(
     actor: Report.Actor,
     name: string,
@@ -517,6 +573,7 @@ export namespace SyndicationScenario {
       name,
       description,
       async ctx => {
+        // Traffic: the syndication's own message on the outpost, reported as its backlog.
         const { envelope, matching } = await pollFor(
           name,
           async () => {

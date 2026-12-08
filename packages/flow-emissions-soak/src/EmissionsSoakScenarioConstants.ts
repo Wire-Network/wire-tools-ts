@@ -1,5 +1,5 @@
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { ProtocolTiming } from "@wireio/cluster-tool"
+import { MaxOperatorsPerEpoch, ProtocolTiming } from "@wireio/cluster-tool"
 
 /**
  * Constants for the emissions + dclaim payout soak flow. Values carry over from
@@ -38,17 +38,16 @@ export namespace EmissionsSoakScenarioConstants {
 
   // ── Cluster topology (the old suite's `beforeAll` FlowTestContext options) ──
 
-  /** Epoch duration (s) — the `sysio.epoch::setconfig` floor is 60. */
+  /** Consensus epoch duration (s) of every outpost chain. */
   export const EpochDurationSec = envInteger("EPOCH_DURATION_SEC", 60)
   /** Producers in the bootstrap roster. */
   export const ProducerCount = 3
   /**
-   * Bootstrapped batch operators in the bootstrap roster — the mainnet roster
-   * size, so the soak exercises the full 3-group × 7-member sliding window (and
-   * its per-epoch rotation) over the whole soak window rather than the
-   * degenerate 3 × 1 shape. Must stay ODD and divisible by 3.
+   * Bootstrapped batch operators in the bootstrap roster — one group of the
+   * largest size the depot seats, so the soak exercises the widest group over
+   * the whole soak window rather than a small one.
    */
-  export const BatchOperatorCount = 21
+  export const BatchOperatorCount = MaxOperatorsPerEpoch
   /** Bootstrapped underwriters in the bootstrap roster. */
   export const UnderwriterCount = 0
 

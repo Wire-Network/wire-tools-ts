@@ -5,7 +5,6 @@ import Path from "node:path"
 import { Level } from "@wireio/shared"
 import { SysioContracts } from "@wireio/sdk-core"
 import {
-  assetUnits,
   ClusterBuildPhase,
   ProtocolTiming,
   pollUntil,
@@ -25,8 +24,12 @@ import type { SyndicationChallengeTraceOutput } from "./outputs/index.js"
 import { SyndicationChallengeSteps as Challenge } from "./steps/index.js"
 
 const { Actor } = Report,
-  { SysioContractName, SysioSyndEnvelopeState, SysioBondRequestState } =
-    SysioContracts
+  {
+    SysioContractName,
+    SysioSyndEnvelopeState,
+    SysioSyndItemKind,
+    SysioBondRequestState
+  } = SysioContracts
 
 /** A challenge after partial release burns held shadow and the released amount out of forfeited bonds. */
 export class SyndicationChallengeScenario extends SyndicationScenario {
@@ -38,6 +41,7 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
     logging: { levels: { console: Level.debug } },
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,
@@ -142,13 +146,9 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
         "record exact pre-intake accounting",
         async ctx => {
           ctx.outputs.set(Constants.Before, {
-            supply: assetUnits(
-              (
-                await WireSyndicationTool.readShadowStat(
-                  ctx,
-                  SyndicationScenario.Token
-                )
-              ).supply
+            outstanding: await WireSyndicationTool.readOutstanding(
+              ctx,
+              SyndicationScenario.Token
             ),
             holder: await SyndicationScenario.readBalance(
               ctx,
@@ -228,9 +228,15 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             { rows } = await ctx.wire
               .getSysioContract(SysioContractName.bond)
               .tables.bondconfig.query({ limit: 1 })
-          Assert.strictEqual(BigInt(envelope.released), Constants.Burst)
           Assert.strictEqual(
-            items.reduce((total, item) => total + BigInt(item.remaining), 0n),
+            WireSyndicationTool.syndicationReleasedOf(envelope, items),
+            Constants.Burst
+          )
+          Assert.strictEqual(
+            WireSyndicationTool.remainingOf(
+              items,
+              SysioSyndItemKind.SYNDICATION
+            ),
             Constants.Amount - Constants.Burst
           )
           Assert.strictEqual(BigInt(request.bounty), Constants.Bounty)
@@ -323,7 +329,7 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "invalid-accounting",
-        "supply returns to pre-intake; holder keeps payment; remainder of forfeit enters fees",
+        "outstanding returns to pre-intake; holder keeps payment; remainder of forfeit enters fees",
         async ctx => {
           const envelope = await SyndicationScenario.readEnvelope(
               ctx,
@@ -339,6 +345,13 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
               SyndicationScenario.Chain,
               SyndicationScenario.Token,
               ctx.outputs.assert(Constants.Epoch)
+            ),
+            syndicated = BigInt(envelope.synd_total),
+            // A relay's LIQ_YIELD item may share the envelope; `released` includes its yield.
+            released = BigInt(envelope.released),
+            // The whole bond: the syndication plus yield, rounded up to the bond increment.
+            forfeit = SyndicationScenario.coveredOf(
+              syndicated + BigInt(envelope.yield_total)
             )
           Assert.ok(
             matchesProtoEnum(
@@ -347,23 +360,24 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
               SysioSyndEnvelopeState.INVALID
             )
           )
-          Assert.strictEqual(BigInt(envelope.burned), Constants.Amount)
+          Assert.strictEqual(syndicated, Constants.Amount)
+          // The unreleased syndication, then all of `released`, which the forfeit covers.
+          Assert.strictEqual(
+            BigInt(envelope.burned),
+            syndicated - Constants.Burst + released
+          )
           Assert.strictEqual(
             items.reduce((total, item) => total + BigInt(item.remaining), 0n),
             0n
           )
-          Assert.strictEqual(BigInt(envelope.forfeit), Constants.Amount)
+          Assert.strictEqual(BigInt(envelope.forfeit), forfeit)
           Assert.strictEqual(BigInt(request.forfeit_pending), 0n)
           Assert.strictEqual(
-            assetUnits(
-              (
-                await WireSyndicationTool.readShadowStat(
-                  ctx,
-                  SyndicationScenario.Token
-                )
-              ).supply
+            await WireSyndicationTool.readOutstanding(
+              ctx,
+              SyndicationScenario.Token
             ),
-            before.supply
+            before.outstanding
           )
           Assert.strictEqual(
             await SyndicationScenario.readBalance(ctx, Constants.User.account),
@@ -377,15 +391,15 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
               Constants.Bounty +
               SyndicationScenario.feeOf(Constants.Burst, Constants.FeeBps) +
               Constants.Extra +
-              Constants.Amount -
-              Constants.Burst
+              forfeit -
+              released
           )
           Assert.strictEqual(
             await SyndicationScenario.readBalance(
               ctx,
               SyndicationScenario.Bonder
             ),
-            before.bonder - Constants.Amount
+            before.bonder - forfeit
           )
         }
       ),
@@ -421,12 +435,17 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             ctx.outputs.assert(Constants.ClaimError),
             /^$|nothing to claim/
           )
+          // The bonder lost its whole bond, which invalid-accounting verified as the forfeit.
           Assert.strictEqual(
             await SyndicationScenario.readBalance(
               ctx,
               SyndicationScenario.Bonder
             ),
-            ctx.outputs.assert(Constants.Before).bonder - Constants.Amount
+            ctx.outputs.assert(Constants.Before).bonder -
+              BigInt(
+                (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
+                  .forfeit
+              )
           )
         }
       )
@@ -568,14 +587,10 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
           await pollUntil(
             "probe wallet settlement",
             async () =>
-              BigInt(
-                (
-                  await SyndicationScenario.readEnvelope(
-                    ctx,
-                    Constants.ProbeEpoch
-                  )
-                ).released
-              ) >= Constants.ProbeAmount &&
+              (await SyndicationScenario.readSyndicationReleased(
+                ctx,
+                Constants.ProbeEpoch
+              )) >= Constants.ProbeAmount &&
               (await SyndicationScenario.readBalance(
                 ctx,
                 Constants.User.account

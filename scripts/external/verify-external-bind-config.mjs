@@ -31,6 +31,25 @@
  *                config), so the fleet dials itself over loopback-equivalent DNS
  *                and dials `anvil` / `solana` by their aliases.
  *
+ * Epochs are depot-paced: a chain advances only once it has traffic and its
+ * minimum duration has passed, so a resumed cluster with nothing queued never
+ * advances by itself. The default (outposts-in) epoch gate therefore gives every
+ * idle outpost chain still in the epoch it was in at the gate's first reading
+ * traffic — one `sysio.epoch::notetraffic` (traffic since now) per such chain,
+ * pushed by `clio` in the depot container —
+ * and passes once EACH chain's `sysio.msgch::outpcons` records a winner past the
+ * epoch that chain was in at the gate's first reading: the depot shipped each
+ * outpost an envelope built after the relaunch and the outpost's reply decided
+ * it (see `depot-epoch-gate.mjs`).
+ *
+ * The epoch gate WRITES, so it needs the depot wallet to sign: `notetraffic` is
+ * declared by `sysio.msgch@active`, whose authority is `sysio@active`, and the
+ * push is signed through the kiod wallet `wire-cluster-tool run` unlocked inside
+ * the depot container. That wallet must hold the key behind `sysio@active` — the
+ * cluster's initial key on a cluster `create` made locally. A cluster whose
+ * governance was handed off has no such key in its wallet; verify it with
+ * `--exclude-outposts` (the head gate, which writes nothing).
+ *
  * Why external-outpost mode: `ClusterManager.run` only SKIPS spawning a local
  * anvil/solana (and only skips the OPP epoch-advance gate, gating success on
  * head-block advance instead) when `cluster-config.json.externalOutposts != null`.
@@ -59,6 +78,9 @@ import Fs from "node:fs"
 import Os from "node:os"
 import { argv, chalk, echo, path, sleep, $ } from "zx"
 
+import { chainEpochDurations } from "../common/epoch-state.mjs"
+import { describeDepotEpoch, keepDepotChainsDue, readDepotEpoch } from "./depot-epoch-gate.mjs"
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -83,7 +105,8 @@ const DefaultImageTag = "wire-external-outposts:latest"
 const DefaultHeadAdvanceBlocks = 2
 /** Default budget (seconds) for the depot to come up AND the gate to pass —
  *  sized for the image build + solana warmup + the ~270s a resumed cluster can
- *  need to restart OPP circulation before `current_epoch_index` advances. */
+ *  need, from the traffic the gate injects, to restart OPP
+ *  circulation before every chain decides an epoch past its first reading. */
 const DefaultStartupTimeoutSeconds = 600
 /** Seconds between head-block polls. */
 const PollIntervalSeconds = 5
@@ -203,8 +226,9 @@ const startupTimeoutSeconds = numberFlag("startup-timeout-seconds", DefaultStart
 const imageTag = argv["image-tag"] != null ? String(argv["image-tag"]) : DefaultImageTag
 const keepUp = argv["keep-up"] === true
 // Default: outposts IN — load the cloned outpost state so OPP circulates and the
-// gate is EPOCH ADVANCE. `--exclude-outposts` opts out to fresh chains + a depot
-// HEAD-BLOCK gate. Operators are ALWAYS included either way.
+// gate is EPOCH ADVANCE, with notetraffic keeping every idle chain due.
+// `--exclude-outposts` opts out to fresh chains + a depot HEAD-BLOCK gate.
+// Operators are ALWAYS included either way.
 const excludeOutposts = argv["exclude-outposts"] === true
 
 // Validate the external cluster directory + its required files.
@@ -224,9 +248,24 @@ assertExists(
 // create-external-config wrote into cluster-config.json (`ClusterConfig.bind`) —
 // the SAME addresses/ports the depot itself dials. That is the single source of
 // truth; the script never reads a separate bind file.
-const bindConfig = readJson(clusterConfigFile, "cluster-config.json").bind
+const persistedConfig = readJson(clusterConfigFile, "cluster-config.json")
+const bindConfig = persistedConfig.bind
 if (bindConfig == null) {
   fail(`cluster-config.json has no .bind (ClusterConfig.bind): ${clusterConfigFile}`)
+}
+
+/**
+ * The outpost chains the epoch gate waits on: every chain the cluster config
+ * gives a consensus epoch duration (`ClusterConfig.outpostEpochDurationSec`),
+ * each running its own epoch. The gate reads null until every one of them has
+ * an `epochstate` row, so a chain that never started cannot pass it.
+ */
+const expectedChains = Object.keys(chainEpochDurations(persistedConfig))
+if (!excludeOutposts && expectedChains.length === 0) {
+  fail(
+    `cluster-config.json names no outpost chain (ClusterConfig.outpostEpochDurationSec): ${clusterConfigFile} — ` +
+      "the epoch gate cannot tell which chains must advance; re-run create-external-config, or pass --exclude-outposts"
+  )
 }
 for (const daemon of ["kiod", "anvil"]) {
   const entry = bindConfig[daemon]
@@ -584,25 +623,75 @@ async function readDepotHead(composeFile) {
 }
 
 /**
- * Read the depot's `current_epoch_index` via `clio` inside the depot container.
- * v6 promoted `sysio.epoch::epochstate` to a KV table — the fields live under
- * `.value` (see cluster-state-active-probing.md).
+ * Run `clio` INSIDE the depot container against the depot producer (dialing the
+ * nodeop alias, which resolves to the container itself) — the runner
+ * `depot-epoch-gate.mjs` reads and pushes through. Never throws on a non-zero exit.
  * @param {string} composeFile the generated compose file path.
- * @return {Promise<number|null>} current_epoch_index, or null when unreachable.
+ * @return {import("./depot-epoch-gate.mjs").DepotClio} the runner.
  */
-async function readDepotEpoch(composeFile) {
-  try {
-    const result = await $({
+function depotClio(composeFile) {
+  return args =>
+    $({
       nothrow: true
-    })`docker compose -f ${composeFile} -p ${projectName} exec -T depot ${containerClio} -u http://${depotIp}:${producerHttpPort} get table sysio.epoch epochstate -S sysio.epoch -l 1`.timeout(
+    })`docker compose -f ${composeFile} -p ${projectName} exec -T depot ${containerClio} -u http://${depotIp}:${producerHttpPort} ${args}`.timeout(
       ClioProbeTimeout
     )
-    if (result.exitCode !== 0) return null
-    const row = JSON.parse(result.stdout).rows?.[0]
-    const index = row?.value?.current_epoch_index ?? row?.current_epoch_index
-    return typeof index === "number" ? index : null
-  } catch {
-    return null
+}
+
+/** The depot kiod wallet `wire-cluster-tool run` unlocked: it signs the epoch gate's traffic. */
+const depotWalletUrl = `http://${bindConfig.kiod.address}:${bindConfig.kiod.port}`
+
+/**
+ * One gate reading: whether the gate passed, its log line, and a `keepDue` the
+ * gate calls only while the reading leaves it unsatisfied.
+ * @typedef {{ passed: boolean, summary: string, keepDue: () => Promise<unknown> }} GateReading
+ */
+
+/**
+ * The epoch gate's baseline: each outpost chain's epoch index at the gate's
+ * first complete reading, the epoch it must decide past.
+ */
+let epochBaseline = null
+
+/**
+ * One epoch-gate reading ({@link readDepotEpoch}): it passes once EACH chain's
+ * `outpcons` records a winner past its baseline, and its `keepDue` gives the
+ * waiting chains still at or below their baseline and idle in that same snapshot
+ * traffic ({@link keepDepotChainsDue}).
+ * The first complete reading sets {@link epochBaseline}.
+ * @param {string} composeFile the generated compose file path.
+ * @return {Promise<GateReading | null>} the reading, or null while the depot is
+ *   unreachable or a chain has no `epochstate` row.
+ */
+async function readEpochGate(composeFile) {
+  const clio = depotClio(composeFile),
+    reading = await readDepotEpoch(clio, expectedChains, epochBaseline)
+  if (reading == null) return null
+  epochBaseline = reading.baseline
+  return {
+    passed: reading.passed,
+    summary: describeDepotEpoch(reading),
+    keepDue: () => keepDepotChainsDue(clio, reading.idleChains, depotWalletUrl)
+  }
+}
+
+/** The head gate's first answered head block: its advance counts from it. */
+let firstHead = null
+
+/**
+ * One head-gate reading ({@link readDepotHead}): it passes once the head is
+ * `--head-advance-blocks` past the first answered one. The head gate never writes.
+ * @param {string} composeFile the generated compose file path.
+ * @return {Promise<GateReading | null>} the reading, or null while the depot is unreachable.
+ */
+async function readHeadGate(composeFile) {
+  const head = await readDepotHead(composeFile)
+  if (head == null) return null
+  firstHead ??= head
+  return {
+    passed: head - firstHead >= headAdvanceBlocks,
+    summary: `head=${head} (+${head - firstHead} since first ${firstHead})`,
+    keepDue: async () => []
   }
 }
 
@@ -639,17 +728,17 @@ async function dumpDiagnostics(composeFile) {
 // Main
 // ---------------------------------------------------------------------------
 
-// The success gate: EPOCH ADVANCE by default (outposts loaded → OPP circulates),
-// or depot HEAD BLOCKS under --exclude-outposts.
+// The success gate: EPOCH consensus on every outpost chain by default (outposts loaded, every idle
+// chain still waiting given traffic → OPP circulates), or depot HEAD BLOCKS under --exclude-outposts.
 const gate = excludeOutposts
-  ? { name: "head", unit: "blocks", threshold: headAdvanceBlocks, read: readDepotHead }
-  : { name: "epoch", unit: "epochs", threshold: 1, read: readDepotEpoch }
+  ? { name: "head", condition: `advances >= ${headAdvanceBlocks} blocks`, read: readHeadGate }
+  : { name: "epoch", condition: "each outpost chain decides an epoch past its first reading", read: readEpochGate }
 
 echo(chalk.bold.green(`\nVerifying external cluster in Docker: ${clusterName}`))
 echo(`  cluster-path:  ${clusterPath}`)
 echo(`  build-path:    ${buildPath}`)
 echo(`  static IPs:    depot=${depotIp} anvil=${anvilIp} solana=${solanaIp} (subnet ${networkSubnet})`)
-echo(`  success gate:  ${gate.name} advances >= ${gate.threshold} ${gate.unit} within ${startupTimeoutSeconds}s`)
+echo(`  success gate:  ${gate.name}: ${gate.condition} within ${startupTimeoutSeconds}s`)
 
 // Docker preflight.
 try {
@@ -674,38 +763,37 @@ try {
   echo(chalk.bold("\nBuilding image + starting stack (docker compose up -d --build)..."))
   await $({ verbose: true })`docker compose -f ${composeFile} -p ${projectName} up -d --build`
 
-  echo(chalk.bold(`\nWaiting for the depot to advance ${gate.name} (>= ${gate.threshold} ${gate.unit})...`))
+  echo(chalk.bold(`\nWaiting for the depot ${gate.name} gate (${gate.condition})...`))
   const deadline = Date.now() + startupTimeoutSeconds * 1000
-  let first = null
   let latest = null
   while (Date.now() < deadline) {
     await sleep(PollIntervalSeconds * 1000)
-    const value = await gate.read(composeFile)
+    const reading = await gate.read(composeFile)
     const elapsed = Math.round((Date.now() - (deadline - startupTimeoutSeconds * 1000)) / 1000)
-    if (value == null) {
+    if (reading == null) {
       echo(chalk.dim(`  t=${elapsed}s  depot ${gate.name} not answering yet...`))
       continue
     }
-    if (first == null) first = value
-    latest = value
-    const advance = value - first
-    echo(`  t=${elapsed}s  ${gate.name}=${value}  (+${advance} since first ${first})`)
-    if (advance >= gate.threshold) {
+    latest = reading
+    echo(`  t=${elapsed}s  ${gate.name}: ${reading.summary}`)
+    if (reading.passed) {
       passed = true
       echo(
         chalk.bold.green(
-          `\nPASS — depot ${gate.name} advanced ${advance} ${gate.unit} (${first} -> ${latest}) against containerized anvil+solana.`
+          `\nPASS — depot ${gate.name} gate met (${reading.summary}) against containerized anvil+solana.`
         )
       )
       break
     }
+    // Unsatisfied on this reading: keep the chains it saw waiting and idle due (epoch gate only).
+    await reading.keepDue()
   }
 
   if (!passed) {
     echo(
       chalk.bold.red(
-        `\nFAIL — ${gate.name} did not advance >= ${gate.threshold} ${gate.unit} within ${startupTimeoutSeconds}s` +
-          (first == null ? ` (depot never answered clio for ${gate.name})` : ` (first=${first}, latest=${latest})`)
+        `\nFAIL — ${gate.name} gate (${gate.condition}) not met within ${startupTimeoutSeconds}s` +
+          (latest == null ? ` (depot never answered clio for ${gate.name})` : ` (latest: ${latest.summary})`)
       )
     )
     await dumpDiagnostics(composeFile)

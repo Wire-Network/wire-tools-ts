@@ -1,6 +1,7 @@
 import { SysioContracts } from "@wireio/sdk-core"
+import { createUniformOutpostEpochDurations } from "@wireio/cluster-tool-shared"
 
-import { ProtocolTiming } from "@wireio/cluster-tool/Constants"
+import { Constants, ProtocolTiming } from "@wireio/cluster-tool/Constants"
 import {
   ClusterBuild,
   ClusterBuildContext,
@@ -39,6 +40,8 @@ const Solana = "SOLANA",
   Liqeth = "LIQETH",
   Bonder = "bonder.a",
   RequestId = FixtureRequestId,
+  /** The consensus epoch duration the bootstrap pair rows are sized for here (s). */
+  EpochDurationSec = 60,
   signal = new AbortController().signal
 
 /**
@@ -91,10 +94,24 @@ function newBuild(): ClusterBuild {
 
 afterEach(() => jest.restoreAllMocks())
 
+describe("WireSyndicationTool — fee arithmetic", () => {
+  it("BasisPoints is the canonical Constants.BasisPoints, the denominator feeOf floors by", () => {
+    expect(WireSyndicationTool.BasisPoints).toBe(Constants.BasisPoints)
+    // 1 bps of one basis-point denominator is exactly 1; one base unit less floors to 0.
+    expect(WireSyndicationTool.feeOf(Constants.BasisPoints, 1)).toBe(1n)
+    expect(WireSyndicationTool.feeOf(Constants.BasisPoints - 1n, 1)).toBe(0n)
+  })
+})
+
 describe("WireSyndicationTool — sysio.synd reads", () => {
   it("derives a floored fee plus flat charge from the live pair, including a changed charge", async () => {
     const { ctx, clients } = stubbedContext(),
-      config = Steps.registry.SyndicationConfigRegistrations.find(row => row.token_code === Liqsol)
+      config = Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      ).find(
+        row => row.token_code === Liqsol
+      )
     serve(clients.liq.tables.stat, [stat("2.000000001 LIQSOL")])
     const query = jest.spyOn(clients.synd.tables.syndconfig, "query")
       .mockResolvedValue({ rows: [config], more: false })
@@ -172,10 +189,60 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
     expect(rows.map(row => row.id)).toEqual([2, 3])
   })
 
+  describe("remainingOf and syndicationReleasedOf", () => {
+    const syndicated = 1_000_000_000n,
+      /** An item of the envelope, still holding `remaining`. */
+      held = (
+        kind: SysioContracts.SysioSyndItemRowType["kind"],
+        remaining: bigint
+      ): SysioContracts.SysioSyndItemRowType => ({
+        id: 1,
+        chain_code: Solana,
+        token_code: Liqsol,
+        epoch_index: 4,
+        kind,
+        chain_kind: SysioSyndChainkind.CHAIN_KIND_SVM,
+        pubkey: "ab".repeat(32),
+        amount: remaining.toString(),
+        remaining: remaining.toString(),
+        position: { index_checkpoint: "0", owed_wire: 0 }
+      }),
+      /** An envelope that released `released` and carries `yieldTotal` of yield. */
+      released = (released: bigint, yieldTotal: bigint) => ({
+        ...envelope(Solana, Liqsol, 4, SysioSyndEnvelopeState.RELEASABLE),
+        released: released.toString(),
+        yield_total: yieldTotal.toString()
+      }),
+      // A syndication's unreleased remainder is never yield, whatever it holds.
+      pending = held(SysioSyndItemKind.SYNDICATION, 7n)
+
+    it.each([
+      ["syndications", SysioSyndItemKind.SYNDICATION, [pending, held("SYNDICATION", 5n), held("YIELD", 1n)], 12n],
+      ["yield", SysioSyndItemKind.YIELD, [pending, held("SYNDICATION", 5n), held(SysioSyndItemKind.YIELD, 1n)], 1n],
+      ["yield beside syndications alone", SysioSyndItemKind.YIELD, [pending], 0n],
+      ["syndications of no items", SysioSyndItemKind.SYNDICATION, [], 0n]
+    ])("remainingOf sums what the %s still hold, by value or by name", (_label, kind, items, expected) => {
+      expect(WireSyndicationTool.remainingOf(items, kind)).toBe(expected)
+    })
+
+    it.each([
+      ["no yield", released(syndicated, 0n), [pending]],
+      // A released yield item is erased, its whole amount in `released`.
+      ["a released 1-lamport yield", released(syndicated + 1n, 1n), [pending]],
+      // A held yield item is not in `released`; the chain may spell its kind by name.
+      ["a held 1-lamport yield", released(syndicated, 1n), [pending, held("YIELD", 1n)]]
+    ])("counts only the syndications' release: %s", (_label, row, items) => {
+      expect(WireSyndicationTool.syndicationReleasedOf(row, items)).toBe(syndicated)
+    })
+  })
+
   it("readLedger and readSyndicationConfig find the pair's row", async () => {
     const { ctx, clients } = stubbedContext(),
       config: SysioContracts.SysioSyndSyndConfigType = {
-        ...Steps.registry.SyndicationConfigRegistrations[1]
+        ...Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[1]
       }
     serve(clients.synd.tables.ledger, [
       {
@@ -187,7 +254,10 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
       }
     ])
     serve(clients.synd.tables.syndconfig, [
-      Steps.registry.SyndicationConfigRegistrations[0],
+      Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[0],
       config
     ])
     expect(
@@ -209,14 +279,14 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
         token_code: Liqsol,
         direction: "SYNDICATION",
         level: 10,
-        last_epoch: 4
+        last_refill: "2026-01-01T00:00:04"
       },
       {
         chain_code: Solana,
         token_code: Liqsol,
         direction: SysioSyndBucketDirection.DESYNDICATION,
         level: 20,
-        last_epoch: 4
+        last_refill: "2026-01-01T00:00:04"
       }
     ])
     const syndication = await WireSyndicationTool.readBucket(

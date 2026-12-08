@@ -1,5 +1,6 @@
 import Assert from "node:assert"
 import {
+  OutpostChainCodenames,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
   type ClusterConfig,
@@ -13,12 +14,16 @@ import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { WireClient } from "../clients/wire/WireClient.js"
 import { Constants, ProtocolTiming } from "../Constants.js"
 import { EthereumWallet } from "../clients/ethereum/EthereumWallet.js"
-import { BatchOperatorSchedule } from "../config/BatchOperatorSchedule.js"
+import {
+  BatchOperatorSchedule,
+  FixedScheduleGroups
+} from "../config/BatchOperatorSchedule.js"
+import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { DaemonConfig } from "../config/DaemonConfig.js"
 import { NodeConfig, NodeRole, producerName } from "../config/NodeConfig.js"
 import { WireLcoImportTool } from "../tools/wire/WireLcoImportTool.js"
 import { formatWireAsset } from "../tools/wire/WireUserTool.js"
-import { pollUntil, verifyStep } from "./StepTools.js"
+import { verifyStep } from "./StepTools.js"
 import type { ClusterBuildOptions } from "../config/ClusterBuildOptions.js"
 
 import { Report } from "../report/Report.js"
@@ -40,14 +45,6 @@ const log = getLogger(__filename)
 const { SysioContractName, SysioContractAccount } = SysioContracts
 const { DeployMode } = ContractSteps
 const { Actor } = Report
-
-/**
- * Epoch index the LOCAL bootstrap gate waits for. `sysio.msgch::bootstrap`
- * takes the chain 0 → 1 inline, so reaching 2 is the first index that can only
- * come from `sysio.epoch::advance` firing on its own cadence — i.e. the depot
- * is circulating epochs, not merely bootstrapped.
- */
-const EpochAdvanceTargetIndex = 2
 
 /** The initial SYS supply + per-producer grant (core resource token). */
 const InitialSysSupply = "1000000000.0000 SYS"
@@ -90,8 +87,18 @@ const NodeStartConcurrency = 4
 const EnvelopeLogRetentionEpochs = 10
 /** Dev-default `terminate_max_consecutive_misses` (per-flow overridable via ClusterConfig). */
 const DefaultTerminateMaxConsecutiveMisses = 5
-/** Dev-default `terminate_max_pct_misses_24h` (per-flow overridable via ClusterConfig). */
+/**
+ * Dev-default `terminate_max_pct_misses_24h` (per-flow overridable via ClusterConfig); at most
+ * {@link ClusterBuildDefaults.MaxTerminateMaxPercentMisses24h}.
+ */
 const DefaultTerminateMaxPercentMisses24h = 5
+/**
+ * Dev-default `terminate_min_pct_samples` (per-flow overridable via ClusterConfig): the duty epochs
+ * a chain membership holds before the percent rail applies — the contract's
+ * `DEFAULT_TERMINATE_MIN_PCT_SAMPLES`, at which one early miss stays at the 5 % threshold rather
+ * than above it. At most {@link ClusterBuildDefaults.MaxTerminateMinimumPercentSamples}.
+ */
+const DefaultTerminateMinimumPercentSamples = 20
 /** Dev-default `terminate_window_ms` — 24h (per-flow overridable via ClusterConfig). */
 const DefaultTerminateWindowMs = 24 * 60 * 60 * 1000
 /**
@@ -139,6 +146,24 @@ const BatchOperatorEthereumFundingWei = 10n * WeiPerEther
  * through {@link create}.
  */
 export namespace ClusterBuildDefaults {
+  /**
+   * The highest `terminate_max_pct_misses_24h` `sysio.opreg::setconfig` accepts — the
+   * contract's `MAX_TERMINATE_MAX_PCT_MISSES_24H`. A flow that observes membership rather than
+   * eviction sets it, so a missed seat while an operator's daemon syncs does not evict it; the
+   * dev default is {@link DefaultTerminateMaxPercentMisses24h}. It mirrors the contract: a
+   * higher value is refused by `setconfig`.
+   */
+  export const MaxTerminateMaxPercentMisses24h = 99
+
+  /**
+   * The highest `terminate_min_pct_samples` `sysio.opreg::setconfig` accepts — the contract's
+   * `MAX_TERMINATE_MIN_PCT_SAMPLES`. A flow that must not evict an operator by its miss rate
+   * sets it, so the percent rail waits for the longest sample; the dev default is
+   * {@link DefaultTerminateMinimumPercentSamples}. It mirrors the contract: a higher value is
+   * refused by `setconfig`.
+   */
+  export const MaxTerminateMinimumPercentSamples = 100
+
   /**
    * How a caller composes the bootstrap: the run's context, which create-only
    * phases join it, and which create-only options are merged into the caller's
@@ -244,8 +269,8 @@ export namespace ClusterBuildDefaults {
     launchSolanaOutpost: CreateOptions<C>["launchSolanaOutpost"]
   ): void {
     const config = cluster.context.config,
-      // Each delegate's key: the caller's, or the cluster's initial key when none was named.
-      { judgePublicKey, panicPublicKey, initialKey } = config,
+      // The caller's delegate keys; each account's step resolves its key when it runs.
+      { judgePublicKey, panicPublicKey } = config,
       producers = range(config.producerCount).map(index => producerName(index)),
       batchOperators = Constants.batchOperatorLabels(config.batchOperatorCount),
       plannedNodes = NodeConfig.plan(config),
@@ -297,6 +322,8 @@ export namespace ClusterBuildDefaults {
         : WireLcoImportTool.planClaimTotal(lcoImportPlan),
       dexEarmark
     )
+    // Before anything runs: `configure-opreg` would refuse the pair only after the cluster is up.
+    assertTerminationWindow(config)
     if (lcoImportPlan != null && isExternalOutpost) {
       WireLcoImportTool.assertRealData(lcoImportPlan)
       WireLcoImportTool.assertExportOutposts(
@@ -751,12 +778,23 @@ export namespace ClusterBuildDefaults {
       "OPPConfig",
       "Configure sysio.epoch"
     ).push(
-      Steps.contracts.sysio.epoch.planSetconfig<C>(
+      ...OutpostChainCodenames.map(chain =>
+        Steps.contracts.sysio.epoch.planSetconfig<C>(
+          Actor.Sysio,
+          `configure-epoch-${chain.toLowerCase()}`,
+          `set the ${chain} consensus epoch config: ${config.outpostEpochDurationSec[chain]}s epochs`,
+          {},
+          epochConfig(config, chain)
+        )
+      ),
+      // Before `init-t5` and `msgch::bootstrap`, which both read the economic clock.
+      Steps.contracts.sysio.epoch.planSeteconomy<C>(
         Actor.Sysio,
-        "configure-epoch",
-        "set the global epoch config",
+        "configure-economy",
+        `set the economic clock: ${config.economicEpochDurationSec}s epochs from ${config.economicStartTime ?? "the chain head"}`,
         {},
-        epochConfig(config)
+        config.economicEpochDurationSec,
+        config.economicStartTime
       )
     )
     // The opreg half of genesis-producer registration — deferred to here because sysio.opreg is
@@ -857,7 +895,7 @@ export namespace ClusterBuildDefaults {
       Steps.contracts.sysio.system.planInitt5<C>(
         Actor.Sysio,
         "init-t5",
-        "seed t5_state at chain head time",
+        "seed t5_state from the economic clock",
         {}
       )
     )
@@ -912,6 +950,29 @@ export namespace ClusterBuildDefaults {
       )
     )
 
+    // ── the delegate accounts' KMS keys ──
+    // Adopted or created in KMS, each in its own reported step, for every delegate the
+    // caller named no key for on a cluster with KMS settings; the account steps below
+    // read them from the key store.
+    const custodiedDelegates = ClusterConfigProvider.custodiedDelegateAccounts(config)
+    if (custodiedDelegates.length > 0) {
+      ClusterBuildPhase.create<C>(
+        prerequisites,
+        "DelegateKeys",
+        "Adopt or create the delegate accounts' K1 keys in KMS"
+      ).push(
+        ...custodiedDelegates.map(account =>
+          Steps.keys.planAdoptOrCreateDelegateKey<C>(
+            Actor.Sysio,
+            `adopt-or-create-${account}-key`,
+            `adopt or create ${account}'s K1 key in KMS, signed only by its configured signer`,
+            {},
+            account
+          )
+        )
+      )
+    }
+
     // ── the depot's emergency stop ──
     // Provision the panic delegate, under the configured key, before referencing it in
     // native authorities. Arm both action links before traffic; privileged sysio.synd
@@ -921,14 +982,14 @@ export namespace ClusterBuildDefaults {
       "PanicAccount",
       "Create the sysio.andon panic account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-panic-account",
         `create ${Constants.PANIC_ACCOUNT}, the account that may pull and clear the cord`,
         {},
         Constants.PANIC_ACCOUNT,
         PanicAccountWireFunding,
-        panicPublicKey ?? initialKey
+        panicPublicKey
       )
     )
     ClusterBuildPhase.create<C>(
@@ -965,14 +1026,14 @@ export namespace ClusterBuildDefaults {
       "JudgeAccount",
       "Create the sysio.bond judge account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-judge-account",
         `create ${Constants.JUDGE_ACCOUNT}, the account that may rule a bond request`,
         {},
         Constants.JUDGE_ACCOUNT,
         JudgeAccountWireFunding,
-        judgePublicKey ?? initialKey
+        judgePublicKey
       )
     )
     ClusterBuildPhase.create<C>(
@@ -1205,12 +1266,14 @@ export namespace ClusterBuildDefaults {
     // Underwriting and syndication: sysio.bond's hold bond, each shadow pair's
     // sysio.synd rules, and the verify of the syndication preconditions. A pair with
     // no syndconfig row releases nothing, so a real depot configures it too —
-    // unconditional.
+    // unconditional. A pair's buckets refill one burst per consensus epoch of its chain.
     Steps.registry.planSyndicationConfig<C>(
       prerequisites,
       "SyndicationConfig",
       "Configure sysio.bond + each shadow pair on sysio.synd",
-      {}
+      {},
+      config.outpostEpochDurationSec,
+      config.syndicationChallengeWindowSec
     )
     // The launch-data import of each outpost's frozen export: positions, WIRE claims and the
     // LCO pool. Epoch-zero only (importsynd, regliqpool) and the first mint of each imported
@@ -1387,23 +1450,27 @@ export namespace ClusterBuildDefaults {
     )
 
     // ── first epoch ──
-    // Step ORDER is load-bearing: both roster seeds read the schedule
-    // `schbatchgps` just materialized, and must land before `msgch::bootstrap`
+    // Step ORDER is load-bearing: each roster seed reads the schedule its
+    // chain's `schbatchgps` just materialized from the operators that joined the
+    // chain in their provisioning phase, and must land before `msgch::bootstrap`
     // delivers the first envelope.
     const epochBootstrap = ClusterBuildPhase.create<C>(
       postContractDeployment,
       "EpochBootstrap",
-      "Schedule groups, emit the opreg bootstrap roster, bootstrap epoch 0 → 1"
+      "Schedule each chain's groups, emit the opreg bootstrap roster, bootstrap every chain's epoch 0 → 1"
     ).push(
-      Steps.contracts.sysio.epoch.planSchbatchgps<C>(
-        Actor.Sysio,
-        "schedule-batch-groups",
-        "build the initial batch-operator schedule",
-        {}
+      ...OutpostChainCodenames.map(chain =>
+        Steps.contracts.sysio.epoch.planSchbatchgps<C>(
+          Actor.Sysio,
+          `schedule-batch-groups-${chain.toLowerCase()}`,
+          `build the ${chain} initial batch-operator schedule`,
+          {},
+          { chain_code: chain }
+        )
       ),
-      // Every mode: wire-opreg-bootstrap.json — the bootstrapped roster + the
-      // window schbatchgps just built (groups[k] serves epoch k + 1), emitted
-      // at the earliest point the schedule exists.
+      // Every mode: wire-opreg-bootstrap.json — the bootstrapped roster + each
+      // chain's one group schbatchgps just seated, emitted at the earliest
+      // point the schedules exist.
       Steps.wireOpregBootstrap.planEmit<C>(
         Actor.Sysio,
         "emit-wire-opreg-bootstrap",
@@ -1451,16 +1518,18 @@ export namespace ClusterBuildDefaults {
       Steps.contracts.sysio.msgch.planBootstrap<C>(
         Actor.Sysio,
         "bootstrap-epoch",
-        "bootstrap the first epoch",
+        "bootstrap every outpost chain's first epoch",
         { timeoutMs: 300_000 }
       )
     )
 
-    // Bootstrap success gate. LOCAL mode watches the depot's own epoch advance
-    // past the bootstrap epoch; EXTERNAL mode has no local chain to advance an
-    // epoch on, so it proves the depot is producing blocks (head advance) AND
-    // that the bootstrap actually queued an outbound envelope for every
-    // registered outpost.
+    // Bootstrap success gate. LOCAL mode watches each outpost chain's genesis
+    // epoch become decided: the outpost answered the bootstrap envelope and the
+    // depot accepted its reply, a full OPP round trip that needs no traffic (a
+    // depot-paced chain with none stays in epoch 1). EXTERNAL mode has no local
+    // outpost to answer, so it proves the depot is producing blocks (head
+    // advance) AND that the bootstrap actually queued an outbound envelope for
+    // every registered outpost.
     if (isExternalOutpost) {
       ClusterBuildPhase.create<C>(
         postContractDeployment,
@@ -1507,14 +1576,17 @@ export namespace ClusterBuildDefaults {
     } else {
       ClusterBuildPhase.create<C>(
         postContractDeployment,
-        "EpochAdvance",
-        "Verify the depot advances past the bootstrap epoch"
+        "EpochDecided",
+        "Verify every outpost chain's genesis epoch is decided (an OPP round trip)"
       ).push(
-        verifyStep<C>(
-          Actor.Sysio,
-          "verify-epoch-advance",
-          `sysio.epoch current_epoch_index reaches ${EpochAdvanceTargetIndex}`,
-          runEpochAdvance
+        ...OutpostChainCodenames.map(chain =>
+          Steps.epochAdvance.planAwaitEpochDecided<C>(
+            Actor.Sysio,
+            `verify-epoch-decided-${chain.toLowerCase()}`,
+            `the ${chain} epoch ${Steps.epochAdvance.BootstrapDecidedEpochIndex} is decided`,
+            {},
+            chain
+          )
         )
       )
     }
@@ -1749,58 +1821,6 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
-   * The epoch-advance gate's budget — {@link ProtocolTiming.EpochVerifyEpochCount}
-   * effective-epoch windows, the SAME envelope `ClusterManager.run`'s post-relaunch
-   * liveness check uses (one constant, two call sites; no new literal).
-   *
-   * @param config - The resolved cluster config (its `epochDurationSec`).
-   * @returns The budget in ms.
-   */
-  export function epochAdvanceBudgetMs(config: ClusterConfig): number {
-    return (
-      ProtocolTiming.EpochVerifyEpochCount *
-      ProtocolTiming.effectiveEpochSec(config.epochDurationSec) *
-      ProtocolTiming.MsPerSecond
-    )
-  }
-
-  /**
-   * Named runner — poll `sysio.epoch::epochstate` until the depot has advanced
-   * PAST the bootstrap epoch. `msgch::bootstrap` takes the chain 0 → 1 inline;
-   * reaching {@link EpochAdvanceTargetIndex} proves `sysio.epoch::advance` then
-   * fired on its own cadence, i.e. OPP is circulating and not merely bootstrapped.
-   *
-   * The poll owns the whole budget (no step ceiling), mirroring
-   * `ExternalOutpostSteps.runHeadBlockAdvance` — one owner, so the Report carries
-   * `pollUntil`'s precise timeout message rather than a racing step abort.
-   *
-   * @param ctx - The build context.
-   * @param signal - Abort signal.
-   */
-  export async function runEpochAdvance<C extends ClusterBuildContext>(
-    ctx: C,
-    signal: AbortSignal
-  ): Promise<void> {
-    signal.throwIfAborted()
-    await pollUntil(
-      `sysio.epoch current_epoch_index reaches ${EpochAdvanceTargetIndex}`,
-      async () => {
-        try {
-          const { rows } = await ctx.wire.getEpochState()
-          return (rows[0]?.current_epoch_index ?? 0) >= EpochAdvanceTargetIndex
-        } catch (error) {
-          log.debug(
-            `[cluster] epoch-state read transient: ${error instanceof Error ? error.message : String(error)}`
-          )
-          return false
-        }
-      },
-      epochAdvanceBudgetMs(ctx.config),
-      ProtocolTiming.EpochVerifyPollIntervalMs
-    )
-  }
-
-  /**
    * The bootstrap's emission config with the T5 DEX earmark carved out of `t5_distributable`
    * (`t5_floor` unchanged). Every launch pool's WIRE side leaves the `sysio` treasury, so it
    * must sit outside the distributable pool, or the epoch readiness gate later finds the
@@ -1850,9 +1870,14 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
-   * The `sysio.epoch::setconfig` data, derived from the batch-operator topology.
+   * One outpost chain's `sysio.epoch::setconfig` data: the chain's consensus epoch duration, its
+   * traffic wait and late-delivery window at the contract default (half the minimum,
+   * `EpochContractSteps.DefaultShareOfMinimumSec`), and the chain's one batch-operator group
+   * ({@link FixedScheduleGroups}) sized from the batch-operator topology (every chain is sized
+   * the same, since every bootstrapped batch operator serves every chain).
+   * `batch_operator_minimum_active` is the group size, which `setconfig` requires.
    *
-   * The shape itself comes from {@link BatchOperatorSchedule.resolve} — the ONE
+   * The size itself comes from {@link BatchOperatorSchedule.resolve} — the ONE
    * place it is derived and validated, shared with
    * `ClusterConfigProvider.resolve` so this step can never emit a shape the
    * CLI/flow boundary would have accepted differently (or vice versa).
@@ -1861,26 +1886,60 @@ export namespace ClusterBuildDefaults {
    * without standing up a cluster.
    *
    * @param config - The resolved cluster config (topology + epoch overrides).
-   * @returns The `epoch::setconfig` action data.
+   * @param chain - The outpost chain the config is for.
+   * @returns The chain's `epoch::setconfig` action data.
    * @throws If the resulting group shape violates the spec.
    */
   export function epochConfig(
-    config: ClusterConfig
+    config: ClusterConfig,
+    chain: Constants.OutpostChainCodename
   ): SysioContracts.SysioEpochSetconfigAction {
-    const { operatorsPerEpoch, batchOpGroups, batchOperatorMinimumActive } =
-      BatchOperatorSchedule.resolve({
-        batchOperatorCount: config.batchOperatorCount,
-        operatorsPerEpoch: config.operatorsPerEpoch,
-        batchOpGroups: config.batchOpGroups
-      })
+    const { operatorsPerEpoch } = BatchOperatorSchedule.resolve({
+      batchOperatorCount: config.batchOperatorCount,
+      operatorsPerEpoch: config.operatorsPerEpoch
+    })
     return {
-      epoch_duration_sec: config.epochDurationSec,
+      chain_code: chain,
+      epoch_duration_sec: config.outpostEpochDurationSec[chain],
+      traffic_wait_sec: Steps.contracts.sysio.epoch.DefaultShareOfMinimumSec,
+      late_window_sec: Steps.contracts.sysio.epoch.DefaultShareOfMinimumSec,
       operators_per_epoch: operatorsPerEpoch,
-      batch_operator_minimum_active: batchOperatorMinimumActive,
-      batch_op_groups: batchOpGroups,
+      batch_operator_minimum_active: operatorsPerEpoch,
+      batch_op_groups: FixedScheduleGroups,
       epoch_retention_envelope_log_count:
         config.epochRetentionEnvelopeLogCount ?? EnvelopeLogRetentionEpochs
     }
+  }
+
+  /**
+   * Assert the `sysio.opreg::setconfig` window this bootstrap installs holds the percent rail's sample
+   * at every outpost chain's `sysio.epoch::setconfig` schedule, the rule both setters enforce. A
+   * seated batch operator is on duty every epoch (a chain runs one group), each at least
+   * `epoch_duration_sec` long, so the window holds at most `terminate_window_ms` over that duration
+   * duties; they must reach `terminate_min_pct_samples`. The consecutive rail counts missed duty
+   * epochs whatever their age, so it puts no bound on the window.
+   *
+   * Exported (a pure value helper, not a Step) so the rule is unit-testable without standing up a
+   * cluster.
+   *
+   * @param config - The resolved cluster config (topology, epoch and termination overrides).
+   * @throws If a chain's schedule leaves the window short of the percent rail's sample.
+   */
+  export function assertTerminationWindow(config: ClusterConfig): void {
+    const {
+      terminate_window_ms: windowMs,
+      terminate_min_pct_samples: minimumPercentSamples
+    } = operatorRegistryConfig(config)
+    OutpostChainCodenames.forEach(chain => {
+      const { epoch_duration_sec: epochDurationSec } = epochConfig(config, chain),
+        dutyIntervalMs = epochDurationSec * ProtocolTiming.MsPerSecond,
+        duties = Math.floor(Number(windowMs) / dutyIntervalMs),
+        schedule = `the ${chain} schedule (${epochDurationSec} s epochs)`
+      Assert.ok(
+        duties >= minimumPercentSamples,
+        `ClusterBuildDefaults: terminate_window_ms ${windowMs} holds ${duties} duty epochs of ${schedule}, fewer than terminate_min_pct_samples (${minimumPercentSamples})`
+      )
+    })
   }
 
   /**
@@ -1927,6 +1986,9 @@ export namespace ClusterBuildDefaults {
       terminate_max_pct_misses_24h:
         config.terminateMaxPercentMisses24h ??
         DefaultTerminateMaxPercentMisses24h,
+      terminate_min_pct_samples:
+        config.terminateMinimumPercentSamples ??
+        DefaultTerminateMinimumPercentSamples,
       terminate_window_ms: config.terminateWindowMs ?? DefaultTerminateWindowMs,
       req_prod_collat: config.requiredProducerCollateral.map(toChainMinBond),
       req_batchop_collat:

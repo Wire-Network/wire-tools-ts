@@ -1,53 +1,333 @@
 import Assert from "node:assert"
+import { isDeepStrictEqual } from "node:util"
 
-import { SysioContracts } from "@wireio/sdk-core"
+import { ABICache, SysioContracts } from "@wireio/sdk-core"
 import {
   assetUnits,
   ClusterBuildPhase,
+  matchesProtoEnum,
   ProtocolTiming,
   Report,
   SolanaLiqSyndicationTool,
   Steps,
   SyndicationScenario,
   WireSyndicationTool,
+  mapSeries,
+  pollFor,
   pollUntil,
+  slugValue,
   verifyStep,
+  WireClient,
   type ClusterBuild,
   type ClusterBuildContext,
   type ClusterBuildOptions
 } from "@wireio/cluster-tool"
+import type { BurstRelease } from "./outputs/index.js"
 import { SyndicationRateLimitScenarioConstants as Constants } from "./SyndicationRateLimitScenarioConstants.js"
 import { SyndicationRateLimitSteps } from "./steps/index.js"
 
 const { Actor } = Report,
-  { SysioSyndBucketDirection, SysioContractName } = SysioContracts
+  { SysioSyndBucketDirection, SysioSyndItemKind, SysioContractName, SysioContractAccount } =
+    SysioContracts
 
-/** Wait for a new epoch so consecutive confirmed writes have a full epoch to execute. */
-async function waitNewEpoch(ctx: ClusterBuildContext): Promise<void> {
-  const before = await SyndicationScenario.readEpoch(ctx)
-  await pollUntil(
-    "next consensus epoch",
-    async () => (await SyndicationScenario.readEpoch(ctx)) > before,
+/**
+ * Wait until the syndication's chain is decided and idle (`EpochAdvanceSteps.awaitDecidedAndIdle`),
+ * so both Solana writes that follow share one outpost envelope. The outpost answers a depot
+ * envelope only after the advance that ships it, so a wait for a new epoch returns before that
+ * answer and the two writes could straddle it. Once the current epoch is decided the outpost has
+ * answered, and it emits its next envelope only on the depot's next one, which needs traffic and
+ * then at least the chain's traffic wait (half its minimum) from it: both writes land first, and
+ * the relays' report of the outpost's backlog to the depot (`sysio.msgch::reportqueue`), made only
+ * after the first write, gives the chain that traffic.
+ *
+ * @param ctx - The build context.
+ * @param signal - Abort signal.
+ */
+export async function waitDecidedAndIdle(ctx: ClusterBuildContext, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  await Steps.epochAdvance.awaitDecidedAndIdle(ctx, SyndicationScenario.Chain, SyndicationScenario.PollMs)
+}
+
+/** Whole seconds between two bucket ticks — the span tick_bucket refills by. */
+function elapsedSeconds(
+  previous: SysioContracts.SysioSyndBucketRowType["last_refill"],
+  current: SysioContracts.SysioSyndBucketRowType["last_refill"]
+): bigint {
+  return BigInt(
+    (WireClient.chainTimeMs(current) - WireClient.chainTimeMs(previous)) /
+      ProtocolTiming.MsPerSecond
+  )
+}
+
+/** tick_bucket's capacity: `level` refilled for `elapsed` seconds, capped at the burst. */
+function refilled(level: bigint, elapsed: bigint): bigint {
+  const capacity = level + Constants.Refill * elapsed
+  return capacity < Constants.Burst ? capacity : Constants.Burst
+}
+
+/** The gross a traced transaction released from the pair, over every item. */
+function grossOf(release: BurstRelease): bigint {
+  return release.receipts.reduce(
+    (sum, receipt) => sum + BigInt(receipt.gross),
+    0n
+  )
+}
+
+/** The burst bucket and what the envelope released to its syndications, as a release left them. */
+interface BurstState {
+  /** Bucket level. */
+  readonly level: bigint
+  /** Bucket tick. */
+  readonly lastRefill: SysioContracts.SysioSyndBucketRowType["last_refill"]
+  /** Cumulative amount released to the envelope's syndications. */
+  readonly released: bigint
+}
+
+/**
+ * The burst bucket, what the envelope released to its syndications and both users' balances, read from one
+ * chain state.
+ */
+interface BurstSnapshot {
+  /** The pair's syndication bucket. */
+  readonly bucket: SysioContracts.SysioSyndBucketRowType
+  /**
+   * Cumulative amount released to the envelope's syndications: a yield item sharing the envelope releases
+   * into `released` with no `logrelease` and no bucket tick, so it is excluded.
+   */
+  readonly released: bigint
+  /** A's liquid shadow. */
+  readonly balanceA: bigint
+  /** B's liquid shadow. */
+  readonly balanceB: bigint
+}
+
+/**
+ * Read a {@link BurstSnapshot}. Every syndication release ticks the bucket and changes its row, so the bucket
+ * is read again last and the snapshot taken only when it is unchanged; otherwise the reads are repeated. A
+ * yield release ticks nothing, and the syndication part ({@link SyndicationScenario.readSyndicationReleased})
+ * excludes it.
+ */
+async function readBurstSnapshot(
+  ctx: ClusterBuildContext
+): Promise<BurstSnapshot> {
+  const readBucket = () =>
+    WireSyndicationTool.readBucket(
+      ctx,
+      SyndicationScenario.Chain,
+      SyndicationScenario.Token,
+      SysioSyndBucketDirection.SYNDICATION
+    )
+  return pollFor(
+    "the syndication bucket to hold still across one read of it, the envelope and both balances",
+    async () => {
+      const bucket = await readBucket(),
+        released = await SyndicationScenario.readSyndicationReleased(
+          ctx,
+          Constants.Epoch
+        ),
+        balanceA = await SyndicationScenario.readBalance(
+          ctx,
+          Constants.UserA.account
+        ),
+        balanceB = await SyndicationScenario.readBalance(
+          ctx,
+          Constants.UserB.account
+        )
+      return isDeepStrictEqual(await readBucket(), bucket)
+        ? { bucket, released, balanceA, balanceB }
+        : null
+    },
     ProtocolTiming.SingleHopBudgetMs,
     SyndicationScenario.PollMs
   )
 }
 
-/** Verify tick_bucket's capped elapsed-epoch refill, less this crank's release. */
-function assertBucketRefill(
-  previous: SysioContracts.SysioSyndBucketRowType,
-  current: SysioContracts.SysioSyndBucketRowType,
-  released: bigint
-): void {
-  const elapsed = BigInt(current.last_epoch - previous.last_epoch),
-    refilled = BigInt(previous.level) + Constants.Refill * elapsed,
-    capacity = refilled < Constants.Burst ? refilled : Constants.Burst
-  Assert.ok(elapsed >= 0n, "bucket epoch must not regress")
-  Assert.ok(released >= 0n && released <= capacity)
-  Assert.strictEqual(BigInt(current.level), capacity - released)
+/**
+ * Every transaction in blocks `first` through `last` that released from the scenario pair, read from the
+ * trace API with its `logrelease` receipts for the pair: a crank, or a `closeenv`'s inline one.
+ */
+async function readBurstReleases(
+  ctx: ClusterBuildContext,
+  first: number,
+  last: number
+): Promise<BurstRelease[]> {
+  const abis = new ABICache(ctx.wire.api),
+    synd = SysioContractAccount[SysioContractName.synd],
+    blocks = await mapSeries(
+      Array.from({ length: last - first + 1 }, (_, offset) => first + offset),
+      async number => {
+        const block = await ctx.wire.getBlockTrace(number)
+        Assert.ok(block, `the node holds no trace of block ${number}`)
+        return block
+      }
+    ),
+    releases = await mapSeries(
+      blocks.flatMap(block => block.transactions),
+      async transaction => {
+        const receipts = await mapSeries(
+          transaction.actions.filter(
+            action =>
+              action.receiver === synd &&
+              action.account === synd &&
+              action.name === Constants.ReleaseAction
+          ),
+          async action =>
+            (
+              await WireClient.decodeTraceActionData(
+                abis,
+                SysioContractName.synd,
+                Constants.ReleaseAction,
+                action
+              )
+            ).receipt
+        )
+        return {
+          block: transaction.block_num,
+          lastRefill: WireClient.toChainSeconds(transaction.block_time),
+          receipts: receipts.filter(
+            receipt =>
+              slugValue(receipt.chain_code) ===
+                slugValue(SyndicationScenario.Chain) &&
+              slugValue(receipt.token_code) ===
+                slugValue(SyndicationScenario.Token)
+          )
+        }
+      }
+    )
+  return releases.filter(release => release.receipts.length > 0)
 }
 
-/** Arrival-ordered tranches, same-epoch exhaustion, lazy refill and redemption refusal. */
+/**
+ * The pair's releases after the first burst through bucket tick `tick`. They are read once every block of
+ * that second is irreversible: once the chain head is a second past the tick, each such block is at or
+ * below it. A later release at that tick would find the bucket empty and release nothing.
+ */
+async function readReleasesThrough(
+  ctx: ClusterBuildContext,
+  first: BurstRelease,
+  tick: SysioContracts.SysioSyndBucketRowType["last_refill"]
+): Promise<BurstRelease[]> {
+  await waitPastTick(ctx, tick, 1, ProtocolTiming.IrreversibilityBaseMs)
+  const last = (await ctx.wire.getInfo()).head_block_num
+  await pollUntil(
+    `block ${last} irreversible`,
+    async () => (await ctx.wire.getInfo()).last_irreversible_block_num >= last,
+    ProtocolTiming.IrreversibilityBaseMs,
+    SyndicationScenario.PollMs
+  )
+  // A later transaction in the first burst's block shares its second, so it released nothing.
+  return (await readBurstReleases(ctx, first.block + 1, last)).filter(
+    release => elapsedSeconds(release.lastRefill, tick) >= 0n
+  )
+}
+
+/** A {@link BurstSnapshot} and the pair's releases after the first burst through its tick. */
+interface FinalizedBurst {
+  /** The snapshot, whose bucket tick a finalized release made. */
+  readonly snapshot: BurstSnapshot
+  /** The pair's releases after the first burst through the snapshot's tick, in chain order. */
+  readonly releases: readonly BurstRelease[]
+}
+
+/**
+ * Read a {@link BurstSnapshot} past the first burst and the pair's releases through its tick, reading both again
+ * until a finalized release made that tick. Reads can be served from a pending block, whose inline `closeenv`
+ * release may finalize at a later second or not at all.
+ */
+async function readFinalizedBurst(
+  ctx: ClusterBuildContext,
+  first: BurstRelease
+): Promise<FinalizedBurst> {
+  return pollFor(
+    "a syndication bucket snapshot whose tick a finalized release made",
+    async () => {
+      const snapshot = await readBurstSnapshot(ctx),
+        tick = snapshot.bucket.last_refill
+      Assert.ok(
+        elapsedSeconds(first.lastRefill, tick) > 0n,
+        "the refill crank must tick the bucket past the first burst"
+      )
+      const releases = await readReleasesThrough(ctx, first, tick)
+      return releases.some(
+        release => elapsedSeconds(release.lastRefill, tick) === 0n
+      )
+        ? { snapshot, releases }
+        : null
+    },
+    Constants.ReplayBudgetMs,
+    SyndicationScenario.PollMs
+  )
+}
+
+/**
+ * Replay the bucket from the first burst, which emptied it, through the pair's later `releases` in chain
+ * order: each ticks the bucket at its transaction's second, refilling from the previous tick up to the
+ * burst, and takes exactly the remaining intake up to that capacity.
+ */
+function replayReleases(
+  first: BurstRelease,
+  releases: readonly BurstRelease[]
+): BurstState {
+  return releases.reduce(
+    (state, release) => {
+      const capacity = refilled(
+          state.level,
+          elapsedSeconds(state.lastRefill, release.lastRefill)
+        ),
+        remaining = Constants.Intake - state.released,
+        gross = grossOf(release)
+      Assert.strictEqual(
+        gross,
+        remaining < capacity ? remaining : capacity,
+        `the release at ${release.lastRefill} must take the remaining intake up to the refilled capacity ${capacity}`
+      )
+      return {
+        level: capacity - gross,
+        lastRefill: release.lastRefill,
+        released: state.released + gross
+      }
+    },
+    { level: 0n, lastRefill: first.lastRefill, released: Constants.Burst }
+  )
+}
+
+/** Verify a snapshot against the replay through its tick: the bucket, the envelope, and both balances in arrival order. */
+function assertReplayed(snapshot: BurstSnapshot, replayed: BurstState): void {
+  const toA =
+    replayed.released < Constants.AmountA
+      ? replayed.released
+      : Constants.AmountA
+  Assert.strictEqual(BigInt(snapshot.bucket.level), replayed.level)
+  Assert.strictEqual(
+    elapsedSeconds(replayed.lastRefill, snapshot.bucket.last_refill),
+    0n,
+    "the bucket's last refill must be the last traced release's tick"
+  )
+  Assert.strictEqual(snapshot.released, replayed.released)
+  Assert.strictEqual(snapshot.balanceA, toA)
+  Assert.strictEqual(snapshot.balanceB, replayed.released - toA)
+}
+
+/** Wait until the chain head is `seconds` past a bucket tick, so a crank then refills them. */
+async function waitPastTick(
+  ctx: ClusterBuildContext,
+  tick: SysioContracts.SysioSyndBucketRowType["last_refill"],
+  seconds: number,
+  timeoutMs: number
+): Promise<void> {
+  const target =
+    WireClient.chainTimeMs(tick) + seconds * ProtocolTiming.MsPerSecond
+  await pollUntil(
+    `chain head ${seconds}s past the bucket tick ${tick}`,
+    async () =>
+      WireClient.chainTimeMs((await ctx.wire.getInfo()).head_block_time) >=
+      target,
+    timeoutMs,
+    SyndicationScenario.PollMs
+  )
+}
+
+/** Arrival-ordered tranches, per-second lazy refill capped at the burst, and redemption refusal. */
 export class SyndicationRateLimitScenario extends SyndicationScenario {
   readonly name = "flow-syndication-rate-limit"
   readonly description =
@@ -55,6 +335,7 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
   override readonly defaults: ClusterBuildOptions = {
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,
@@ -66,7 +347,7 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
     ClusterBuildPhase.create(
       cluster,
       "BurstIntake",
-      "Two sequential arrivals in one envelope total twice the burst"
+      "Two sequential arrivals in one envelope total two bursts and one second of refill"
     ).push(
       Steps.contracts.sysio.synd.planSetconfig(
         Actor.Sysio,
@@ -78,8 +359,8 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "align-intake",
-        "wait for the next epoch before both Solana writes",
-        waitNewEpoch,
+        "wait until the Solana epoch is decided and the chain idle, so both Solana writes share its next outpost envelope",
+        waitDecidedAndIdle,
         SyndicationScenario.VerifyOptions
       ),
       SolanaLiqSyndicationTool.planSynd(
@@ -121,7 +402,7 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "shared-envelope",
-        "both ordered items share one request covering exactly 2B",
+        "both ordered syndication items share one request, syndicating exactly the intake, none of it released yet",
         async ctx => {
           Assert.strictEqual(
             ctx.outputs.assert(Constants.Epoch),
@@ -131,27 +412,40 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
             ctx.outputs.assert(Constants.Request),
             ctx.outputs.assert(Constants.SecondRequest)
           )
-          const envelope = await SyndicationScenario.readEnvelope(
+          // A relay's LIQ_YIELD report may share the envelope; only the syndications are ordered here.
+          const block = (await ctx.wire.getInfo()).head_block_num,
+            envelope = await SyndicationScenario.readEnvelope(
               ctx,
               Constants.Epoch
             ),
-            items = await WireSyndicationTool.readItems(
-              ctx,
-              SyndicationScenario.Chain,
-              SyndicationScenario.Token,
-              ctx.outputs.assert(Constants.Epoch)
+            syndications = (
+              await WireSyndicationTool.readItems(
+                ctx,
+                SyndicationScenario.Chain,
+                SyndicationScenario.Token,
+                ctx.outputs.assert(Constants.Epoch)
+              )
+            ).filter(item =>
+              matchesProtoEnum(
+                item.kind,
+                SysioSyndItemKind,
+                SysioSyndItemKind.SYNDICATION
+              )
             )
-          Assert.strictEqual(BigInt(envelope.synd_total), Constants.Burst * 2n)
-          Assert.strictEqual(items.length, 2)
+          Assert.strictEqual(BigInt(envelope.synd_total), Constants.Intake)
+          // No item, a yield included, releases before the envelope is bonded.
+          Assert.strictEqual(BigInt(envelope.released), 0n)
+          Assert.strictEqual(syndications.length, 2)
           Assert.strictEqual(
-            items[0].pubkey,
+            syndications[0].pubkey,
             SyndicationScenario.publicKey(ctx, Constants.UserA)
           )
           Assert.strictEqual(
-            items[1].pubkey,
+            syndications[1].pubkey,
             SyndicationScenario.publicKey(ctx, Constants.UserB)
           )
-          Assert.ok(BigInt(items[0].id) < BigInt(items[1].id))
+          Assert.ok(BigInt(syndications[0].id) < BigInt(syndications[1].id))
+          ctx.outputs.set(Constants.IntakeBlock, block)
         }
       )
     )
@@ -168,15 +462,8 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
     ClusterBuildPhase.create(
       cluster,
       "InitialBurst",
-      "Consume B in arrival order, then prove no same-epoch refill"
+      "Release one full burst in arrival order"
     ).push(
-      verifyStep(
-        Actor.Sysio,
-        "align-cranks",
-        "start the crank pair at a new epoch",
-        waitNewEpoch,
-        SyndicationScenario.VerifyOptions
-      ),
       SyndicationScenario.planCrank(
         Actor.User,
         "first-crank",
@@ -186,96 +473,45 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "first-burst-exact",
-        "A receives B, B receives zero, bucket is empty",
+        "the first release transaction takes one full burst, all to A",
         async ctx => {
-          const bucket = await WireSyndicationTool.readBucket(
+          // A closeenv runs the queue inline, so the first release may precede this crank and more may follow it.
+          const [first] = await readBurstReleases(
             ctx,
-            SyndicationScenario.Chain,
-            SyndicationScenario.Token,
-            SysioSyndBucketDirection.SYNDICATION
+            ctx.outputs.assert(Constants.IntakeBlock) + 1,
+            (await ctx.wire.getInfo()).last_irreversible_block_num
           )
-          Assert.strictEqual(BigInt(bucket.level), 0n)
-          Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
-                .released
-            ),
-            Constants.Burst
+          Assert.ok(first, "the first crank must release")
+          // The intake exceeds a burst, so a release of exactly one burst found the bucket full.
+          Assert.strictEqual(grossOf(first), Constants.Burst)
+          Assert.deepStrictEqual(
+            first.receipts.map(receipt => [
+              receipt.recipient,
+              BigInt(receipt.net)
+            ]),
+            [[Constants.UserA.account, Constants.Burst]],
+            "the first burst must credit A alone"
           )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserA.account),
-            Constants.Burst
-          )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserB.account),
-            0n
-          )
-          ctx.outputs.set(Constants.FirstBucket, bucket)
-        }
-      ),
-      SyndicationScenario.planCrank(
-        Actor.User,
-        "same-epoch-crank",
-        "advance the syndication queue",
-        SyndicationScenario.WriteOptions
-      ),
-      verifyStep(
-        Actor.Sysio,
-        "same-epoch-zero",
-        "the repeat crank really ran in the same epoch and released zero",
-        async ctx => {
-          const bucket = await WireSyndicationTool.readBucket(
-            ctx,
-            SyndicationScenario.Chain,
-            SyndicationScenario.Token,
-            SysioSyndBucketDirection.SYNDICATION
-          )
-          Assert.strictEqual(
-            bucket.last_epoch,
-            ctx.outputs.assert(Constants.FirstBucket).last_epoch
-          )
-          Assert.strictEqual(
-            await SyndicationScenario.readEpoch(ctx),
-            ctx.outputs.assert(Constants.FirstBucket).last_epoch
-          )
-          Assert.strictEqual(BigInt(bucket.level), 0n)
-          Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
-                .released
-            ),
-            Constants.Burst
-          )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserA.account),
-            Constants.Burst
-          )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserB.account),
-            0n
-          )
+          ctx.outputs.set(Constants.FirstBurst, first)
         }
       )
     )
     ClusterBuildPhase.create(
       cluster,
       "Refill",
-      "Release min(kR,B) after the bucket lazily refills"
+      "Release min(R x elapsed seconds, B) after the bucket lazily refills"
     ).push(
       verifyStep(
         Actor.Sysio,
         "wait-refill",
-        "advance beyond the first bucket epoch",
-        async ctx => {
-          await pollUntil(
-            "refill epoch",
-            async () =>
-              (await SyndicationScenario.readEpoch(ctx)) >
-              ctx.outputs.assert(Constants.FirstBucket).last_epoch,
-            ProtocolTiming.SingleHopBudgetMs,
-            SyndicationScenario.PollMs
-          )
-        },
+        "let at least one second pass since the first bucket tick",
+        async ctx =>
+          waitPastTick(
+            ctx,
+            ctx.outputs.assert(Constants.FirstBurst).lastRefill,
+            1,
+            ProtocolTiming.SingleHopBudgetMs
+          ),
         SyndicationScenario.VerifyOptions
       ),
       SyndicationScenario.planCrank(
@@ -287,67 +523,32 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "refill-exact",
-        "actual elapsed epochs determine the exact tranche and arrival-order balances",
+        "each release since the first burst takes its own tick's capped refill; bucket, envelope and arrival-order balances match the replay",
         async ctx => {
-          const bucket = await WireSyndicationTool.readBucket(
-              ctx,
-              SyndicationScenario.Chain,
-              SyndicationScenario.Token,
-              SysioSyndBucketDirection.SYNDICATION
-            ),
-            elapsed = BigInt(
-              bucket.last_epoch -
-                ctx.outputs.assert(Constants.FirstBucket).last_epoch
-            ),
-            available = elapsed * Constants.Refill,
-            released =
-              available < Constants.Burst ? available : Constants.Burst,
-            toA = released < Constants.Refill ? released : Constants.Refill
-          Assert.ok(elapsed > 0n)
-          Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
-                .released
-            ),
-            Constants.Burst + released
-          )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserA.account),
-            Constants.Burst + toA
-          )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserB.account),
-            released - toA
-          )
-          assertBucketRefill(
-            ctx.outputs.assert(Constants.FirstBucket),
-            bucket,
-            released
-          )
-          ctx.outputs.set(Constants.RefillBucket, bucket)
-          ctx.outputs.set(Constants.RefillReleased, Constants.Burst + released)
-        }
+          const first = ctx.outputs.assert(Constants.FirstBurst),
+            { snapshot, releases } = await readFinalizedBurst(ctx, first)
+          assertReplayed(snapshot, replayReleases(first, releases))
+          ctx.outputs.set(Constants.RefillBucket, snapshot.bucket)
+        },
+        Constants.ReplayVerifyOptions
       ),
       verifyStep(
         Actor.Sysio,
         "wait-full-refill",
-        "wait enough epochs to fill at most B",
-        async ctx => {
-          const epochs = Number(Constants.Burst / Constants.Refill)
-          await pollUntil(
-            "full refill",
-            async () =>
-              (await SyndicationScenario.readEpoch(ctx)) >=
-              ctx.outputs.assert(Constants.RefillBucket).last_epoch + epochs,
-            Constants.FullRefillBudgetMs,
-            SyndicationScenario.PollMs
-          )
-        },
+        "wait long enough to refill a whole burst",
+        async ctx =>
+          waitPastTick(
+            ctx,
+            ctx.outputs.assert(Constants.RefillBucket).last_refill,
+            Constants.FullRefillSec,
+            Constants.FullRefillBudgetMs
+          ),
         {
           timeoutMs:
             Constants.FullRefillBudgetMs + ProtocolTiming.PollDeadlineBufferMs
         }
       ),
+      // A closeenv runs the queue inline, so it may release some or all of the rest before this crank.
       SyndicationScenario.planCrank(
         Actor.User,
         "finish-burst",
@@ -357,35 +558,19 @@ export class SyndicationRateLimitScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "burst-drained",
-        "both users have their full amounts and the bucket has its exact remaining capacity",
+        "each release since the first burst takes its own transaction's capped refill, completing both users",
         async ctx => {
+          const first = ctx.outputs.assert(Constants.FirstBurst),
+            { snapshot, releases } = await readFinalizedBurst(ctx, first),
+            replayed = replayReleases(first, releases)
           Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserA.account),
-            Constants.AmountA
+            replayed.released,
+            Constants.Intake,
+            "the traced releases must complete the intake"
           )
-          Assert.strictEqual(
-            await SyndicationScenario.readBalance(ctx, Constants.UserB.account),
-            Constants.AmountB
-          )
-          Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.Epoch))
-                .released
-            ),
-            Constants.Burst * 2n
-          )
-          const bucket = await WireSyndicationTool.readBucket(
-            ctx,
-            SyndicationScenario.Chain,
-            SyndicationScenario.Token,
-            SysioSyndBucketDirection.SYNDICATION
-          )
-          assertBucketRefill(
-            ctx.outputs.assert(Constants.RefillBucket),
-            bucket,
-            Constants.Burst * 2n - ctx.outputs.assert(Constants.RefillReleased)
-          )
-        }
+          assertReplayed(snapshot, replayed)
+        },
+        Constants.ReplayVerifyOptions
       )
     )
     ClusterBuildPhase.create(

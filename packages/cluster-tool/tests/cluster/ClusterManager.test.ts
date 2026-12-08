@@ -7,6 +7,7 @@ import {
   ClusterFiles,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
+  OutpostChainCodename,
   ProcessSignalName,
   type ClusterConfig
 } from "@wireio/cluster-tool-shared"
@@ -14,7 +15,7 @@ import { PidSources } from "@wireio/debugging-shared"
 import { Deferred, guard } from "@wireio/shared"
 import { ClusterManager, ClusterState } from "@wireio/cluster-tool"
 import { WireWallet } from "@wireio/cluster-tool/clients/wire"
-import { NodeopProcess } from "@wireio/cluster-tool/cluster/processes"
+import { AnvilProcess, NodeopProcess } from "@wireio/cluster-tool/cluster/processes"
 import {
   BindConfigProvider,
   ClusterConfigProvider,
@@ -239,6 +240,23 @@ describe("ClusterManager.create", () => {
       enableAutomaticUnderwriting: true
     })
   })
+
+  it("rejects an invalid challenge window BEFORE --force removes an existing cluster path", async () => {
+    const clusterPath = Path.join(root, "cluster"),
+      sentinel = Path.join(clusterPath, "review-sentinel")
+    Fs.mkdirSync(clusterPath, { recursive: true })
+    Fs.writeFileSync(sentinel, "")
+    for (const syndicationChallengeWindowSec of [0, -1, 1.5, 4_294_967_296]) {
+      await expect(
+        ClusterManager.create({
+          clusterPath,
+          force: true,
+          syndicationChallengeWindowSec
+        })
+      ).rejects.toThrow(/syndicationChallengeWindowSec must be a positive uint32/)
+      expect(Fs.existsSync(sentinel)).toBe(true)
+    }
+  })
 })
 
 describe("ClusterManager.destroy", () => {
@@ -441,5 +459,167 @@ describe("ClusterManager.run", () => {
     expect(Math.min(...operatorStarts)).toBeGreaterThan(
       order.lastIndexOf(ResumeProductionEvent)
     )
+  })
+})
+
+describe("ClusterManager.run epoch-advance liveness gate", () => {
+  /** The indices the gate reads once the operator nodes have started. */
+  const StartIndices = {
+      [OutpostChainCodename.ETHEREUM]: 4,
+      [OutpostChainCodename.SOLANA]: 2
+    },
+    /** Ethereum decided an epoch past its start index, Solana not: the gate must keep waiting. */
+    OneChainAdvanced = {
+      [OutpostChainCodename.ETHEREUM]: 5,
+      [OutpostChainCodename.SOLANA]: 2
+    },
+    /** Both chains decided an epoch past their start indices: the cluster is live. */
+    BothChainsAdvanced = {
+      [OutpostChainCodename.ETHEREUM]: 5,
+      [OutpostChainCodename.SOLANA]: 3
+    }
+
+  /** The `sysio.msgch::outpcons` rows of chains whose last accepted winners are `epochs`. */
+  function decided(
+    epochs: Record<OutpostChainCodename, number>
+  ): Awaited<ReturnType<typeof Steps.contracts.sysio.msgch.readOutpostConsensus>> {
+    return {
+      [OutpostChainCodename.ETHEREUM]: { epoch_index: epochs[OutpostChainCodename.ETHEREUM] },
+      [OutpostChainCodename.SOLANA]: { epoch_index: epochs[OutpostChainCodename.SOLANA] }
+    } as Awaited<ReturnType<typeof Steps.contracts.sysio.msgch.readOutpostConsensus>>
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  afterAll(() => {
+    Fs.rmSync(pinnedClusterRoot, { recursive: true, force: true })
+  })
+
+  /**
+   * Stub every seam of a LOCAL relaunch up to the gate — node starts, production resume, the
+   * outpost chain daemons and the operator artifacts — so `run` reaches the epoch-advance gate
+   * without spawning a daemon or dialing a chain.
+   *
+   * @returns The relaunched cluster's config.
+   */
+  function stubLocalRelaunch(): ClusterConfig {
+    const config = fixtureConfig({
+      clusterPath: pinnedClusterRoot,
+      dataPath: Path.join(pinnedClusterRoot, "data"),
+      debuggingServerEnabled: false
+    })
+    Fs.mkdirSync(pinnedClusterRoot, { recursive: true })
+    ClusterState.saveKeys(config, { nodes: [], operators: [] })
+    jest.spyOn(BindConfigProvider, "claimResolved").mockResolvedValue(true)
+    jest.spyOn(Steps.processes.kiod, "runStart").mockResolvedValue(undefined)
+    jest.spyOn(WireWallet.prototype, "unlock").mockResolvedValue(undefined)
+    jest.spyOn(Steps.processes.nodeop, "resolveOperators").mockReturnValue([])
+    jest
+      .spyOn(Steps.processes.nodeop, "resolveOperatorDaemonArgs")
+      .mockReturnValue([])
+    // strictNullChecks is off — `run` never reads the resolved process.
+    jest.spyOn(NodeopProcess, "startWithRecovery").mockResolvedValue(undefined)
+    jest.spyOn(NodeopProcess, "resumeProduction").mockResolvedValue(undefined)
+    jest
+      .spyOn(Steps.externalOutpost, "runHeadBlockAdvance")
+      .mockResolvedValue(undefined)
+    jest
+      .spyOn(AnvilProcess, "create")
+      .mockResolvedValue({ start: async () => undefined } as unknown as AnvilProcess)
+    jest
+      .spyOn(Steps.processes.solanaValidator, "runStart")
+      .mockResolvedValue(undefined)
+    jest
+      .spyOn(OperatorDaemonTool, "runArtifactPreparation")
+      .mockResolvedValue(undefined)
+    return config
+  }
+
+  it("waits for EVERY chain to decide an epoch past the indices it read, keeping every chain due: old consensus or one chain alone does not satisfy it", async () => {
+    const config = stubLocalRelaunch(),
+      reads = jest
+        .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")
+        .mockResolvedValueOnce(StartIndices),
+      consensus = jest
+        .spyOn(Steps.contracts.sysio.msgch, "readOutpostConsensus")
+        // Both start epochs decided before shutdown: chkcons can advance on that alone.
+        .mockResolvedValueOnce(decided(StartIndices))
+        .mockResolvedValueOnce(decided(OneChainAdvanced))
+        .mockResolvedValueOnce(decided(BothChainsAdvanced)),
+      states = jest
+        .spyOn(Steps.contracts.sysio.epoch, "readEpochStates")
+        .mockResolvedValue({} as Awaited<ReturnType<typeof Steps.contracts.sysio.epoch.readEpochStates>>),
+      gate = jest.spyOn(Steps.epochAdvance, "awaitEpochIndicesAdvanced")
+    await expect(ClusterManager.run(config)).resolves.toBeUndefined()
+    expect(gate).toHaveBeenCalledTimes(1)
+    expect(gate.mock.calls[0][1]).toEqual(StartIndices)
+    expect(gate.mock.calls[0][2]).toBeInstanceOf(AbortSignal)
+    // The start indices come from one epochstate read before the gate.
+    expect(reads).toHaveBeenCalledTimes(1)
+    // The old-consensus read, the one-chain read the gate kept waiting through, the both-chains read.
+    expect(consensus).toHaveBeenCalledTimes(3)
+    // The keep-due pump reads its snapshot before each of the gate's three checks.
+    expect(states).toHaveBeenCalledTimes(3)
+  })
+
+  it("on a local relaunch, gives each idle chain one notetraffic while the gate waits, signed sysio.msgch@active", async () => {
+    const config = stubLocalRelaunch(),
+      idle = (chain: OutpostChainCodename) =>
+        ({
+          chain_code: 0,
+          current_epoch_index: StartIndices[chain],
+          current_epoch_start: "2026-11-25T00:00:00.000",
+          traffic_since: Steps.contracts.sysio.epoch.TrafficSinceNow,
+          due_at: Steps.contracts.sysio.epoch.TrafficSinceNow,
+          current_batch_op_group: 0,
+          batch_op_groups: [],
+          is_paused: false,
+          previous_group: [],
+          next_group: []
+        }) as Awaited<ReturnType<typeof Steps.contracts.sysio.epoch.readEpochStates>>[OutpostChainCodename]
+    jest
+      .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")
+      .mockResolvedValueOnce(StartIndices)
+    jest
+      .spyOn(Steps.contracts.sysio.msgch, "readOutpostConsensus")
+      .mockResolvedValueOnce(decided(StartIndices))
+      .mockResolvedValueOnce(decided(BothChainsAdvanced))
+    jest.spyOn(Steps.contracts.sysio.epoch, "readEpochStates").mockResolvedValue({
+      [OutpostChainCodename.ETHEREUM]: idle(OutpostChainCodename.ETHEREUM),
+      [OutpostChainCodename.SOLANA]: idle(OutpostChainCodename.SOLANA)
+    })
+    const push = jest.spyOn(Steps.contracts.sysio.epoch, "runNotetraffic").mockResolvedValue(undefined)
+    await expect(ClusterManager.run(config)).resolves.toBeUndefined()
+    expect(push.mock.calls.map(([, input]) => input.data.chain_code)).toEqual([
+      OutpostChainCodename.ETHEREUM,
+      OutpostChainCodename.SOLANA
+    ])
+    expect(Steps.contracts.sysio.epoch.NotetrafficAccount).toBe("sysio.msgch")
+  })
+
+  it("fails the relaunch with the gate's timeout when a chain never decides past its start", async () => {
+    const config = stubLocalRelaunch(),
+      timeout = new Error(
+        "Timed out waiting for: every outpost chain decides an epoch past ETHEREUM 4, SOLANA 2 (sysio.msgch::outpcons)"
+      )
+    jest
+      .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")
+      .mockResolvedValue(StartIndices)
+    jest.spyOn(Steps.epochAdvance, "awaitEpochIndicesAdvanced").mockRejectedValue(timeout)
+    await expect(ClusterManager.run(config)).rejects.toBe(timeout)
+  })
+
+  it("skips the gate in external-outpost mode, where no local chain advances, and writes no traffic", async () => {
+    const config = {
+        ...stubLocalRelaunch(),
+        externalOutposts: fixtureExternalOutposts()
+      },
+      reads = jest.spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices"),
+      push = jest.spyOn(Steps.contracts.sysio.epoch, "runNotetraffic")
+    await expect(ClusterManager.run(config)).resolves.toBeUndefined()
+    expect(reads).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
   })
 })

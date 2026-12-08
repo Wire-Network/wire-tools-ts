@@ -9,6 +9,7 @@ import type {
   CollateralRequirement,
   EthereumReadConfirmationOptions,
   LcoImportOptions,
+  OutpostEpochDurations,
   QueryEngineOptions
 } from "@wireio/cluster-tool-shared"
 import type { Report } from "../report/Report.js"
@@ -50,11 +51,38 @@ export interface ClusterBuildOptions {
    */
   adHocCount?: number
   // epoch
+  /**
+   * One consensus epoch duration (s) for every outpost chain `outpostEpochDurationSec` names
+   * none for — and, raised to the depot's economic floor, the default economic epoch duration.
+   * Omit it and each such chain takes its own default
+   * (`ClusterConfigProvider.DefaultOutpostEpochDurationSec`).
+   */
   epochDurationSec?: number
+  /**
+   * Each outpost chain's consensus epoch duration (s), keyed by its depot codename — the
+   * `epoch_duration_sec` of that chain's `sysio.epoch::setconfig`. A chain left unset takes
+   * `epochDurationSec`, or its own default when that is unset too.
+   */
+  outpostEpochDurationSec?: Partial<OutpostEpochDurations>
+  /**
+   * Economic epoch duration (s) — omit for `epochDurationSec` raised to the depot's economic
+   * floor (`ClusterConfigProvider.MinimumEconomicEpochDurationSec`), or, when that is unset too,
+   * `ClusterConfigProvider.DefaultEconomicEpochDurationSec`.
+   */
+  economicEpochDurationSec?: number
+  /**
+   * Start of economic epoch 1 (ISO-8601; a stamp without `Z` or a `±HH:MM` offset is read as
+   * UTC) — omit to anchor it at the chain head. A past start makes the clock catch up from it
+   * after the consensus genesis advance.
+   */
+  economicStartTime?: string
+  /**
+   * `sysio.synd::setconfig.window_sec` of every shadow pair — the syndication challenge
+   * window, seconds. Flows pin `ProtocolTiming.SyndicationChallengeWindowSec`.
+   */
+  syndicationChallengeWindowSec?: number
   /** `operators_per_epoch` (batch-op group SIZE) — omit to derive from `batchOperatorCount`. */
   operatorsPerEpoch?: number
-  /** `batch_op_groups` (group COUNT) — omit to derive from `batchOperatorCount`. */
-  batchOpGroups?: number
   /** `epoch_retention_envelope_log_count` — omit for the bootstrap default. */
   epochRetentionEnvelopeLogCount?: number
   warmupEpochs?: number
@@ -125,6 +153,12 @@ export interface ClusterBuildOptions {
   // termination tuning
   terminateMaxConsecutiveMisses?: number
   terminateMaxPercentMisses24h?: number
+  /**
+   * `terminate_min_pct_samples`: the duty epochs an operator's membership of a chain must hold
+   * before the percent rail can evict it from that chain (the contract accepts 1 to 100). Omit for
+   * the dev default, 20.
+   */
+  terminateMinimumPercentSamples?: number
   terminateWindowMs?: number
   // collateral
   /**
@@ -153,15 +187,21 @@ export interface ClusterBuildOptions {
   /**
    * The public key on `bond.judge`'s `owner` and `active` (`--judge-public-key`): whoever
    * holds it can rule any `sysio.bond` request, and keeps that reach after `sysio` is handed
-   * to governance. When omitted the judge takes the cluster's initial key. REQUIRED with
-   * `externalOutpostConfig`, where the development key is refused.
+   * to governance. When omitted, a cluster with `signatureProvider.kms` adopts or creates
+   * the judge's K1 key in KMS, signed only by `signatureProvider.kms.judgeSignerArn` and
+   * administered only by `delegateKeyAdminArn`; any other takes the cluster's initial key.
+   * REQUIRED with `externalOutpostConfig` without KMS (with KMS, the signer and admin ARNs
+   * are), and never the development key there.
    */
   judgePublicKey?: string
   /**
    * The public key on `andon.panic`'s `owner` and `active` (`--panic-public-key`): whoever
    * holds it can pull and clear the depot emergency stop, and keeps that reach after `sysio`
-   * is handed to governance. When omitted the panic account takes the cluster's initial key.
-   * REQUIRED with `externalOutpostConfig`, where the development key is refused.
+   * is handed to governance. When omitted, a cluster with `signatureProvider.kms` adopts
+   * or creates the panic account's K1 key in KMS, signed only by
+   * `signatureProvider.kms.panicSignerArn` and administered only by `delegateKeyAdminArn`;
+   * any other takes the cluster's initial key. REQUIRED with `externalOutpostConfig` without
+   * KMS (with KMS, the signer and admin ARNs are), and never the development key there.
    */
   panicPublicKey?: string
   // launch-data (LCO) import

@@ -623,6 +623,31 @@ describe("EthereumSyndicationTool", () => {
         } as unknown as ethers.Log
       }
 
+      /**
+       * liqETH's rate at the payment: 997 pooled wei per 994 shares, the review's case, where a
+       * valid payout can arrive two wei short.
+       */
+      const PaymentRate: EthereumSyndicationTool.LiqEthRate = { index: 997n, unit: 994n },
+        /** The rate after an index decrease to 993/994, whose bound is one wei. */
+        DecreasedRate: EthereumSyndicationTool.LiqEthRate = { index: 993n, unit: 994n },
+        /** The unit of the review's value-shift case. */
+        ShiftUnit = 10n ** 18n,
+        /** 997 pooled wei over 1000 shares before the review's value shift: a bound of one wei. */
+        BeforeShiftRate: EthereumSyndicationTool.LiqEthRate = { index: (997n * ShiftUnit) / 1_000n, unit: ShiftUnit },
+        /** 997 pooled wei over 994 shares after it: a bound of two wei. */
+        AfterShiftRate: EthereumSyndicationTool.LiqEthRate = { index: (997n * ShiftUnit) / 994n, unit: ShiftUnit },
+        /**
+         * The review cases' nominal payout: its share-rounded debit is 331–332 wei at 997 pooled wei
+         * per 994 shares (two wei short is valid) and 332–333 wei at 993/994 or 997/1000.
+         */
+        ReviewNominal = 333n
+
+      /** The `RewardsERC20` events of the liqETH fixture that move its index. */
+      enum IndexEvent {
+        IndexIncreased = "IndexIncreased",
+        IndexDecreased = "IndexDecreased"
+      }
+
       /** Emulate the transaction prestate and the token getters under its storage override. */
       function payoutRpc(supply = 1n, shares = 1n) {
         const storage = { [ethers.ZeroHash]: ethers.ZeroHash }
@@ -682,7 +707,7 @@ describe("EthereumSyndicationTool", () => {
         return { provider, send } as unknown as ethers.ContractRunner
       }
 
-      /** A real ABI-encoded token transfer, independent of the pool event. */
+      /** A real ABI-encoded token transfer at `index` of block 120, independent of the pool event. */
       function transferLog(
         from = PoolAddress,
         to = holder,
@@ -708,6 +733,31 @@ describe("EthereumSyndicationTool", () => {
           },
           null
         )
+      }
+
+      /** A liqETH index change setting `newIndex`, at `index` of the payment's receipt. */
+      function indexLog(
+        event: IndexEvent,
+        newIndex: bigint,
+        index: number
+      ): ethers.Log {
+        const { data, topics } = liqEthInterface.encodeEventLog(event, [newIndex, 1n])
+        return {
+          address: ethers.getAddress(LiqEthAddress),
+          blockHash: ethers.ZeroHash,
+          blockNumber: 120,
+          data,
+          topics,
+          index,
+          removed: false,
+          transactionHash: ethers.ZeroHash,
+          transactionIndex: 1
+        } as unknown as ethers.Log
+      }
+
+      /** The payment's transfer of {@link ReviewNominal}, `shortfall` wei short, before its event. */
+      function shortTransferLog(shortfall: bigint): ethers.Log {
+        return transferLog(PoolAddress, holder, ReviewNominal - shortfall)
       }
 
       it("verifies a transfer in a later transaction of a shared block", async () => {
@@ -858,6 +908,224 @@ describe("EthereumSyndicationTool", () => {
         ).rejects.toThrow(/missing liqETH prestate/)
       })
 
+      it("tolerates the two-wei shortfall of the payout transaction's 997/994 prestate", async () => {
+        // The block may end at another rate: the debit is priced at the payout transaction's prestate.
+        const send = payoutRpc(997n, 994n),
+          payment = await EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(2n)],
+                1,
+                send
+              )
+            ),
+            7n
+          )
+        // The payment reports the event's amount; only the transfer may fall short.
+        expect(payment.nativeAmount).toBe(ReviewNominal)
+        expect(payment.transferredAmount).toBe(ReviewNominal - 2n)
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(PaymentRate)).toBe(2n)
+        expect(send).toHaveBeenCalledWith("debug_traceTransaction", [
+          ethers.ZeroHash,
+          { tracer: "prestateTracer" }
+        ])
+      })
+
+      it("tolerates the 997/994 prestate though a decrease to 993/994 follows the transfer", async () => {
+        // The payment moves 2 wei short at 997/994, then the index falls. The later rate's range
+        // (332–333 wei) would refuse the valid payment.
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(DecreasedRate)).toBe(1n)
+        const payment = await EthereumSyndicationTool.readDesyndicationPayment(
+          context(
+            loggingRunner(
+              [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+              [],
+              [
+                shortTransferLog(2n),
+                indexLog(IndexEvent.IndexDecreased, DecreasedRate.index, 5)
+              ],
+              1,
+              payoutRpc(997n, 994n)
+            )
+          ),
+          7n
+        )
+        expect(payment.requestId).toBe(7n)
+      })
+
+      it("tolerates two wei short after a value shift earlier in the block moved 997/1000 to 997/994", async () => {
+        // The review's case: 997/1000 bounds one wei, the shift's 997/994 two. The payout
+        // transaction's prestate already holds the earlier transaction's shift.
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(BeforeShiftRate)).toBe(1n)
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei(AfterShiftRate)).toBe(2n)
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(2n)],
+                1,
+                payoutRpc(997n, 994n)
+              )
+            ),
+            7n
+          )
+        ).resolves.toMatchObject({ requestId: 7n })
+        // Without the shift, 997/1000 puts two wei short past the range.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(2n)],
+                1,
+                payoutRpc(997n, 1_000n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow("debited 331 wei, expected 332–333 wei for 333 wei nominal")
+      })
+
+      it("settles at the prestate the block's earlier index changes leave, before the payment's transfer", async () => {
+        // An increase to 997/994 in an earlier transaction sets the payout's rate over 993/994; the
+        // decrease after the transfer does not change it.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [
+                  shortTransferLog(2n),
+                  indexLog(IndexEvent.IndexDecreased, DecreasedRate.index, 6)
+                ],
+                1,
+                payoutRpc(997n, 994n)
+              )
+            ),
+            7n
+          )
+        ).resolves.toMatchObject({ requestId: 7n })
+        // A decrease to 993/994 after an increase, both in earlier transactions: the last one sets the rate.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(2n)],
+                1,
+                payoutRpc(993n, 994n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow("debited 331 wei, expected 332–333 wei for 333 wei nominal")
+      })
+
+      it("keeps the 993/994 range at the transfer though an increase to 997/994 follows it", async () => {
+        // The review's case: the transfer-time rate allows one wei; the later increase would allow two.
+        const laterIncrease = indexLog(IndexEvent.IndexIncreased, PaymentRate.index, 5)
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(1n), laterIncrease],
+                1,
+                payoutRpc(993n, 994n)
+              )
+            ),
+            7n
+          )
+        ).resolves.toMatchObject({ requestId: 7n })
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(2n), laterIncrease],
+                1,
+                payoutRpc(993n, 994n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow("debited 331 wei, expected 332–333 wei for 333 wei nominal")
+      })
+
+      it("refuses a shortfall past the range of the rate at the transfer", async () => {
+        // 997/994 at the transfer allows two wei: three wei short is past it.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1, ReviewNominal)],
+                [],
+                [shortTransferLog(3n)],
+                1,
+                payoutRpc(997n, 994n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow("debited 330 wei, expected 331–332 wei for 333 wei nominal")
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1)],
+                [],
+                [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n - 3n)],
+                1,
+                payoutRpc(997n, 994n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(/debited \d+ wei, expected \d+–\d+ wei/)
+        // At a share worth under one wei the range is one wei wide, so two wei short is past it too.
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1)],
+                [],
+                [transferLog(PoolAddress, holder, NetReturn * 10n ** 9n - 2n)],
+                1,
+                payoutRpc(10n ** 18n - 1n, 10n ** 18n)
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(/debited \d+ wei, expected \d+–\d+ wei/)
+      })
+
+      it("refuses a one-wei-over receipt transfer", async () => {
+        const nominal = NetReturn * 10n ** 9n
+        await expect(
+          EthereumSyndicationTool.readDesyndicationPayment(
+            context(
+              loggingRunner(
+                [desyndicatedLog(7n, 120, 1)],
+                [],
+                [transferLog(PoolAddress, holder, nominal + 1n)]
+              )
+            ),
+            7n
+          )
+        ).rejects.toThrow(
+          `debited ${nominal + 1n} wei, expected ${nominal}–${nominal} wei for ${nominal} wei nominal`
+        )
+      })
+
       it.each([
         ["missing", []],
         ["duplicate", [transferLog(), transferLog(PoolAddress, holder, 1n)]],
@@ -927,6 +1195,7 @@ describe("EthereumSyndicationTool", () => {
           blockNumber: 120,
           transactionIndex: 0
         })
+        // The payout's rate comes from its transaction's prestate, never a scan of the token's events.
         expect(filters).toHaveLength(1)
         expect(filters[0].address).toBe(PoolAddress)
         expect(filters[0].fromBlock).toBe(
@@ -1296,6 +1565,28 @@ describe("EthereumSyndicationTool", () => {
       ).toBe(2)
     })
 
+    describe("liqEthShareRoundingLossWei", () => {
+      it("is ceil(index / unit) when unit does not divide index: 2 wei at 997/994", () => {
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei({ index: 997n, unit: 994n })).toBe(2n)
+        expect(
+          EthereumSyndicationTool.liqEthShareRoundingLossWei({ index: 1_001_100_000_000_000_000n, unit: 10n ** 18n })
+        ).toBe(2n)
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei({ index: 5n, unit: 2n })).toBe(3n)
+      })
+
+      it("is one more than index / unit when unit divides it, since a share can be worth just over it", () => {
+        // 997 pooled wei per 994 shares floors to index 1 at unit 1, yet moves a transfer 2 wei short.
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei({ index: 1n, unit: 1n })).toBe(2n)
+        expect(EthereumSyndicationTool.liqEthShareRoundingLossWei({ index: 10n ** 18n, unit: 10n ** 18n })).toBe(2n)
+      })
+
+      it("refuses a unit that is not positive", () => {
+        expect(() => EthereumSyndicationTool.liqEthShareRoundingLossWei({ index: 1n, unit: 0n })).toThrow(
+          /liqETH unit 0 is not positive/
+        )
+      })
+    })
+
     describe("liqEthBalanceAfterTransfer", () => {
       /** 1.5 wei per share: shares 2 → balance 3. */
       const rate = { index: 3n, unit: 2n }
@@ -1491,23 +1782,30 @@ describe("EthereumSyndicationTool", () => {
       PresentedKey = `0x02${"ab".repeat(32)}`,
       creditedAmount = outputKey<bigint>("syndicate.credit", "depot credit")
 
+    /** The gas the signer double estimates for every write. */
+    const GasEstimate = 700_000n
+
     /**
      * A signer double satisfying the nonce helper — an address, a provider
-     * answering the count seed, and a submission that mines — so the runner's
-     * ONE `sendTransaction` can be inspected without a chain.
+     * answering the count seed, a gas estimate, and a submission that mines —
+     * so the runner's ONE `sendTransaction` can be inspected without a chain.
      */
     function fakeSigner() {
       const address = ethers.Wallet.createRandom().address,
+        estimateGas = jest.fn((_request: ethers.TransactionRequest) =>
+          Promise.resolve(GasEstimate)
+        ),
         sendTransaction = jest.fn((_request: ethers.TransactionRequest) =>
           Promise.resolve({ wait: () => Promise.resolve({ status: 1 }) })
         ),
         signer = {
           provider: { getTransactionCount: () => Promise.resolve(0) },
           getAddress: () => Promise.resolve(address),
+          estimateGas,
           sendTransaction
         } as unknown as ethers.Wallet
       jest.spyOn(EthereumFundingTool, "signer").mockReturnValue(signer)
-      return { sendTransaction }
+      return { estimateGas, sendTransaction }
     }
 
     it("derives the PERSISTED holder's compressed key when the input carries none", async () => {
@@ -1537,6 +1835,9 @@ describe("EthereumSyndicationTool", () => {
         )
       expect(request.to).toBe(PoolAddress)
       expect(request.nonce).toBe(0)
+      expect(request.gasLimit).toBe(
+        EthereumSyndicationTool.gasLimitWithHeadroom(GasEstimate)
+      )
       expect(amount).toBe(5n)
       expect(pubkey).toBe(holderKey)
       expect(ethers.computeAddress(pubkey)).toBe(HolderPair.address)
@@ -1560,6 +1861,44 @@ describe("EthereumSyndicationTool", () => {
           String(request.data)
         )
       expect(pubkey).toBe(PresentedKey)
+    })
+
+    it("estimates the write it sends, at the nonce it sends it with", async () => {
+      const { estimateGas, sendTransaction } = fakeSigner()
+      await EthereumSyndicationTool.runSyndicate(
+        context(),
+        {
+          kind: "EthereumSyndicationTool.SyndicateInput",
+          walletName: HolderWalletName,
+          amount: 5n
+        },
+        signal
+      )
+      expect(estimateGas).toHaveBeenCalledTimes(1)
+      const [estimated] = estimateGas.mock.calls[0],
+        [sent] = sendTransaction.mock.calls[0]
+      expect(estimated.gasLimit).toBeUndefined()
+      expect(sent).toEqual({
+        ...estimated,
+        gasLimit: EthereumSyndicationTool.gasLimitWithHeadroom(GasEstimate)
+      })
+    })
+
+    it("sends nothing when the estimate fails", async () => {
+      const { estimateGas, sendTransaction } = fakeSigner()
+      estimateGas.mockRejectedValue(new Error("execution reverted"))
+      await expect(
+        EthereumSyndicationTool.runSyndicate(
+          context(),
+          {
+            kind: "EthereumSyndicationTool.SyndicateInput",
+            walletName: HolderWalletName,
+            amount: 5n
+          },
+          signal
+        )
+      ).rejects.toThrow(/execution reverted/)
+      expect(sendTransaction).not.toHaveBeenCalled()
     })
 
     it("propagates a reverted syndicate", async () => {
@@ -1636,6 +1975,27 @@ describe("EthereumSyndicationTool", () => {
         )
       ).rejects.toThrow("Expected one Syndicated event")
       expect(ctx.outputs.has(creditedAmount)).toBe(false)
+    })
+  })
+
+  describe("gasLimitWithHeadroom", () => {
+    it("pads an estimate by the headroom percent", () => {
+      expect(EthereumSyndicationTool.gasLimitWithHeadroom(700_000n)).toBe(
+        840_000n
+      )
+    })
+
+    it("rounds the headroom up, so even the smallest estimate gains gas", () => {
+      expect(EthereumSyndicationTool.gasLimitWithHeadroom(1n)).toBe(2n)
+      expect(EthereumSyndicationTool.gasLimitWithHeadroom(736_696n)).toBe(
+        884_036n
+      )
+    })
+
+    it("refuses an estimate that is not positive", () => {
+      expect(() => EthereumSyndicationTool.gasLimitWithHeadroom(0n)).toThrow(
+        /estimate must be positive, got 0/
+      )
     })
   })
 

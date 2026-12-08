@@ -22,12 +22,13 @@ export class SyndicationPluginUnderwritingRecoveryScenario extends SyndicationSc
   readonly name = "flow-syndication-plugin-underwriting-recovery"
   /** The behavior recorded by the flow report. */
   readonly description = "Restart the sole funded underwriter after ten newer Solana envelopes replace its request's original digest"
-  /** Nine relays form three groups of three, retaining majority during the provider's outage. */
+  /** Three relays form one group of three, retaining a strict majority during the provider's outage. */
   override readonly defaults: ClusterBuildOptions = {
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
     enableBatchOperatorUnderwriting: true,
     batchOperatorUnderwriting: { fundedOperatorCount: Constants.FundedOperatorCount },
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
@@ -63,7 +64,7 @@ export class SyndicationPluginUnderwritingRecoveryScenario extends SyndicationSc
       verifyStep(Actor.Sysio, "original-digest-pruned",
         "ten newer source records replace the original while its immutable request stays OPEN and unbonded",
         RecoverySteps.verifyPruned, {
-          timeoutMs: Constants.pruningBudgetMs(cluster.context.config.epochDurationSec) + ProtocolTiming.PollDeadlineBufferMs
+          timeoutMs: Constants.pruningBudgetMs(cluster.context.config.outpostEpochDurationSec[SyndicationScenario.Chain]) + ProtocolTiming.PollDeadlineBufferMs
         }),
       verifyStep(Actor.Sysio, "pruning-evidence",
         "record the original request, ten retained newer epochs and matching checkpoint before recovery",

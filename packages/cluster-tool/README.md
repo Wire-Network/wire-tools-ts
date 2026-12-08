@@ -89,9 +89,11 @@ the path flags.
 | `--producer-count` | `-p` | `1` | producer **accounts** registered on-chain |
 | `--batch-operator-count` | `-b` | `3` | batch operators |
 | `--underwriter-count` | `-u` | `0` | compatibility option; swap-underwriter daemons have been removed, so any nonzero value is rejected |
-| `--epoch-duration-sec` | | `300` | minimum epoch duration (60 is the depot floor) |
+| `--epoch-duration-sec` | | each chain's own | minimum consensus epoch duration of every outpost chain without its own `--outpost-epoch-duration-sec-<chain>` (10 is the depot floor); also the economic default. Every flow pins it |
+| `--outpost-epoch-duration-sec-ethereum` / `--outpost-epoch-duration-sec-solana` | | `--epoch-duration-sec`, else `60` / `30` | one outpost chain's own minimum consensus epoch duration (its `sysio.epoch::setconfig`): a depot-paced chain advances only once it has traffic and this minimum has passed |
+| `--economic-epoch-duration-sec` | | `--epoch-duration-sec` (at least `60`), else `300` | the economic clock's epoch duration (`sysio.epoch::seteconomy`) |
 | `--warmup-epochs` / `--cooldown-epochs` | | `1` / `1` | operator WARMUP → ACTIVE / COOLDOWN → deregister windows |
-| `--terminate-max-consecutive-misses` / `--terminate-max-percent-misses24h` / `--terminate-window-ms` | | — | termination tuning |
+| `--terminate-max-consecutive-misses` / `--terminate-max-percent-misses24h` / `--terminate-minimum-percent-samples` / `--terminate-window-ms` | | — | termination tuning |
 | `--bind-all` | | `false` | bind every daemon to `0.0.0.0` instead of loopback |
 | `--enable-mock-liq-pools` | | `false`; forced on by a local `create` | seed the 2 mock shadow-liq yield pools (LIQETH, LIQSOL) on `sysio.swap` during epoch zero and fund outpost custody to back all outstanding shadow |
 | `--enable-mock-syndication-import` | | `false`; forced on by a local `create` | import the mock bonder's LIQSOL and LIQETH syndication positions during epoch zero, seal the import, and back all mock shadow in outpost custody |
@@ -106,15 +108,15 @@ the path flags.
 | `--bind-*` | | auto | per-daemon address/port pins (`--bind-anvil-port`, …); unpinned ports are auto-assigned collision-free |
 | `--bind-config <file>` | | — | a `BindConfig` JSON: complete → verbatim (no probing), partial → merged over resolved defaults (CLI > file > defaults) |
 | `--external-outpost-config <file>` | | — | bootstrap the depot against already-deployed REMOTE ETH+SOL outposts, from their trusted deployed addresses + public keys — never contacting them |
-| `--judge-public-key <key>` | | the cluster's initial key | the public key on `bond.judge`'s `owner` and `active`, whose holder rules `sysio.bond` requests; required with `--external-outpost-config`, which refuses the development key |
-| `--panic-public-key <key>` | | the cluster's initial key | the public key on `andon.panic`'s `owner` and `active`, whose holder pulls and clears the depot emergency stop; required with `--external-outpost-config`, which refuses the development key |
+| `--judge-public-key <key>` | | with `signatureProvider.kms`: a K1 key adopted or created in KMS (alias `{account}` segment `bond-judge`), signed only by `signatureProvider.kms.judgeSignerArn` and administered only by `delegateKeyAdminArn`; otherwise the cluster's initial key | the public key on `bond.judge`'s `owner` and `active`, whose holder rules `sysio.bond` requests; required with `--external-outpost-config` without KMS, and with KMS its signer and admin ARNs are; `--external-outpost-config` refuses the development key |
+| `--panic-public-key <key>` | | with `signatureProvider.kms`: a K1 key adopted or created in KMS (alias `{account}` segment `andon-panic`), signed only by `signatureProvider.kms.panicSignerArn` and administered only by `delegateKeyAdminArn`; otherwise the cluster's initial key | the public key on `andon.panic`'s `owner` and `active`, whose holder pulls and clears the depot emergency stop; required with `--external-outpost-config` without KMS, and with KMS its signer and admin ARNs are; `--external-outpost-config` refuses the development key |
 | `--ethereum-bootstrap-json-file <file>` | | — | the frozen Ethereum outpost's pre-launch export (opp-snapshot `EthereumGenesisSnapshot`): import its staked liqETH, WIRE claims and LIQETH yield pool during epoch zero. See "Launch-data import" below |
 | `--solana-bootstrap-json-file <file>` | | — | the Solana outpost's genesis export (`SolanaGenesisSnapshot`): import its staked liqSOL, WIRE claims and LIQSOL yield pool during epoch zero |
 | `--cluster-build-options-file <file>` | | — | a whole `ClusterBuildOptions` JSON document (every option leaf + the collateral arrays + `signatureProvider.ssm`). Precedence: explicit flags > this file > `WIRE_*` env > defaults. Unknown keys / wrong types are hard errors naming the path; it may NOT carry `awsClusterNodeConfig`. A `queryEngine.*` or `ethereumRead.*` member is left unset by OMITTING it from the document; the loader rejects `null` for any scalar leaf |
 | `--aws-cluster-node-config <file>` | | — | an `AWSClusterNodeConfig` JSON file (AWS account + every region secrets replicate to, plus its `ssm` and optional `kms` settings) |
 | `--signature-provider-type` | | `KEY` | `KEY` (inline) / `SSM` / `KIOD` — the cluster-wide custody of every generated key. `KMS` is never a cluster type: through `--signature-provider-kms` it custodies, in an SSM cluster, the Ethereum EM and Solana ED outpost keys of EVERY provisioned identity (batch operators, underwriters, collateral-backed producers) and the WIRE account K1 of the batch operators only |
 | `--signature-provider-ssm '<json>'\|<file>` | | — | SSM secret-id pattern (required for `SSM`); beats the options file's `signatureProvider.ssm`, which beats `--aws-cluster-node-config`'s own `ssm` |
-| `--signature-provider-kms '<json>'\|<file>` | | — | AWS KMS custody of the K1, EM and ED keys (`{"awsKeyAliasPattern":"alias/wire/{cluster}/{account}/{keyType}","awsRegion":"us-east-1","keyTypes":["K1","EM","ED"]}`, SSM clusters only): the Ethereum key (secp256k1, `ECC_SECG_P256K1`) and Solana key (Ed25519, `ECC_NIST_EDWARDS25519`) of EVERY identity the bootstrap provisions through `KeySteps.adoptOrCreateSignatureProviderKey` — batch operators, underwriters and collateral-backed producers alike — and each batch operator's WIRE account key (secp256k1, `ECC_SECG_P256K1`) is created inside KMS under the rendered alias (a handle's dots become dashes: `alias/wire/dev/batchop-a/K1`, `…/EM`, `…/ED`) as a multi-Region PRIMARY (AWS `MultiRegion: true`, key id `mrk-…`: replicating it into another region — `ReplicateKey` plus an alias in that region — is a separate later step the harness never performs, and a replica carries the identical public key, so the WIRE account key, the EM address and the ED key never change; a key created single-Region can never be converted, and adopting one logs a warning naming it) and never leaves it — the daemon spec renders `KMS:<region>:<alias>` for each (the K1's reads `wire-<pub>,wire,wire,<pub>,KMS:<region>:<alias>`; nodeop loads `signature_provider_kms_plugin`, which signs a WIRE K1 with `ECDSA_SHA_256` as `MessageType=DIGEST` over the 32-byte signing digest, normalises low-S and recovers the id against the pinned key), and the harness signs the operator's own depot writes (`sysio.authex::createlink`) through sdk-core with a KMS `SignerProvider` registered with `WireClient.addSigner` — kiod never holds the key — as it signs its authex link proofs, its Ethereum transactions (through `KMSClientProvider.createSigner`, the harness's own ethers `AbstractSigner` over the same cached per-region client) and its Solana staking through KMS; IAM already grants `kms:Sign` on `key/*`. `keyTypes` names the custodied curves (default all three). K1 custody covers the batch operators' WIRE account keys only — producer and node K1 keys stay in SSM, since `producer_plugin` needs its block-signing key locally; set `["EM","ED"]` to keep the K1 in SSM for a nodeop without wire-sysio #768's K1 KMS signing, `["EM"]` to keep the ED keys there too for one without Ed25519 KMS signing (which also needs aws-sdk-cpp 1.11.686 or later). The pattern must carry `{account}` and `{keyType}`. Same precedence as the SSM flag; `awsRegion` must be one of the node config's `regions` |
+| `--signature-provider-kms '<json>'\|<file>` | | — | AWS KMS custody of the K1, EM and ED keys (`{"awsKeyAliasPattern":"alias/wire/{cluster}/{account}/{keyType}","awsRegion":"us-east-1","keyTypes":["K1","EM","ED"]}`, SSM clusters only): the Ethereum key (secp256k1, `ECC_SECG_P256K1`) and Solana key (Ed25519, `ECC_NIST_EDWARDS25519`) of EVERY identity the bootstrap provisions through `KeySteps.adoptOrCreateSignatureProviderKey` — batch operators, underwriters and collateral-backed producers alike — and each batch operator's WIRE account key (secp256k1, `ECC_SECG_P256K1`) is created inside KMS under the rendered alias (a handle's dots become dashes: `alias/wire/dev/batchop-a/K1`, `…/EM`, `…/ED`) as a multi-Region PRIMARY (AWS `MultiRegion: true`, key id `mrk-…`: replicating it into another region — `ReplicateKey` plus an alias in that region — is a separate later step the harness never performs, and a replica carries the identical public key, so the WIRE account key, the EM address and the ED key never change; a key created single-Region can never be converted, and adopting one logs a warning naming it) and never leaves it — the daemon spec renders `KMS:<region>:<alias>` for each (the K1's reads `wire-<pub>,wire,wire,<pub>,KMS:<region>:<alias>`; nodeop loads `signature_provider_kms_plugin`, which signs a WIRE K1 with `ECDSA_SHA_256` as `MessageType=DIGEST` over the 32-byte signing digest, normalises low-S and recovers the id against the pinned key), and the harness signs the operator's own depot writes (`sysio.authex::createlink`) through sdk-core with a KMS `SignerProvider` registered with `WireClient.addSigner` — kiod never holds the key — as it signs its authex link proofs, its Ethereum transactions (through `KMSClientProvider.createSigner`, the harness's own ethers `AbstractSigner` over the same cached per-region client) and its Solana staking through KMS; the cluster OIDC role signs through `provision-aws-oidc.sh`'s `KmsUseKey` grant, only through an alias under `alias/wire/<account>/` named in the request, on a multi-Region `SIGN_VERIFY` key of either spec. `keyTypes` names the custodied curves (default all three). `judgeSignerArn` / `panicSignerArn` name the IAM role or user that alone may sign with the `bond.judge` / `andon.panic` key, and `delegateKeyAdminArn` the one that alone administers both, a role in the keys' own account (see `--judge-public-key`). K1 custody covers the batch operators' WIRE account keys only — producer and node K1 keys stay in SSM, since `producer_plugin` needs its block-signing key locally; set `["EM","ED"]` to keep the K1 in SSM for a nodeop without wire-sysio #768's K1 KMS signing, `["EM"]` to keep the ED keys there too for one without Ed25519 KMS signing (which also needs aws-sdk-cpp 1.11.686 or later). The pattern must carry `{account}` and `{keyType}`. Same precedence as the SSM flag; `awsRegion` must be one of the node config's `regions` |
 | `--signature-provider-batch-operator-key-policy` | | `adoptOrCreate` | how the bootstrap obtains the batch operators' keys: `adoptOrCreate` adopts the custody store's key (SSM parameter / KMS alias / an identity the context already holds) else generates one; `adoptOnly` FAILS the bootstrap when a batch operator's key is not pre-created — the policy of a pre-funded launch (`create-batch-operator-keys` first, fund the listed addresses, export the outposts, then `create`). Every other identity always adopts-or-creates |
 | `--logging-levels-console` / `--logging-levels-file` | | `info` / `debug` | per-sink levels for the HARNESS's own logger. `console` additionally sets the level of every **nodeop** logger (`net_plugin_impl`, `producer_plugin`, …): libfc filters at the logger, not the sink, so one level necessarily drives both of nodeop's sinks and the console is the binding one — it is the stream the harness captures. Raising it to `debug` on a large cluster produces GBs of nodeop output per minute; `--logging-levels-file` does NOT bound that, as it never touches nodeop's `logging.json`. |
 | `--report-path` / `--report-basename` | | `<cluster>/reports`, `cluster-build` | Report output |
@@ -364,7 +366,7 @@ verifies each operator holds its credit (`LcoImportOperatorCredit`).
 
 ```bash
 wire-cluster-tool fund-batch-operators \
-  --cluster-build-options-file cluster-build-options.json \   # batchOperatorCount, enableBatchOperatorUnderwriting, batchOperatorUnderwriting.{fundedOperatorCount,stake,reserve}, signatureProvider
+  --cluster-build-options-file cluster-build-options.json \   # batchOperatorCount, enableBatchOperatorUnderwriting, batchOperatorUnderwriting.{fundedOperatorCount,stake,reserve,gasDriftMarginBps}, signatureProvider
   --aws-cluster-node-config    aws-cluster-node-config.json \  # account, regions, ssm, optional kms
   --external-outpost-config    external-outpost-config.json \  # the deployed outposts: rpcUrls, addresses, program id, mints, asOf markers
   --ethereum-path <wire-ethereum> --solana-path <wire-solana> \ # the ABI / IDL artifacts (or WIRE_ETH_PATH / WIRE_SOLANA_PATH)
@@ -397,6 +399,14 @@ created), reads its position and its native balance on each outpost, and stakes
   (`PreLaunch`: the per-user `outpost_account` + pretoken history;
   `PostLaunch`: the outbound buffer + config). `Launching` (the frozen snapshot
   window) and `Refund` are refused, as are a frozen or paused surface.
+
+Every Ethereum write is estimated first and sent with a gas limit of the estimate
+plus `batchOperatorUnderwriting.gasDriftMarginBps` basis points, rounded up
+(`ceil(estimate × (10_000 + bps) / 10_000)`; default 2500, i.e. +25%,
+wire-ethereum's funding crank default). `eth_estimateGas` finds a gas limit at
+which the whole call, nested calls included, succeeds against the state it ran
+on, so the margin covers that state or the block context changing between
+estimation and inclusion.
 
 Every precondition of every operator — the chain id behind the Ethereum
 endpoint, the LIQSOL mint, both launch states, both per-transfer syndication
@@ -510,7 +520,10 @@ wire-cluster-tool create \
   --panic-public-key        <PUB_K1_…>
 ```
 
-Both delegate keys are required in this mode, and neither may be the development key.
+Without KMS settings both delegate keys are required in this mode; a KMS cluster that names
+none adopts or creates each in KMS and must name its signer (`judgeSignerArn` /
+`panicSignerArn`) and their administrator (`delegateKeyAdminArn`). Neither may be the
+development key.
 
 `create` never contacts either outpost. It builds the operator daemons' ABI /
 IDL files from the wire-ethereum / wire-solana builds with the config's
@@ -518,9 +531,10 @@ addresses and program id overlaid, starts each batch-operator node WITHOUT
 `batch_operator_plugin` so it only syncs the depot chain, and gates success on
 head-block advance, an outbound envelope queued for every registered outpost,
 and every batch-operator node synced (not on epoch distribution — there is no
-local chain to advance an epoch on). The batch-operator `start.sh` scripts carry
-the full daemon args. A LOCAL cluster instead gates on
-`sysio.epoch::current_epoch_index` passing the bootstrap epoch. See the repo
+local outpost to answer). The batch-operator `start.sh` scripts carry
+the full daemon args. A LOCAL cluster instead gates on every outpost chain's
+genesis epoch being decided (`sysio.msgch::outpcons`), a full OPP round trip that
+needs no traffic. See the repo
 root README's "External outpost clusters" section for the file format.
 
 ---

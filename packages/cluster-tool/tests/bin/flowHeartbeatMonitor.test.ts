@@ -140,21 +140,30 @@ describe("flow heartbeat expected refusals", () => {
 const EpochStart = "2026-10-01T00:00:00.000"
 const EpochStartMs = Date.UTC(2026, 9, 1)
 
+/** One beat: the chain's epoch, the artifact total, the time since its start, and whether it was due a whole beat. */
 interface HeartbeatFixture {
   epoch: number
   total: number
   elapsedMs: number
   currentStart?: string
-  nextStart?: string
+  /**
+   * Whether the chain is due, and has been for at least a beat (the zero-growth gate: its
+   * window counts only while a chain is due). Default true.
+   */
+  overdue?: boolean
 }
 
+/** The growth gate's knobs. */
 interface GrowthOptions {
   durationSeconds?: number
-  configuredSeconds?: number
   expectEpochFreeze?: boolean
 }
 
-/** Execute the actual growth gate and retain its first chain-time deadline across beats. */
+/**
+ * Execute the actual growth gate on one chain and retain its first chain-time deadline and its
+ * zero-growth window across beats. The monitor attached long before the first beat with the chain
+ * already due, so the total has stood still since then until it rises or the chain is not due.
+ */
 function growthResults(beats: HeartbeatFixture[], options: GrowthOptions = {}) {
   return JSON.parse(
     execFileSync(
@@ -163,19 +172,20 @@ function growthResults(beats: HeartbeatFixture[], options: GrowthOptions = {}) {
         "--input-type=module",
         "-e",
         `
-      const { oppGrowthBailReason, firstEpochGrowthDeadlineMs } = await import(process.argv[1]);
+      const { oppFrozenSinceMs, oppGrowthBailReason, firstEpochGrowthDeadlineMs } = await import(process.argv[1]);
       const options = JSON.parse(process.argv[3]);
       const duration = options.durationSeconds ?? 60;
-      const configured = options.configuredSeconds ?? duration;
-      let previousTotal = 0, deadline = null;
+      let previousTotal = 0, frozenSinceMs = -Infinity, deadline = null;
       const results = JSON.parse(process.argv[2]).map(beat => {
         deadline ??= firstEpochGrowthDeadlineMs({
           current_epoch_index: beat.epoch,
-          current_epoch_start: beat.currentStart === undefined ? process.argv[4] : beat.currentStart,
-          next_epoch_start: beat.nextStart
-        }, duration, configured);
-        const reason = oppGrowthBailReason(beat.epoch, beat.total - previousTotal, beat.total,
-          Number(process.argv[5]) + beat.elapsedMs, deadline, options.expectEpochFreeze);
+          current_epoch_start: beat.currentStart === undefined ? process.argv[4] : beat.currentStart
+        }, duration);
+        const due = beat.overdue === false ? [] : ["ETHEREUM"];
+        frozenSinceMs = oppFrozenSinceMs(frozenSinceMs, beat.total - previousTotal, due, beat.elapsedMs);
+        const reason = oppGrowthBailReason(beat.epoch >= 1, beat.total,
+          frozenSinceMs == null ? 0 : (beat.elapsedMs - frozenSinceMs) / 1000, ["ETHEREUM"], () => duration,
+          Number(process.argv[5]) + beat.elapsedMs, deadline, options.expectEpochFreeze, due);
         previousTotal = beat.total;
         return { reason, deadline };
       });
@@ -210,7 +220,7 @@ describe("first post-bootstrap artifact growth", () => {
   })
 
   it.each([60000, 60001, 90000])(
-    "bails on the first zero delta at/past the deadline: %sms",
+    "bails at/past the deadline when nothing has grown: %sms",
     elapsedMs => {
       expect(
         growthResults([{ epoch: 1, total: 0, elapsedMs }])[0].reason
@@ -220,10 +230,10 @@ describe("first post-bootstrap artifact growth", () => {
 
   it("uses chain time, not first observation time, and never resets the deadline", () => {
     const results = growthResults([
-      { epoch: 1, total: 2, elapsedMs: 30000 },
+      { epoch: 1, total: 0, elapsedMs: 30000 },
       {
         epoch: 2,
-        total: 2,
+        total: 0,
         elapsedMs: 61000,
         currentStart: "2026-10-01T00:01:00.000"
       }
@@ -236,7 +246,7 @@ describe("first post-bootstrap artifact growth", () => {
     ).toContain("zero growth")
   })
 
-  it("honors the configured duration and an explicit duration override", () => {
+  it("honors the chain's monitored minimum duration", () => {
     expect(
       growthResults([{ epoch: 1, total: 0, elapsedMs: 90000 }], {
         durationSeconds: 120
@@ -244,27 +254,53 @@ describe("first post-bootstrap artifact growth", () => {
     ).toBeNull()
     expect(
       growthResults([{ epoch: 1, total: 0, elapsedMs: 30000 }], {
-        configuredSeconds: 60,
         durationSeconds: 30
       })[0].reason
     ).toContain("zero growth")
   })
 
-  it("recovers the start from next_epoch_start and applies the override to that start", () => {
-    const result = growthResults(
-      [
-        {
-          epoch: 1,
-          total: 0,
-          elapsedMs: 30000,
-          currentStart: null,
-          nextStart: "2026-10-01T00:01:00.000Z"
-        }
-      ],
-      { configuredSeconds: 60, durationSeconds: 30 }
-    )[0]
-    expect(result.deadline).toBe(EpochStartMs + 30000)
-    expect(result.reason).toContain("zero growth")
+  it("never bails an idle cluster: zero growth with no chain overdue is healthy", () => {
+    expect(
+      growthResults([
+        { epoch: 1, total: 2, elapsedMs: 30000 },
+        { epoch: 1, total: 2, elapsedMs: 600000, overdue: false },
+        { epoch: 3, total: 2, elapsedMs: 900000, overdue: false }
+      ]).map(result => result.reason)
+    ).toEqual([null, null, null])
+  })
+
+  it("passes quiet beats between healthy deliveries: each growth restarts the window", () => {
+    // A 60 s minimum is a 120 s window; deliveries every other 90 s beat leave a quiet beat between.
+    expect(
+      growthResults([
+        { epoch: 2, total: 2, elapsedMs: 90000 },
+        { epoch: 2, total: 2, elapsedMs: 180000 },
+        { epoch: 3, total: 4, elapsedMs: 270000 },
+        { epoch: 3, total: 4, elapsedMs: 360000 },
+        { epoch: 4, total: 6, elapsedMs: 450000 }
+      ]).map(result => result.reason)
+    ).toEqual([null, null, null, null, null])
+  })
+
+  it("passes a prolonged idle period: the window counts only from when a chain is due again", () => {
+    const results = growthResults([
+      { epoch: 2, total: 2, elapsedMs: 90000 },
+      { epoch: 2, total: 2, elapsedMs: 1800000, overdue: false },
+      { epoch: 2, total: 2, elapsedMs: 3600000, overdue: false },
+      // Due again an hour after the last growth: the window starts here.
+      { epoch: 2, total: 2, elapsedMs: 3690000 },
+      { epoch: 2, total: 2, elapsedMs: 3780000 },
+      // Still nothing 180 s into the 120 s window while due: a real stall.
+      { epoch: 2, total: 2, elapsedMs: 3870000 }
+    ])
+    expect(results.slice(0, 5).map(result => result.reason)).toEqual([null, null, null, null, null])
+    expect(results[5].reason).toContain("zero growth (total=2) for 180s")
+  })
+
+  it("fails closed when epoch 1 has no start at all", () => {
+    expect(
+      growthResults([{ epoch: 1, total: 0, elapsedMs: 1000, currentStart: null }])[0].reason
+    ).toContain("zero growth")
   })
 
   it("fails closed when epoch 1 has no usable timestamp", () => {
@@ -301,6 +337,17 @@ describe("first post-bootstrap artifact growth", () => {
     expect(help).toContain("--expect-freeze")
     expect(help).toContain("Default FATAL")
     expect(help).toContain("growth=first-epoch-boundary")
+    expect(help).toContain("idle is never a stall")
+  })
+
+  it("documents the head-advance and undecided-epoch bails, and that a freeze never silences the head", () => {
+    const help = execFileSync(process.execPath, [MonitorScript, "--help"], {
+      encoding: "utf8"
+    })
+    expect(help).toContain("depot head block frozen across a beat")
+    expect(help).toContain("undecided past")
+    expect(help).toContain("u = current epoch still undecided")
+    expect(help).toContain("head-advance bails still fire")
   })
 })
 

@@ -1,7 +1,7 @@
 /** Exact accounting captured before the scenario operation. */
 export interface SyndicationChallengeSnapshot {
-  /** Pre-operation supply. */
-  readonly supply: bigint
+  /** Pre-operation outstanding shadow: supply plus the yield pending in `liqpending`. */
+  readonly outstanding: bigint
   /** Pre-operation holder. */
   readonly holder: bigint
   /** Pre-operation bonder. */

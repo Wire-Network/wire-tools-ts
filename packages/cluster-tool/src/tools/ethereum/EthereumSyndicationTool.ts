@@ -51,6 +51,7 @@ import type { OutputKey } from "../../orchestration/OutputStore.js"
 import type { StepInput } from "../../orchestration/StepRunner.js"
 import { Report } from "../../report/Report.js"
 import { mapSeries } from "../../utils/asyncUtils.js"
+import { ceilDiv } from "../../utils/bigintUtils.js"
 import {
   loadOutpostContract,
   resolveLatestNonce
@@ -103,6 +104,15 @@ export namespace EthereumSyndicationTool {
   export const LiqEthTokenPrecision = 18
   /** Confirmations every write waits for. */
   export const Confirmations = 1
+  /**
+   * Percent of its `eth_estimateGas` result every write adds to its gas limit. The estimate runs in the latest
+   * block, and a write mined in the next one can need more: a syndication sent the block after the previous one
+   * ran the outpost's `OPP.exitSendMode` out of gas at its bare estimate. Raising it pads every write this tool
+   * sends.
+   */
+  export const GasLimitHeadroomPercent = 20n
+  /** Denominator of {@link GasLimitHeadroomPercent}. */
+  export const PercentScale = 100n
 
   /** `SyndicationPool` functions the tool encodes, by ABI name. */
   export enum PoolFunction {
@@ -613,8 +623,27 @@ export namespace EthereumSyndicationTool {
   }
 
   /**
-   * Send `request` from `signer` with an explicitly drawn nonce and wait for
-   * it to mine — the ONE submission path for this tool's runners.
+   * The gas limit a write is sent with: its estimate plus {@link GasLimitHeadroomPercent}, rounded up.
+   *
+   * @param estimate - The write's `eth_estimateGas` result.
+   * @returns The padded gas limit.
+   * @throws If `estimate` is not positive.
+   */
+  export function gasLimitWithHeadroom(estimate: bigint): bigint {
+    Assert.ok(
+      estimate > 0n,
+      `EthereumSyndicationTool.gasLimitWithHeadroom: estimate must be positive, got ${estimate}`
+    )
+    return (
+      estimate +
+      (estimate * GasLimitHeadroomPercent + PercentScale - 1n) / PercentScale
+    )
+  }
+
+  /**
+   * Send `request` from `signer` with an explicitly drawn nonce and a gas limit
+   * padded over its estimate ({@link gasLimitWithHeadroom}), and wait for it to
+   * mine — the ONE submission path for this tool's runners.
    *
    * @param signer - The signing wallet (connected).
    * @param request - The call to send.
@@ -628,7 +657,9 @@ export namespace EthereumSyndicationTool {
     label: string
   ): Promise<ethers.TransactionReceipt> {
     const nonce = await resolveLatestNonce(signer),
-      response = await signer.sendTransaction({ ...request, nonce }),
+      transaction = { ...request, nonce },
+      gasLimit = gasLimitWithHeadroom(await signer.estimateGas(transaction)),
+      response = await signer.sendTransaction({ ...transaction, gasLimit }),
       receipt = await response.wait(Confirmations)
     Assert.ok(
       receipt?.status === 1,
@@ -1072,6 +1103,27 @@ export namespace EthereumSyndicationTool {
   }
 
   /**
+   * The most wei a liqETH transfer can move short of its value at `rate` (it never moves more) —
+   * pure. `RewardsERC20._update` moves `floor(value · totalShares / totalPooledEth)` shares and emits
+   * `from`'s balance reduction, so the shortfall is under one share's worth plus one wei. `index` is
+   * `floor(totalPooledEth · unit / totalShares)`, so a share is worth less than `(index + 1) / unit`
+   * wei and the shortfall is at most `floor(index / unit) + 1`: `ceil(index / unit)`, or one more
+   * when `unit` divides `index`, since the floored index can hide a share worth just over a whole wei.
+   * The bound behind `BatchOperatorUnderwritingSteps.SyndicationCreditRoundingLoss`.
+   *
+   * @param rate - The share rate the transfer ran at.
+   * @returns The bound, in wei.
+   * @throws If the rate's `unit` is not positive.
+   */
+  export function liqEthShareRoundingLossWei(rate: LiqEthRate): bigint {
+    Assert.ok(
+      rate.unit > 0n,
+      `EthereumSyndicationTool: liqETH unit ${rate.unit} is not positive`
+    )
+    return rate.index / rate.unit + 1n
+  }
+
+  /**
    * The balance a liqETH holder ends with after receiving `value` wei, by the
    * token's own share arithmetic: the holder's shares are recovered from its
    * balance, `ceil(value · unit / index)` shares are added, and the result is
@@ -1102,11 +1154,6 @@ export namespace EthereumSyndicationTool {
       `EthereumSyndicationTool: no share count yields balance ${balance} at index ${index}/${unit}`
     )
     return ((shares + ceilDiv(value * unit, index)) * index) / unit
-  }
-
-  /** `ceil(numerator / denominator)` for non-negative bigints. */
-  function ceilDiv(numerator: bigint, denominator: bigint): bigint {
-    return (numerator + denominator - 1n) / denominator
   }
 
   /**

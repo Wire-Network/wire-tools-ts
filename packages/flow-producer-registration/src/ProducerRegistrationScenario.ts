@@ -217,6 +217,7 @@ export class ProducerRegistrationScenario extends FlowScenario {
     "A fresh account bonds 2.0 LIQSOL and 2.0 LIQETH on the depot, registers as a producer, enters the ranked schedule, is demoted for missed rounds, recovers, and withdraws both bonds"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     // One producer ACCOUNT per producer NODE — see the constants' note on why the two counts
     // are set equal, and why one above the `min_schedule_size` floor.
@@ -249,10 +250,10 @@ export class ProducerRegistrationScenario extends FlowScenario {
           Constants.demotionDeadlineMs(ScheduleSize) +
           ProtocolTiming.PollDeadlineBufferMs
       },
-      // The same epoch duration the claim verify's runner reads (`ctx.config.epochDurationSec`).
+      // The same config the claim verify's runner reads (`ctx.config`).
       remitClaimStepOptions = {
         timeoutMs: WireCollateralTool.remitClaimStepTimeoutMs(
-          cluster.context.config.epochDurationSec
+          cluster.context.config
         )
       }
 

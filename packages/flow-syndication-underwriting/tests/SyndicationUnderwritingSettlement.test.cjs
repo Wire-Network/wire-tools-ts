@@ -30,10 +30,14 @@ for (const fault of ["none", "first", "second", "wallet", "fees"]) {
       fee = SyndicationScenario.feeOf(Constants.Amount, Constants.FeeBps)
     new SyndicationUnderwritingScenario().plan(build)
     ctx.outputs.set(Constants.Before, { holder: 0n, bonder: 0n, fees: 0n })
+    mock.method(
+      SyndicationScenario,
+      "readSyndicationReleased",
+      async (_ctx, key) => (key === Constants.FirstEpoch ? Constants.Amount : 0n)
+    )
     mock.method(SyndicationScenario, "readEnvelope", async (_ctx, key) =>
       key === Constants.FirstEpoch
         ? {
-            released: Constants.Amount.toString(),
             synd_total: (
               Constants.Amount + (fault === "first" ? 1n : 0n)
             ).toString()

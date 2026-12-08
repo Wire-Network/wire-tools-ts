@@ -473,7 +473,9 @@ export async function assertProbePaid(
 }
 
 /**
- * The late owner's NFT claim reached the depot over OPP: a tier-1 `nodeowners` row.
+ * The late owner's NFT claim reached the depot over OPP: a tier-1 `nodeowners` row. The claim
+ * drives Ethereum itself: the relays report the outpost's backlog to the depot
+ * (`sysio.msgch::reportqueue`), which makes Ethereum ship the envelope the outpost answers with it.
  *
  * @param ctx - The build context.
  */
@@ -759,6 +761,7 @@ export class GovernanceHandoffScenario extends FlowScenario {
     "Tier-1 node owners take sysio through sysio.nodes, govern it by msig, absorb a late owner, then hand it to a stand-in council"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,

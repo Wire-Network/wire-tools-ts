@@ -3,41 +3,33 @@ import { NestedError } from "@wireio/shared"
 import { z } from "zod"
 
 /**
- * Default `batch_op_groups`. Changing it changes the legal DERIVED roster
- * lattice AND the "on duty once every N epochs" rotation that `sysio.opreg`'s
- * termination window is validated against.
+ * The group COUNT (`batch_op_groups`) of every chain's schedule, mirrored from
+ * `sysio.epoch.hpp`'s `FIXED_SCHEDULE_GROUPS`: a chain runs one group, which
+ * keeps its members and changes only with an announcement one advance ahead
+ * (`epochstate.next_group`). `sysio.epoch::setconfig` refuses any other count.
+ * Keep in lock-step with the contract.
  */
-export const DefaultBatchOperatorGroupCount = 3
+export const FixedScheduleGroups = 1
 /**
- * Floor for the derived group SIZE — the depot rejects a zero size, so a group
- * COUNT wider than the roster still derives one-member groups (and then fails
- * the fits-the-roster rule with the flags named).
+ * Floor for the derived group SIZE — the depot rejects a zero size. The
+ * smallest group the depot accepts: one relay.
  */
 export const MinimumOperatorsPerEpoch = 1
 /**
- * Depot ceilings, mirrored from `sysio.epoch.hpp` so an over-large topology
+ * Depot ceiling on the group SIZE, mirrored from `sysio.epoch.hpp`'s
+ * `MAX_OPERATORS_PER_EPOCH` (Ethereum's 7 operators) so an illegal topology
  * fails HERE instead of inside `sysio.epoch::setconfig` after the whole cluster
- * has been stood up: a group holds at most Ethereum's 7 operators and the window
- * at most Solana's 8 groups. The two bound the window, so the contract derives
- * its window ceiling from them instead of checking it separately. Keep in
- * lock-step with the contract.
+ * has been stood up. Keep in lock-step with the contract.
  */
 export const MaxOperatorsPerEpoch = 7
-export const MaxBatchOperatorGroups = 8
-/**
- * The largest schedule window (`batch_operator_minimum_active`), derived from
- * the two ceilings above the way `sysio.epoch.hpp` derives
- * `MAX_SCHEDULED_BATCH_OPERATORS`. Nothing checks it separately.
- */
-export const MaxScheduledBatchOperators = MaxBatchOperatorGroups * MaxOperatorsPerEpoch
 /**
  * HARNESS ceiling on the roster — not a depot limit.
  * `Constants.batchOperatorLabel` names operators `batchop.<letter>` off a
  * 26-letter alphabet and wraps modulo its length, so index 26 would collide with
  * index 0: two operators would share one WIRE account, parallel provisioning
  * would try to create it twice, and their node/key config would reuse a single
- * identity. The depot itself would accept a larger roster (it schedules the
- * window and leaves the rest out), so raising this means giving
+ * identity. The depot itself would accept a larger roster (it seats the group
+ * and leaves the rest standing by), so raising this means giving
  * `batchOperatorLabel` a unique suffix past 26 first — the way `producerName`
  * already does.
  */
@@ -57,8 +49,8 @@ function positiveCountSchema(field: string) {
 }
 
 /**
- * Caller-facing schedule inputs: the roster plus either half of an explicit
- * shape. Single-field ceilings live here so an out-of-range flag is rejected on
+ * Caller-facing schedule inputs: the roster plus an optional explicit group
+ * size. Single-field ceilings live here so an out-of-range flag is rejected on
  * its own field path instead of surfacing as a downstream arithmetic failure.
  */
 export const BatchOperatorScheduleOptionsSchema = z.object({
@@ -78,11 +70,6 @@ export const BatchOperatorScheduleOptionsSchema = z.object({
     // `nullish`, not `optional`: the persisted `ClusterConfig` stores an unset
     // override as NULL (it must survive the JSON round-trip), and callers pass
     // that value straight through.
-    .nullish(),
-  batchOpGroups: positiveCountSchema("batch-op-groups")
-    .refine(value => value <= MaxBatchOperatorGroups, {
-      message: `batch-op-groups exceeds the depot ceiling of ${MaxBatchOperatorGroups}`
-    })
     .nullish()
 })
 
@@ -92,65 +79,50 @@ export type BatchOperatorScheduleOptions = z.infer<
 >
 
 /**
- * The largest ODD group SIZE that fits `batchOperatorCount` into
- * `batchOpGroups` groups: `floor(count / groups)` capped at
+ * The largest ODD group SIZE the roster fills: `batchOperatorCount` capped at
  * {@link MaxOperatorsPerEpoch}, rounded DOWN to odd, floored at
  * {@link MinimumOperatorsPerEpoch}.
  *
- * FLOOR because `schbatchgps` asserts the ACTIVE pool is at least
- * `size × groups`; CAPPED because `setconfig` rejects a larger group, so a
- * roster wider than the window leaves its extra operators unscheduled; ODD
- * because the depot's path-2 consensus threshold is a strict group majority
- * (`opp-consensus.md`).
+ * CAPPED because `setconfig` rejects a larger group; ODD because the depot's
+ * path-2 consensus threshold is a strict group majority (`opp-consensus.md`).
+ * The derived shape is exact, so a roster this does not reproduce is refused.
  *
  * @param batchOperatorCount - Bootstrapped batch operators in the roster.
- * @param batchOpGroups - The sliding-window group COUNT (positive).
  * @returns The derived group size.
  */
-function deriveOperatorsPerEpoch(
-  batchOperatorCount: number,
-  batchOpGroups: number
-): number {
-  const fits = Math.min(
-      Math.floor(batchOperatorCount / batchOpGroups),
-      MaxOperatorsPerEpoch
-    ),
+function deriveOperatorsPerEpoch(batchOperatorCount: number): number {
+  const fits = Math.min(batchOperatorCount, MaxOperatorsPerEpoch),
     odd = fits % 2 === 0 ? fits - 1 : fits
   return Math.max(MinimumOperatorsPerEpoch, odd)
 }
 
 /**
- * The depot's batch-operator sliding-window schedule, DERIVED from the options
- * and cross-validated in the same pass. The spec:
+ * The depot's batch-operator schedule, DERIVED from the options and
+ * cross-validated in the same pass. A chain runs one group
+ * ({@link FixedScheduleGroups}) of `operators_per_epoch` members; the spec:
  *
  * ```
- * groups = 3
  * assert(group_size % 2 == 1)
- * total  = groups * group_size
+ * assert(group_size <= roster)
  * ```
  *
- * On the DERIVED path (the caller states NEITHER half) that admits exactly the
- * ODD multiples of 3 — `3, 9, 15, 21` — because `count / 3` must be a whole ODD
- * number for `total` to equal the roster. An explicit size or group count takes
- * the caller off that lattice and onto what the depot actually enforces
- * (`total <= roster`), so `{ count: 6, operatorsPerEpoch: 1, batchOpGroups: 3 }`
- * is legal.
+ * On the DERIVED path (no explicit size) the group holds every bootstrapped
+ * batch operator, which admits exactly the ODD rosters up to
+ * {@link MaxOperatorsPerEpoch} — `1, 3, 5, 7`. An explicit size takes the caller
+ * onto what the depot actually enforces (`size <= roster`, since
+ * `schbatchgps` seats the group from the ACTIVE pool), so
+ * `{ count: 4, operatorsPerEpoch: 3 }` (one group of three and a standby) is
+ * legal.
  *
- * Cross-field rules live in the transform because each needs the whole resolved
- * triple; single-field ceilings stay on
+ * Cross-field rules live in the transform because each needs the resolved
+ * size and the roster; single-field ceilings stay on
  * {@link BatchOperatorScheduleOptionsSchema}.
  */
 export const BatchOperatorScheduleSchema =
   BatchOperatorScheduleOptionsSchema.transform((options, ctx) => {
-    const { batchOperatorCount, operatorsPerEpoch, batchOpGroups } = options,
-      groups = batchOpGroups ?? DefaultBatchOperatorGroupCount,
-      // DERIVED = NEITHER half stated. An explicit group COUNT takes the caller
-      // off the `groups = 3` lattice just as an explicit size does.
-      isDerived = operatorsPerEpoch == null && batchOpGroups == null,
-      size =
-        operatorsPerEpoch ??
-        deriveOperatorsPerEpoch(batchOperatorCount, groups),
-      total = size * groups
+    const { batchOperatorCount, operatorsPerEpoch } = options,
+      isDerived = operatorsPerEpoch == null,
+      size = operatorsPerEpoch ?? deriveOperatorsPerEpoch(batchOperatorCount)
 
     if (size % 2 !== 1) {
       ctx.addIssue({
@@ -161,45 +133,40 @@ export const BatchOperatorScheduleSchema =
           `(an even group has no strict majority, so the depot's path-2 consensus threshold is undefined)`
       })
     }
-    // DERIVED path: the default shape is exact, so the roster must sit on the
-    // lattice. Checked before the generic fits rule so the actionable message
-    // wins for an off-lattice roster.
-    if (isDerived && total !== batchOperatorCount) {
+    // DERIVED path: the default shape is exact, one group of the whole roster,
+    // so the roster must fit one group. Checked before the generic fits rule so
+    // the actionable message wins.
+    if (isDerived && size !== batchOperatorCount) {
       ctx.addIssue({
         code: "custom",
         path: ["batchOperatorCount"],
         message:
-          `batch-operator-count must be ODD and divisible by ${DefaultBatchOperatorGroupCount} ` +
-          `(3, 9, 15, 21) — got ${batchOperatorCount}; ` +
-          `pass --operators-per-epoch OR --batch-op-groups to state a shape explicitly`
+          `batch-operator-count must be ODD and at most ${MaxOperatorsPerEpoch} — got ${batchOperatorCount}; ` +
+          `the default schedule is one group of every batch operator; ` +
+          `pass --operators-per-epoch to seat a smaller group and keep the rest standing by`
       })
-    } else if (total > batchOperatorCount) {
+    } else if (size > batchOperatorCount) {
       // What `schbatchgps` actually asserts: the ACTIVE pool must fill the
-      // initial window, and every bootstrapped operator is ACTIVE on
-      // registration — so the roster size IS the available pool.
+      // group, and every bootstrapped operator is ACTIVE on registration — so
+      // the roster size IS the available pool.
       ctx.addIssue({
         code: "custom",
         path: ["batchOperatorCount"],
         message:
-          `batch-operator group shape needs ${total} ACTIVE batch operators ` +
-          `(operators-per-epoch ${size} × batch-op-groups ${groups}) ` +
+          `a batch-operator group of operators-per-epoch ${size} needs ${size} ACTIVE batch operators ` +
           `but batch-operator-count is ${batchOperatorCount} — raise --batch-operator-count ` +
-          `or lower --operators-per-epoch / --batch-op-groups`
+          `or lower --operators-per-epoch`
       })
     }
 
-    return {
-      operatorsPerEpoch: size,
-      batchOpGroups: groups,
-      batchOperatorMinimumActive: total
-    }
+    return { operatorsPerEpoch: size }
   })
 
 /**
- * The resolved schedule: group SIZE (`operators_per_epoch`), group COUNT
- * (`batch_op_groups`), and the scheduled total
- * (`batch_operator_minimum_active`) that `sysio.epoch::schbatchgps` requires the
- * ACTIVE roster to cover. Schema-inferred — never hand-declared.
+ * The resolved schedule: the SIZE (`operators_per_epoch`) of the chain's one
+ * group. `sysio.epoch::setconfig` takes it as `batch_operator_minimum_active`
+ * too, which it requires to equal the size. Schema-inferred — never
+ * hand-declared.
  */
 export type BatchOperatorSchedule = z.infer<typeof BatchOperatorScheduleSchema>
 
@@ -213,7 +180,7 @@ export namespace BatchOperatorSchedule {
    * `ClusterBuildDefaults.epochConfig` when building the `epoch::setconfig`
    * payload, so the CLI/flow boundary and the step can never disagree.
    *
-   * @param options - The roster plus any explicit shape overrides.
+   * @param options - The roster plus any explicit group size.
    * @returns The validated schedule.
    * @throws NestedError when a depot or harness invariant would be violated.
    */

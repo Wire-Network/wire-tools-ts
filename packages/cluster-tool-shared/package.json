@@ -1,6 +1,6 @@
 {
   "name": "@wireio/cluster-tool-shared",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Shared zod schema-first shapes (persisted configs and wire envelopes) behind SchemaCodec",
   "private": false,
   "publishConfig": {
@@ -35,11 +35,13 @@
   "dependencies": {
     "@3fv/prelude-ts": "^0.8.42",
     "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.110",
+    "@wireio/sdk-core": "^1.0.119",
     "@wireio/shared": "^1.0.109",
+    "lodash": "^4.17.23",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@types/lodash": "^4.17.24",
     "@types/node": "25.5.0",
     "ajv": "^8.20.0",
     "ts-jest": "^29.4.6",

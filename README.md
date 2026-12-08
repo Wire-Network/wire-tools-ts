@@ -117,6 +117,15 @@ cd ../wire-ethereum && pnpm install && pnpm build      # npx hardhat compile
 cd ../wire-solana && npm install && npm run build:programs
 ```
 
+The batch operators' relay reports each outpost's outbound backlog to the depot
+(`sysio.msgch::reportqueue`, which makes a chain due for a message an outpost queued).
+wire-ethereum must be at a version whose `OPP` declares the `pendingOutbound()` view the relay
+reads. On Solana the relay decodes `OutboundMessageBuffer.attestation_count` and
+`LatestOutboundEnvelope.epoch_index` at fixed offsets, so the bootstrap checks that the
+`liqsol_core` IDL declares those layouts (and `EpochDeliveries.deliveries` records carrying an
+`operator` key): a check of the relay's decode surface, not of an outpost version. The bootstrap's
+artifact preparation refuses a build failing either check before any operator daemon starts.
+
 ## Install & build this repo
 
 ```bash
@@ -132,11 +141,15 @@ pnpm workspace (no nx/turbo/lerna); everything lives under `packages/`.
 |---|---|---|
 | `cluster-tool` | `@wireio/cluster-tool` | Core harness: process managers, chain clients, bootstrap, **`wire-cluster-tool` CLI** |
 | `flow-operator-collateral-deposit` | `@wireio/test-flow-operator-collateral-deposit` | Node-operator collateral deposit + withdraw remit |
-| `flow-batch-operator-termination` | `@wireio/test-flow-batch-operator-termination` | Batch-operator termination via delivery underperformance |
+| `flow-batch-operator-termination` | `@wireio/test-flow-batch-operator-termination` | Batch-operator eviction from the one chain it misses (it stays ACTIVE with its bond), then governance termination pays the bond back |
 | `flow-liq-syndication` | `@wireio/test-flow-liq-syndication` | Real syndication reaches the destination wallet; reported yield is fully released |
 | `flow-liq-yield` | `@wireio/test-flow-liq-yield` | Syndicated liqSOL parked → linked → credited; reported yield minted, sold through `sysio.swap`, claimed as WIRE; `DESYNDICATE_LIQ` paid on the outpost |
 | `flow-liq-kicker` | `@wireio/test-flow-liq-kicker` | `sysio.kicker` pays LIQETH holders the accrued WIRE gift — a manual kick checked against the accrual model, then a batch operator's crank-pushed kick when the nodeop carries it |
 | `flow-emissions-soak` | `@wireio/test-flow-emissions-soak` | Multi-hour emissions + `sysio.dclaim` payout soak |
+| `flow-economic-clock` | `@wireio/test-flow-economic-clock` | The economic clock beside consensus: economic epochs on their own grid pay emissions, a withdrawal matures only once both clocks pass, a held payout leaves OPP running and pays the whole period once funded, and the andon cord leaves emissions and `claimpay` working |
+| `flow-per-chain-epochs` | `@wireio/test-flow-per-chain-epochs` | Each outpost chain runs its own depot-paced consensus epoch: kept due, Ethereum at a 60 s minimum and Solana at 150 s each advance on their own minimum, an operator joined to one chain is seated only there, `leavechain` stops its new seats on that chain while the other keeps seating it, and a pause of Ethereum holds only Ethereum while Solana, kept due, advances and a Solana-only withdrawal matures |
+| `flow-depot-paced-epochs` | `@wireio/test-flow-depot-paced-epochs` | Each outpost chain's epochs are paced by the depot: an idle chain stays in its decided epoch while the economic clock ticks, an outpost backlog reported by a strict majority (an Ethereum burst) or a depot-queued message (a Solana desyndication) makes its chain alone due after its minimum and traffic wait, a strict majority decides at its second delivery, and a member restarted inside the late window has its late delivery credited |
+| `flow-fixed-batch-op-group` | `@wireio/test-flow-fixed-batch-op-group` | Production's fixed schedule, one group of three and a bootstrapped standby: the group holds while every chain advances; a member that leaves both chains is replaced by the standby, announced one advance ahead, and with a staying member's relay stopped every chain decides only by accepting the standby's deliveries |
 | `flow-ethereum-round-trip` | `@wireio/test-flow-ethereum-round-trip` | Fresh ETH → liqETH → shadow → external liqETH redemption, exact net of the desyndication fee |
 | `flow-batch-relay-restart` | `@wireio/test-flow-batch-relay-restart` | Real relay restarts with a durable pending payout and resumes exact settlement |
 | `flow-batch-roster-replacement` | `@wireio/test-flow-batch-roster-replacement` | Nonbootstrap replacement is consumed by both outposts and records canonical accepted deliveries |
@@ -168,10 +181,11 @@ and outbound queue entries are intermediate checks.
 | `flow-batch-relay-restart` | The Ethereum round trip with the sole live relay stopped while a durable return waits; retained-data restart must finish the payout |
 | `flow-batch-roster-replacement` | Both real registries consume the nonbootstrap replacement; its recorded votes match accepted canonical envelopes on both outposts |
 
-The other seven enabled flows (`flow-batch-operator-slashing`,
-`flow-batch-operator-termination`, `flow-emissions-soak`, `flow-governance-handoff`,
-`flow-node-owner-nft`, `flow-operator-collateral-deposit`, `flow-producer-registration`)
-exercise their own paths. Imported
+The other eleven enabled flows (`flow-batch-operator-slashing`,
+`flow-batch-operator-termination`, `flow-depot-paced-epochs`, `flow-economic-clock`,
+`flow-emissions-soak`, `flow-fixed-batch-op-group`, `flow-governance-handoff`, `flow-node-owner-nft`,
+`flow-operator-collateral-deposit`, `flow-per-chain-epochs`, `flow-producer-registration`) exercise
+their own paths. Imported
 bootstrap collateral and reward funding have their own assertions. The eight
 former disabled swap/reserve flows have been removed.
 
@@ -323,21 +337,34 @@ for the run's entire life:
 node scripts/flow-heartbeat-monitor.mjs --cluster-path <cluster-dir>
 ```
 
-Every 90s it probes chain liveness, operators, epoch state, msgch envelopes,
-`data/opp-debugging/` per-direction artifact counts, and the aggregate cluster
-log (FATAL vs NOISE classified), printing one `HB …` line per cycle — and it
-**bails loudly** on the fatal conditions (epoch stall, zero-delta opp-debugging,
-plugin-layer failures) instead of letting a dead run burn its full `pollUntil`
-deadline. It self-concludes when the flow exits. `--interval-seconds` /
-`--epoch-duration-seconds` are the only tuning knobs; everything else derives
-from the cluster's `cluster-config.json`.
+Every 90s it probes chain liveness, operators, every outpost chain's epoch state
+(`epoch=ETHEREUM:<n>,SOLANA:<n>`, `p` marking a paused chain, then `i` an idle
+chain, `w` one with traffic waiting for its `due_at`, `d` one that is due) and its
+current-epoch backlog reports (`qreports=ETHEREUM:<reporters>/<seats>,…` from
+`sysio.msgch::qreports`: the eligible members that reported, over the seats of the
+chain's group on duty, a strict majority of which records the chain's traffic), msgch
+envelopes, `data/opp-debugging/` per-direction artifact counts, and the aggregate
+cluster log (FATAL vs NOISE classified), printing one `HB …` line per cycle — and it
+**bails loudly** on the fatal conditions (a chain that is due and still at its epoch
+about twice its own minimum past `due_at`, a chain that never starts epoch 1, no
+opp-debugging growth, plugin-layer failures) instead of letting a dead run burn its
+full `pollUntil` deadline. Epochs are depot-paced, so an idle chain (no traffic)
+legitimately stays in its epoch and an idle cluster grows no artifacts: idle is never
+a stall. The zero-growth bail needs both a chain due for a whole beat and no growth
+for more than twice the slowest chain's duration, counted only while a chain is due:
+a quiet beat between deliveries never bails, and an idle period never counts. It
+self-concludes when the flow exits. `--interval-seconds` / `--epoch-duration-seconds`
+(every chain's minimum; default each chain's `outpostEpochDurationSec`) are the only
+tuning knobs; everything else derives from the cluster's `cluster-config.json`.
 
 OutpostFrozen (`custom program error: 0x17c7`) and `EnforcedPause()` are FATAL
 by default. **Only `flow-emergency-stop` passes `--expect-freeze` to the monitor**
 when deliberately exercising paused outposts; it counts and quotes those exact
 refusals as NOISE, while preserving unrelated failures and all liveness bails.
 The liquidity flows run without this flag. It is distinct from
-`--expect-epoch-freeze`, which permits a deliberate epoch stall.
+`--expect-epoch-freeze`, which permits a deliberate stall of a chain that is due
+(`flow-batch-operator-slashing`, `flow-economic-clock` and `flow-per-chain-epochs`
+hold one chain's epoch on purpose); an idle chain needs no flag.
 
 Rules of the road (binding for sessions/automation; see
 `wire-platform-manifest/.claude/rules/run-flows-via-canonical-scripts.md` and
@@ -477,9 +504,9 @@ depot needs them too:
 |---|---|
 | `OPPContracts` | deploys `sysio.andon` before the contracts that read its cord (`sysio.swap`, `sysio.liq`, `sysio.bond`, `sysio.synd`), and `sysio.bond` before `sysio.synd`, all privileged through `setsyscode`; `OPPCodeGrants` then grants `@sysio.code` to `sysio.bond` and `sysio.synd` (`sysio.andon` sends no inline action) |
 | `DelegateNamePrefixes` | creates `andon` and `bond`, the names the delegate accounts sit under, so no node owner can register them (a claim of an existing account is rejected); their `active` is one nothing satisfies |
-| `PanicAccount` | creates `andon.panic`, the account that may pull and clear the cord besides `sysio`, under `--panic-public-key` (the cluster's initial key when omitted) |
+| `PanicAccount` | creates `andon.panic`, the account that may pull and clear the cord besides `sysio`, under `--panic-public-key` (when omitted, a key a KMS cluster adopts or creates in KMS, else the cluster's initial key) |
 | `EmergencyStop` | funds and delegates native `pull`/`clear` permissions to `andon.panic` and `sysio`, then links each action before any liq token is registered |
-| `JudgeAccount` | creates `bond.judge`, the account that may rule a bond request besides `sysio`, under `--judge-public-key` (the cluster's initial key when omitted) |
+| `JudgeAccount` | creates `bond.judge`, the account that may rule a bond request besides `sysio`, under `--judge-public-key` (when omitted, a key a KMS cluster adopts or creates in KMS, else the cluster's initial key) |
 | `BondRulings` | funds and delegates native `rslvvalid`/`rslvinvalid` permissions on `sysio.bond` to `bond.judge` and `sysio`, then links each ruling |
 | `SyndicationConfig` | after `ShadowLiqTokens`: `sysio.bond::setconfig` (hold bond 1000 bps), one `sysio.synd::setconfig` per shadow pair (`ETHEREUM`/`LIQETH`, `SOLANA`/`LIQSOL`: free syndication and desyndication charged at floor(quantity × 5 / 10000) plus a pair-specific flat fee, buckets of one million tokens, a 60 s challenge window, a one-token challenge charge and flat fees / gross minima of 5,000,000 / 100,000,000 for LIQETH and 100,000 / 50,000,000 for LIQSOL (9 decimals; flat < minimum; both round-trip legs’ gas: Ethereum ≈507k gas, Solana 9k–104k lamports)), with custody shortfall allowance 100 bps for LIQETH and zero for LIQSOL; then verifies that each shadow is at the depot's 9 decimals and each pair is an active liq token with an active binding |
 
@@ -545,12 +572,16 @@ command comes first).
 | `--producer-count` | `-p` | `1` | producer **accounts** to register on-chain |
 | `--batch-operator-count` | `-b` | `3` | batch operators |
 | `--underwriter-count` | `-u` | `0` | compatibility option; nonzero values are rejected |
-| `--epoch-duration-sec` | | `300` | minimum epoch duration in seconds (60 is the depot floor — `sysio.epoch::setconfig` rejects lower) |
+| `--epoch-duration-sec` | | each chain's own | minimum consensus epoch duration in seconds of every outpost chain without its own `--outpost-epoch-duration-sec-<chain>` (10 is the depot floor — `sysio.epoch::setconfig` rejects lower); also the economic default. Omitted, each such chain takes its own default and the cluster config persists `epochDurationSec: null`. Every flow pins it |
+| `--outpost-epoch-duration-sec-ethereum` / `--outpost-epoch-duration-sec-solana` | | `--epoch-duration-sec`, else `60` (Ethereum) / `30` (Solana) | one outpost chain's minimum consensus epoch duration in seconds — the `epoch_duration_sec` of that chain's `sysio.epoch::setconfig`, persisted as `outpostEpochDurationSec`: the least time between two of its envelopes, since a chain advances only once it has traffic. The defaults are `ClusterConfigProvider.DefaultOutpostEpochDurationSec` |
+| `--economic-epoch-duration-sec` | | `--epoch-duration-sec` (at least `60`), else `300` | economic epoch duration in seconds — the `sysio.epoch` clock emissions, collateral withdrawals and producer pay run on (60 is its floor). No per-chain consensus default reaches it |
+| `--economic-start-time` | | the chain head | start of economic epoch 1, an ISO-8601 UTC timestamp; a past start is caught up one epoch per tick after the genesis advance |
 | `--warmup-epochs` | | `1` | epochs before an operator goes `WARMUP` → `ACTIVE` |
 | `--cooldown-epochs` | | `1` | epochs before an operator can deregister after `COOLDOWN` |
 | `--solana-slots-per-epoch` | | `100` | `solana-test-validator --slots-per-epoch`; agave's own default leaves the chain at Solana epoch 0, which the liqsol surface cannot initialize against |
 | `--terminate-max-consecutive-misses` | | — | consecutive missed-delivery termination threshold |
 | `--terminate-max-percent-misses24h` | | — | 24h missed-delivery percentage termination threshold |
+| `--terminate-minimum-percent-samples` | | — | duty epochs a chain membership holds before the percentage threshold applies (`terminate_min_pct_samples`, 1 to 100; bootstrap default 20) |
 | `--terminate-window-ms` | | — | termination evaluation window in ms |
 | `--bind-all` | | `false` | bind every daemon to `0.0.0.0` instead of loopback |
 | `--enable-mock-liq-pools` | | `false`; forced on by a local `create` | seed the mock LIQETH/LIQSOL yield pools during epoch zero and fund outpost custody to back all outstanding shadow |
@@ -563,8 +594,8 @@ command comes first).
 | `--bind-*` | | auto | per-daemon address/port pins (`--bind-anvil-port`, `--bind-nodeop-ports-bios-http`, …); unpinned ports are auto-assigned collision-free |
 | `--bind-config` | | — | a `BindConfig` JSON file: a complete config is used verbatim (no port probing — remote addresses stay put), a partial one is merged over the resolved defaults (CLI `--bind-*` > file > defaults). Give a remote outpost as an IP literal: `run` treats every host name as local, so it checks and registers a host name's ports on this host ([bind registry §6](docs/bind-registry/README.md#6-ports-a-client-must-never-take)) |
 | `--external-outpost-config` | | — | an `ExternalOutpostConfig` JSON file — the deployed addresses + public keys of REMOTE ETH+SOL outposts: bootstrap the depot against them without contacting them (no local anvil/validator, no outpost deploys, batch operators synced without their daemon); see "External outpost clusters" |
-| `--judge-public-key` | | the cluster's initial key | the public key on `bond.judge`'s `owner` and `active`: its holder can rule any `sysio.bond` request, also after the governance handoff. Required with `--external-outpost-config`, which refuses the development key |
-| `--panic-public-key` | | the cluster's initial key | the public key on `andon.panic`'s `owner` and `active`: its holder can pull and clear the depot emergency stop, also after the governance handoff. Required with `--external-outpost-config`, which refuses the development key |
+| `--judge-public-key` | | with `signatureProvider.kms`: a K1 key adopted or created in KMS (alias `{account}` segment `bond-judge`), signed only by `signatureProvider.kms.judgeSignerArn` and administered only by `delegateKeyAdminArn`; otherwise the cluster's initial key | the public key on `bond.judge`'s `owner` and `active`: its holder can rule any `sysio.bond` request, also after the governance handoff. Required with `--external-outpost-config` without KMS, and with KMS its signer and admin ARNs are; `--external-outpost-config` refuses the development key |
+| `--panic-public-key` | | with `signatureProvider.kms`: a K1 key adopted or created in KMS (alias `{account}` segment `andon-panic`), signed only by `signatureProvider.kms.panicSignerArn` and administered only by `delegateKeyAdminArn`; otherwise the cluster's initial key | the public key on `andon.panic`'s `owner` and `active`: its holder can pull and clear the depot emergency stop, also after the governance handoff. Required with `--external-outpost-config` without KMS, and with KMS its signer and admin ARNs are; `--external-outpost-config` refuses the development key |
 | `--logging-levels-console` / `--logging-levels-file` | | `info` / `debug` | per-sink levels for the HARNESS's own logger. `console` additionally sets the level of every **nodeop** logger (`net_plugin_impl`, `producer_plugin`, …): libfc filters at the logger, not the sink, so one level necessarily drives both of nodeop's sinks and the console is the binding one — it is the stream the harness captures. Raising it to `debug` on a large cluster produces GBs of nodeop output per minute; `--logging-levels-file` does NOT bound that, as it never touches nodeop's `logging.json`. |
 | `--logging-file-format` | | `jsonl` | log file format: `text` or `jsonl` |
 | `--report-path` / `--report-basename` | | `<cluster>/reports`, `cluster-build` | Report output location |
@@ -672,19 +703,23 @@ What `create` does with it:
   carries the full daemon args, so the deployed node runs the plugin.
 - **Gates** success on the depot's head block advancing, an outbound envelope
   being queued for every registered outpost, and every batch-operator node having
-  synced — not on epoch distribution (there is no local chain to advance). A LOCAL
-  cluster instead gates on `sysio.epoch::current_epoch_index` passing the
-  bootstrap epoch. A remote `anvil`/`solana` bind address WITHOUT
+  synced — not on epoch distribution (there is no local outpost to answer). A LOCAL
+  cluster instead gates on every outpost chain's genesis epoch being decided
+  (`sysio.msgch::outpcons` records its epoch-1 winner): a full OPP round trip,
+  which needs no traffic, while a depot-paced chain with none stays in epoch 1. A remote `anvil`/`solana` bind address WITHOUT
   `--external-outpost-config` fails fast.
 - **Requires the judge's key.** `--judge-public-key` (or `judgePublicKey` in the
   build-options document) names the key `bond.judge` is created under. Its holder
   rules every `sysio.bond` request, also after `sysio` is handed to governance, so
-  `create` refuses to run without it and refuses the development key.
+  without KMS settings `create` refuses to run without it; a KMS cluster that names
+  none adopts or creates the key in KMS. The development key is refused.
 - **Requires the panic account's key.** `--panic-public-key` (or `panicPublicKey` in
   the build-options document) names the key `andon.panic` is created under. Its
   holder pulls and clears the depot emergency stop, also after `sysio` is handed to
-  governance, so `create` refuses to run without it and refuses the development key.
-  The outposts' own panic accounts are separate identities this key does not touch.
+  governance, so without KMS settings `create` refuses to run without it; a KMS cluster
+  that names none adopts or creates the key in KMS. The development key
+  is refused. The outposts' own panic accounts are separate identities this key does
+  not touch.
 
 Swap-underwriter daemon counts default to zero in all deployment modes. Nonzero
 values are rejected. Manual syndication bond providers can submit actions directly;
@@ -694,12 +729,13 @@ and funded, as described in the [underwriting setup](docs/syndication-underwriti
 ### Bootstrapped operator roster (`wire-opreg-bootstrap.json`)
 
 Every bootstrap — `create` and every flow, local or `--external-outpost-config` —
-writes `<cluster-path>/wire-opreg-bootstrap.json` right after
-`sysio.epoch::schbatchgps`: the cluster's build `label` and `awsAccount`, each
-bootstrapped operator's WIRE account, operator type (`PRODUCER` / `BATCH` /
-`UNDERWRITER`) and public keys with their key types (`K1` / `BLS` / `EM` /
-`ED`), the initial batch-operator groups with the first active group, and the
-depot's epoch duration. `awsAccount` is `awsClusterNodeConfig.account` (or
+writes `<cluster-path>/wire-opreg-bootstrap.json` right after each outpost
+chain's `sysio.epoch::schbatchgps(chain)`: the cluster's build `label` and
+`awsAccount`, each bootstrapped operator's WIRE account, operator type
+(`PRODUCER` / `BATCH` / `UNDERWRITER`) and public keys with their key types
+(`K1` / `BLS` / `EM` / `ED`), and, per outpost chain (`chains.ETHEREUM`,
+`chains.SOLANA`), its consensus epoch duration and initial batch-operator groups
+with the first active group. `awsAccount` is `awsClusterNodeConfig.account` (or
 `null`); the cluster-tool writes `label: null` and the
 `create-wire-platform-cluster` workflow sets it after a successful create. It
 holds public data only. The
@@ -733,7 +769,10 @@ stale local port + round-trip the emitted JSON). The emitted config carries the
 external `bindings`, each operator account's key providers **matching the source
 cluster's provider type** (`KEY` inline for a `KEY` cluster, `SSM`
 `awsSecretId` references — no plaintext — for an `SSM` cluster, material-less
-`KIOD` for a `KIOD` cluster), the depot `epochDurationSec` + genesis path, and
+`KIOD` for a `KIOD` cluster), the cluster's `epochDurationSec` (`null` when its
+chains took their own defaults), each outpost chain's
+`outpostEpochDurationSec` (a config emitted without it decodes every chain at
+`epochDurationSec`, as `cluster-config.json` does) and the genesis path, and
 the ethereum/solana outpost references — fully self-described, so the external
 directory can then be `package`d and deployed on another host (`create` →
 `create-external-config` → `package`).

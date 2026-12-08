@@ -34,6 +34,7 @@ export class SyndicationPluginUnderwritingCapScenario extends SyndicationScenari
       fundedOperatorCount: Constants.FundedOperatorCount,
       maxExposure: [Constants.UnderwriterExposureCap]
     },
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: 3,

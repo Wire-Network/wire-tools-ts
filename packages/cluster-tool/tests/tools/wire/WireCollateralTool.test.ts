@@ -1,12 +1,17 @@
-import type { ChainTokenAmount } from "@wireio/cluster-tool-shared"
+import {
+  createUniformOutpostEpochDurations,
+  OutpostChainCodenames,
+  type ChainTokenAmount
+} from "@wireio/cluster-tool-shared"
 import { OperatorType, TokenAmount } from "@wireio/opp-typescript-models"
 import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { Logger } from "@wireio/shared"
 
-import { ProtocolTiming } from "@wireio/cluster-tool/Constants"
+import { WireClient } from "@wireio/cluster-tool/clients/wire"
+import { Constants, ProtocolTiming } from "@wireio/cluster-tool/Constants"
 import { Steps, type ClusterBuildContext } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
-import { WireCollateralTool } from "@wireio/cluster-tool/tools/wire"
+import { WireCollateralTool, type WireEconomicClockTool } from "@wireio/cluster-tool/tools/wire"
 import { fixtureContext } from "../../config/clusterBuildContextFixture.js"
 import { fixtureOperatorAccount } from "../../orchestration/outputs/operatorAccountFixture.js"
 
@@ -32,8 +37,10 @@ interface OperatorContext {
 }
 
 /** A fixture context with the underwriter `uwa` provisioned; returns its on-chain account. */
-function operatorContext(): OperatorContext {
-  const ctx = fixtureContext(),
+function operatorContext(
+  overrides: Parameters<typeof fixtureContext>[0] = {}
+): OperatorContext {
+  const ctx = fixtureContext(overrides),
     operator = fixtureOperatorAccount(OperatorLabel, OperatorType.UNDERWRITER)
   ctx.keyStore.setOperator(operator)
   return { ctx, account: operator.account }
@@ -93,8 +100,12 @@ function withdrawRequest(
     chain_code: "WIRE",
     token_code: token,
     amount: amount.toString(),
-    eligible_at_epoch: 3,
-    requested_at_epoch: 1
+    eligible_at_economic_epoch: 3,
+    consensus_waits: OutpostChainCodenames.map(chain => ({
+      chain_code: chain,
+      eligible_at_epoch: 3
+    })),
+    requested_at_economic_epoch: 1
   }
 }
 
@@ -858,7 +869,7 @@ describe("WireCollateralTool", () => {
       serveRemitClaims(ctx, [
         { account, token_code: "WIRE", balance: "1" }
       ])
-      const deadlineMs = WireCollateralTool.remitClaimDeadlineMs(ctx.config.epochDurationSec),
+      const deadlineMs = WireCollateralTool.remitClaimDeadlineMs(ctx.config),
         verified = WireCollateralTool.runVerifyRemitClaim(
           ctx,
           {
@@ -895,18 +906,134 @@ describe("WireCollateralTool", () => {
       ).rejects.toThrow(/remitclaims has more than 100 rows; the read is truncated/)
     })
 
-    it("remitClaimDeadlineMs spans RemitClaimEpochCount effective epochs", () => {
-      expect(WireCollateralTool.remitClaimDeadlineMs(60)).toBe(
-        WireCollateralTool.RemitClaimEpochCount * 90_000
+    /** A resolved config with only the clock durations varied: every chain at `epochDurationSec`. */
+    function clocks(epochDurationSec: number, economicEpochDurationSec: number) {
+      return {
+        ...fixtureContext().config,
+        epochDurationSec,
+        outpostEpochDurationSec: createUniformOutpostEpochDurations(epochDurationSec),
+        economicEpochDurationSec
+      }
+    }
+
+    it("remitClaimDeadlineMs waits on the slowest outpost chain's consensus", () => {
+      const perChain = {
+        ...clocks(60, 60),
+        outpostEpochDurationSec: {
+          ...createUniformOutpostEpochDurations(60),
+          [Constants.SOLANA_CHAIN_CODENAME]: 300
+        }
+      }
+      expect(WireCollateralTool.remitClaimDeadlineMs(perChain)).toBe(
+        WireCollateralTool.RemitClaimEpochCount * 330_000
       )
     })
 
-    it("remitClaimStepTimeoutMs sits one poll buffer above the poll deadline for the same epoch", () => {
-      expect(WireCollateralTool.remitClaimStepTimeoutMs(60)).toBe(
-        WireCollateralTool.remitClaimDeadlineMs(60) + ProtocolTiming.PollDeadlineBufferMs
+    it("remitClaimDeadlineMs spans RemitClaimEpochCount effective epochs of the slower clock", () => {
+      expect(WireCollateralTool.remitClaimDeadlineMs(clocks(60, 60))).toBe(
+        WireCollateralTool.RemitClaimEpochCount * 90_000
       )
-      expect(WireCollateralTool.remitClaimStepTimeoutMs(120)).toBeGreaterThan(
-        WireCollateralTool.remitClaimStepTimeoutMs(60)
+      // Either clock can be the slower one: the withdrawal waits on both.
+      expect(WireCollateralTool.remitClaimDeadlineMs(clocks(60, 300))).toBe(
+        WireCollateralTool.RemitClaimEpochCount * 330_000
+      )
+      expect(WireCollateralTool.remitClaimDeadlineMs(clocks(300, 60))).toBe(
+        WireCollateralTool.RemitClaimEpochCount * 330_000
+      )
+    })
+
+    it("remitClaimStepTimeoutMs sits one poll buffer above the poll deadline for the same config", () => {
+      expect(WireCollateralTool.remitClaimStepTimeoutMs(clocks(60, 60))).toBe(
+        WireCollateralTool.remitClaimDeadlineMs(clocks(60, 60)) + ProtocolTiming.PollDeadlineBufferMs
+      )
+      expect(WireCollateralTool.remitClaimStepTimeoutMs(clocks(60, 120))).toBeGreaterThan(
+        WireCollateralTool.remitClaimStepTimeoutMs(clocks(60, 60))
+      )
+    })
+
+    /** The instant the economic-start tests measure from. */
+    const PlannedAtMs = Date.UTC(2026, 10, 20, 12, 0, 0),
+      TenMinutesMs = 10 * 60_000
+
+    /** A config of 60 s clocks whose economic epoch 1 opens at `startMs`. */
+    function startingAt(startMs: number) {
+      return {
+        ...clocks(60, 60),
+        economicStartTime: WireClient.toChainSeconds(new Date(startMs).toISOString())
+      }
+    }
+
+    it("economicStartDelayMs is the time left until a future economic start", () => {
+      expect(
+        WireCollateralTool.economicStartDelayMs(
+          startingAt(PlannedAtMs + TenMinutesMs).economicStartTime,
+          PlannedAtMs
+        )
+      ).toBe(TenMinutesMs)
+    })
+
+    it("economicStartDelayMs adds nothing for a past start or one anchored at the chain head", () => {
+      expect(
+        WireCollateralTool.economicStartDelayMs(
+          startingAt(PlannedAtMs - TenMinutesMs).economicStartTime,
+          PlannedAtMs
+        )
+      ).toBe(0)
+      expect(
+        WireCollateralTool.economicStartDelayMs(
+          startingAt(PlannedAtMs).economicStartTime,
+          PlannedAtMs
+        )
+      ).toBe(0)
+      expect(WireCollateralTool.economicStartDelayMs(null, PlannedAtMs)).toBe(0)
+    })
+
+    it("remitClaimDeadlineMs waits for a future first economic tick before counting epochs", () => {
+      const epochsMs = WireCollateralTool.remitClaimDeadlineMs(clocks(60, 60), PlannedAtMs)
+      // 60 s clocks: six minutes of epochs, which a withdrawal queued ten minutes before the
+      // start waits for only after those ten.
+      expect(epochsMs).toBe(6 * 60_000)
+      expect(
+        WireCollateralTool.remitClaimDeadlineMs(startingAt(PlannedAtMs + TenMinutesMs), PlannedAtMs)
+      ).toBe(TenMinutesMs + epochsMs)
+      expect(
+        WireCollateralTool.remitClaimDeadlineMs(startingAt(PlannedAtMs - TenMinutesMs), PlannedAtMs)
+      ).toBe(epochsMs)
+    })
+
+    it("remitClaimStepTimeoutMs carries the same lead, so the Step never races its poll", () => {
+      const config = startingAt(PlannedAtMs + TenMinutesMs)
+      expect(WireCollateralTool.remitClaimStepTimeoutMs(config, PlannedAtMs)).toBe(
+        WireCollateralTool.remitClaimDeadlineMs(config, PlannedAtMs) +
+          ProtocolTiming.PollDeadlineBufferMs
+      )
+      // Planned before the runner starts, the ceiling's lead is never the shorter one.
+      expect(WireCollateralTool.remitClaimStepTimeoutMs(config, PlannedAtMs)).toBeGreaterThan(
+        WireCollateralTool.remitClaimDeadlineMs(config, PlannedAtMs + 60_000)
+      )
+    })
+
+    it("keeps polling past the epoch budget while the economic clock has not started", async () => {
+      jest.useFakeTimers()
+      const { ctx, account } = operatorContext(startingAt(Date.now() + TenMinutesMs))
+      serveRemitClaims(ctx, [{ account, token_code: "WIRE", balance: "1" }])
+      const leadMs = WireCollateralTool.economicStartDelayMs(ctx.config.economicStartTime, Date.now()),
+        epochsMs = WireCollateralTool.remitClaimDeadlineMs(clocks(60, 60), Date.now()),
+        rejection = jest.fn(),
+        verified = WireCollateralTool.runVerifyRemitClaim(
+          ctx,
+          { kind: "WireCollateralTool.VerifyRemitClaimInput", operatorLabel: OperatorLabel, claim },
+          signal
+        ).catch(rejection)
+      // The six-minute epoch budget alone has passed: still waiting on the first tick.
+      await jest.advanceTimersByTimeAsync(epochsMs + WireCollateralTool.RemitClaimPollIntervalMs)
+      expect(rejection).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(leadMs)
+      await verified
+      expect(rejection).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringMatching(/Timed out waiting for: .*remitclaims\(WIRE\)/)
+        })
       )
     })
   })
@@ -969,5 +1096,244 @@ describe("WireCollateralTool", () => {
         WireCollateralTool.assertWireCollateral(collateral(EthereumChainCode, WireCode, OneWire))
       ).toThrow(/keyed on the WIRE chain/)
     })
+  })
+})
+
+describe("WireCollateralTool consensus waits", () => {
+  const request = withdrawRequest(7, "withdrawer", "WIRE", 1n),
+    { ETHEREUM_CHAIN_CODENAME: Ethereum, SOLANA_CHAIN_CODENAME: Solana } = Constants,
+    waitingOn = (waits: SysioContracts.SysioOpregConsensusWaitType[]) => ({
+      ...request,
+      consensus_waits: waits
+    })
+
+  it("names the outpost chain of each wait, by its slug spelling", () => {
+    expect(
+      WireCollateralTool.consensusWaitChain({ chain_code: Solana, eligible_at_epoch: 4 })
+    ).toBe(Solana)
+    expect(() =>
+      WireCollateralTool.consensusWaitChain({ chain_code: "WIRE", eligible_at_epoch: 4 })
+    ).toThrow(/WIRE, which is not an outpost chain/)
+  })
+
+  it("maps each waited-on chain to the epoch it waits for, and leaves the others out", () => {
+    expect(
+      WireCollateralTool.consensusWaitEpochs(
+        waitingOn([{ chain_code: Solana, eligible_at_epoch: 9 }])
+      )
+    ).toEqual({ [Solana]: 9 })
+    expect(WireCollateralTool.consensusWaitEpochs(waitingOn([]))).toEqual({})
+  })
+
+  /** Every chain's consensus reading at `indices`, each decided when named in `decided`. */
+  const consensus = (
+    indices: Record<Constants.OutpostChainCodename, number>,
+    decided: readonly Constants.OutpostChainCodename[] = []
+  ): WireEconomicClockTool.ConsensusReadings => ({
+    [Ethereum]: {
+      epochIndex: indices[Ethereum],
+      epochStartMs: 0,
+      trafficSinceMs: 0,
+      dueAtMs: 0,
+      paused: false,
+      decided: decided.includes(Ethereum)
+    },
+    [Solana]: {
+      epochIndex: indices[Solana],
+      epochStartMs: 0,
+      trafficSinceMs: 0,
+      dueAtMs: 0,
+      paused: false,
+      decided: decided.includes(Solana)
+    }
+  })
+
+  it("passes once every waited-on chain reached its epoch", () => {
+    const both = waitingOn([
+      { chain_code: Ethereum, eligible_at_epoch: 5 },
+      { chain_code: Solana, eligible_at_epoch: 3 }
+    ])
+    expect(WireCollateralTool.consensusWaitsPassed(both, consensus({ [Ethereum]: 5, [Solana]: 3 }))).toBe(true)
+    expect(WireCollateralTool.consensusWaitsPassed(both, consensus({ [Ethereum]: 4, [Solana]: 9 }))).toBe(false)
+    // A request that waits on one chain ignores the other chain's index.
+    expect(
+      WireCollateralTool.consensusWaitsPassed(
+        waitingOn([{ chain_code: Solana, eligible_at_epoch: 3 }]),
+        consensus({ [Ethereum]: 0, [Solana]: 3 })
+      )
+    ).toBe(true)
+    expect(
+      WireCollateralTool.consensusWaitsPassed(waitingOn([]), consensus({ [Ethereum]: 0, [Solana]: 0 }))
+    ).toBe(true)
+  })
+
+  it("passes a chain short of its epoch once its current epoch is decided, and holds it while undecided", () => {
+    const both = waitingOn([
+      { chain_code: Ethereum, eligible_at_epoch: 5 },
+      { chain_code: Solana, eligible_at_epoch: 3 }
+    ])
+    expect(
+      WireCollateralTool.consensusWaitsPassed(both, consensus({ [Ethereum]: 3, [Solana]: 1 }, [Ethereum, Solana]))
+    ).toBe(true)
+    expect(
+      WireCollateralTool.consensusWaitsPassed(both, consensus({ [Ethereum]: 3, [Solana]: 3 }, [Ethereum]))
+    ).toBe(true)
+    // An undecided (or disputed) epoch short of the chain's wait holds the request.
+    expect(
+      WireCollateralTool.consensusWaitsPassed(both, consensus({ [Ethereum]: 4, [Solana]: 9 }, [Solana]))
+    ).toBe(false)
+    expect(WireCollateralTool.consensusWaitsPassed(both, consensus({ [Ethereum]: 4, [Solana]: 2 }, [Ethereum]))).toBe(
+      false
+    )
+  })
+
+  it("mirrors sysio.opreg's WITHDRAW_WAIT_EPOCHS", () => {
+    expect(WireCollateralTool.WithdrawWaitConsensusEpochs).toBe(2)
+  })
+
+  describe("assertConsensusWaits", () => {
+    const wait = WireCollateralTool.WithdrawWaitConsensusEpochs,
+      before = { [Ethereum]: 10, [Solana]: 4 },
+      after = { [Ethereum]: 11, [Solana]: 4 }
+
+    it("accepts a guard per served chain, each the wait past an epoch between the readings", () => {
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(
+          waitingOn([
+            { chain_code: Ethereum, eligible_at_epoch: 11 + wait },
+            { chain_code: Solana, eligible_at_epoch: 4 + wait }
+          ]),
+          [Ethereum, Solana],
+          before,
+          after
+        )
+      ).not.toThrow()
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(
+          waitingOn([{ chain_code: Solana, eligible_at_epoch: 4 + wait }]),
+          [Solana],
+          before,
+          after
+        )
+      ).not.toThrow()
+    })
+
+    it("refuses a guard counted from an epoch outside the readings", () => {
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(
+          waitingOn([{ chain_code: Ethereum, eligible_at_epoch: 12 + wait }]),
+          [Ethereum],
+          before,
+          after
+        )
+      ).toThrow(new RegExp(`waits for ${Ethereum} epoch ${12 + wait}, not ${wait} past a ${Ethereum} consensus epoch in 10..11`))
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(
+          waitingOn([{ chain_code: Solana, eligible_at_epoch: 3 + wait }]),
+          [Solana],
+          before,
+          after
+        )
+      ).toThrow(/in 4..4/)
+    })
+
+    it("refuses a request that waits on another set of chains", () => {
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(
+          waitingOn([{ chain_code: Ethereum, eligible_at_epoch: 10 + wait }]),
+          [Solana],
+          before,
+          after
+        )
+      ).toThrow(new RegExp(`waits on ${Ethereum}, not on ${Solana}`))
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(waitingOn([]), [Solana], before, after)
+      ).toThrow(new RegExp(`waits on no chain, not on ${Solana}`))
+    })
+
+    it("refuses a request that waits on one chain twice", () => {
+      expect(() =>
+        WireCollateralTool.assertConsensusWaits(
+          waitingOn([
+            { chain_code: Solana, eligible_at_epoch: 4 + wait },
+            { chain_code: Solana, eligible_at_epoch: 4 + wait }
+          ]),
+          [Solana],
+          before,
+          after
+        )
+      ).toThrow(/more than once/)
+    })
+  })
+})
+
+describe("WireCollateralTool.planVerifyOperatorStatus", () => {
+  const { OPERATOR_STATUS_ACTIVE, OPERATOR_STATUS_UNKNOWN } = SysioContracts.SysioOpregOperatorstatus
+
+  afterEach(() => jest.restoreAllMocks())
+
+  it("carries the operator handle and the status to its named runner", () => {
+    const step = WireCollateralTool.planVerifyOperatorStatus(
+      Report.Actor.Underwriter,
+      "status",
+      "status",
+      {},
+      OperatorLabel,
+      OPERATOR_STATUS_ACTIVE
+    )
+    expect(step.input).toEqual({
+      kind: "WireCollateralTool.VerifyOperatorStatusInput",
+      operatorLabel: OperatorLabel,
+      status: OPERATOR_STATUS_ACTIVE
+    })
+    expect(step.runner).toBe(WireCollateralTool.runVerifyOperatorStatus)
+  })
+
+  it("passes when the operator's row carries the status, by value or by ABI spelling", async () => {
+    const { ctx, account } = operatorContext(),
+      step = WireCollateralTool.planVerifyOperatorStatus(
+        Report.Actor.Underwriter,
+        "status",
+        "status",
+        {},
+        OperatorLabel,
+        OPERATOR_STATUS_ACTIVE
+      )
+    serveOperators(ctx, [operatorRow(account, [])])
+    await expect(step.runner(ctx, step.input, signal)).resolves.toBeUndefined()
+    serveOperators(ctx, [{ ...operatorRow(account, []), status: "OPERATOR_STATUS_ACTIVE" }])
+    await expect(step.runner(ctx, step.input, signal)).resolves.toBeUndefined()
+  })
+
+  it("fails naming the operator, its status and the expected one when they differ", async () => {
+    const { ctx, account } = operatorContext(),
+      step = WireCollateralTool.planVerifyOperatorStatus(
+        Report.Actor.Underwriter,
+        "status",
+        "status",
+        {},
+        OperatorLabel,
+        OPERATOR_STATUS_UNKNOWN
+      )
+    serveOperators(ctx, [operatorRow(account, [])])
+    await expect(step.runner(ctx, step.input, signal)).rejects.toThrow(
+      new RegExp(`${OperatorLabel} is .*, not OPERATOR_STATUS_UNKNOWN`)
+    )
+  })
+
+  it("fails for an operator with no operators row", async () => {
+    const { ctx } = operatorContext(),
+      step = WireCollateralTool.planVerifyOperatorStatus(
+        Report.Actor.Underwriter,
+        "status",
+        "status",
+        {},
+        OperatorLabel,
+        OPERATOR_STATUS_ACTIVE
+      )
+    serveOperators(ctx, [operatorRow("someoneelse", [])])
+    await expect(step.runner(ctx, step.input, signal)).rejects.toThrow(
+      new RegExp(`${OperatorLabel} has no sysio.opreg::operators row`)
+    )
   })
 })

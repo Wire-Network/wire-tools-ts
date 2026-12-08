@@ -1,9 +1,13 @@
 import Path from "node:path"
 import { OperatorType } from "@wireio/opp-typescript-models"
 import { KeyType, SysioContracts } from "@wireio/sdk-core"
+import {
+  OutpostChainCodename,
+  OutpostChainCodenames
+} from "@wireio/cluster-tool-shared"
 import { ProtocolTiming } from "@wireio/cluster-tool"
 import { KeyGenerator } from "@wireio/cluster-tool/clients/wire"
-import { NodeConfig } from "@wireio/cluster-tool/config"
+import { ClusterConfigProvider, NodeConfig } from "@wireio/cluster-tool/config"
 import { ClusterBuildDefaults, Steps } from "@wireio/cluster-tool/orchestration"
 import {
   FixtureJudgePublicKey,
@@ -12,7 +16,11 @@ import {
   fixtureResolveEnvironment,
   type ResolveEnvironment
 } from "../config/resolveEnvironmentFixture.js"
-import { collectPhaseNames, collectStepNames } from "./clusterBuildFixture.js"
+import {
+  collectPhaseNames,
+  collectStepNames,
+  findPhase
+} from "./clusterBuildFixture.js"
 import { seedProducerOperators } from "./outputs/operatorAccountFixture.js"
 
 /** One `finalizer_policy` entry as `bios::setfinalizer` receives it. */
@@ -67,12 +75,12 @@ describe("ClusterBuildDefaults — genesis seeding + bootstrap gates", () => {
   }
 
   describe("bootstrap success gates", () => {
-    it("LOCAL mode gates on the depot advancing past the bootstrap epoch", async () => {
+    it("LOCAL mode gates on every chain's genesis epoch being decided", async () => {
       const cluster = await ClusterBuildDefaults.create(baseOptions()),
         names = collectPhaseNames(cluster.children)
       expect(names).toContain("EpochBootstrap")
       // unconditional, and directly after the bootstrap phase
-      expect(names.indexOf("EpochAdvance")).toBe(
+      expect(names.indexOf("EpochDecided")).toBe(
         names.indexOf("EpochBootstrap") + 1
       )
       expect(names).not.toContain("HeadBlockAdvance")
@@ -84,20 +92,108 @@ describe("ClusterBuildDefaults — genesis seeding + bootstrap gates", () => {
         names = collectPhaseNames(cluster.children)
       expect(names).toContain("HeadBlockAdvance")
       expect(names).toContain("OutboundEnvelopesQueued")
-      // there is no local chain to advance an epoch on
-      expect(names).not.toContain("EpochAdvance")
+      // there is no local outpost to answer the genesis envelope
+      expect(names).not.toContain("EpochDecided")
     })
 
-    it("epochAdvanceBudgetMs reuses ProtocolTiming's epoch-liveness envelope", async () => {
+    it("the gate's budget reuses ProtocolTiming's epoch-liveness envelope with each chain's duration", async () => {
       const cluster = await ClusterBuildDefaults.create({
         ...baseOptions(),
-        epochDurationSec: 60
+        epochDurationSec: 60,
+        outpostEpochDurationSec: { [OutpostChainCodename.SOLANA]: 150 }
       })
-      expect(ClusterBuildDefaults.epochAdvanceBudgetMs(cluster.config)).toBe(
+      expect(Steps.epochAdvance.epochAdvanceBudgetMs(cluster.config, OutpostChainCodename.ETHEREUM)).toBe(
         ProtocolTiming.EpochVerifyEpochCount *
           ProtocolTiming.effectiveEpochSec(60) *
           ProtocolTiming.MsPerSecond
       )
+      expect(Steps.epochAdvance.epochAdvanceBudgetMs(cluster.config, OutpostChainCodename.SOLANA)).toBe(
+        ProtocolTiming.EpochVerifyEpochCount *
+          ProtocolTiming.effectiveEpochSec(150) *
+          ProtocolTiming.MsPerSecond
+      )
+    })
+
+    it("gives a default-duration cluster's Solana gate the OPP circulation restart, its Ethereum gate three epochs", async () => {
+      const cluster = await ClusterBuildDefaults.create(baseOptions())
+      expect(cluster.config.outpostEpochDurationSec).toEqual(
+        ClusterConfigProvider.DefaultOutpostEpochDurationSec
+      )
+      expect(Steps.epochAdvance.epochAdvanceBudgetMs(cluster.config, OutpostChainCodename.ETHEREUM)).toBe(
+        ProtocolTiming.EpochVerifyEpochCount *
+          ProtocolTiming.effectiveEpochSec(ClusterConfigProvider.DefaultEthereumEpochDurationSec) *
+          ProtocolTiming.MsPerSecond
+      )
+      expect(Steps.epochAdvance.epochAdvanceBudgetMs(cluster.config, OutpostChainCodename.SOLANA)).toBe(
+        ProtocolTiming.OppCirculationRestartMs
+      )
+    })
+
+    it("gates on every outpost chain's own genesis epoch decided, one verify per chain, with no traffic", async () => {
+      const cluster = await ClusterBuildDefaults.create(baseOptions()),
+        gate = findPhase(cluster.children, "EpochDecided")
+      expect(gate.steps.map(step => step.name)).toEqual(
+        OutpostChainCodenames.map(chain => `verify-epoch-decided-${chain.toLowerCase()}`)
+      )
+      expect(gate.steps.map(step => step.description)).toEqual(
+        OutpostChainCodenames.map(
+          chain => `the ${chain} epoch ${Steps.epochAdvance.BootstrapDecidedEpochIndex} is decided`
+        )
+      )
+      expect(gate.steps.map(step => step.input)).toEqual(
+        OutpostChainCodenames.map(chain => ({ kind: "EpochAdvanceSteps.AwaitEpochDecidedInput", chain }))
+      )
+      expect(gate.steps.map(step => step.runner)).toEqual(
+        OutpostChainCodenames.map(() => Steps.epochAdvance.runAwaitEpochDecided)
+      )
+    })
+  })
+
+  describe("economic clock", () => {
+    it.each(["local", "external"])(
+      "configures the clock after the epoch config and before init-t5 and the genesis bootstrap in %s mode",
+      async mode => {
+        const cluster = await ClusterBuildDefaults.create(
+            mode === "local" ? baseOptions() : externalOptions()
+          ),
+          names = collectStepNames(cluster.children),
+          economy = names.indexOf("configure-economy")
+        OutpostChainCodenames.forEach(chain =>
+          expect(economy).toBeGreaterThan(names.indexOf(`configure-epoch-${chain.toLowerCase()}`))
+        )
+        expect(names.indexOf("init-t5")).toBeGreaterThan(economy)
+        expect(names.indexOf("bootstrap-epoch")).toBeGreaterThan(economy)
+        expect(names.filter(name => name === "configure-economy")).toHaveLength(1)
+      }
+    )
+
+    it("passes the resolved duration and start to seteconomy", async () => {
+      const cluster = await ClusterBuildDefaults.create({
+          ...baseOptions(),
+          epochDurationSec: 60,
+          economicEpochDurationSec: 360,
+          economicStartTime: "2026-11-01T06:00:00"
+        }),
+        step = findPhase(cluster.children, "OPPConfig").steps.find(
+          candidate => candidate.name === "configure-economy"
+        )
+      expect(step.input).toEqual({
+        kind: "EpochContractSteps.SeteconomyInput",
+        epochDurationSec: 360,
+        startTime: "2026-11-01T06:00:00"
+      })
+      expect(step.runner).toBe(Steps.contracts.sysio.epoch.runSeteconomy)
+    })
+
+    it("passes seteconomy the start normalized at resolution, a +00:00 offset included", async () => {
+      const cluster = await ClusterBuildDefaults.create({
+          ...baseOptions(),
+          economicStartTime: "2026-11-20T12:34:56+00:00"
+        }),
+        step = findPhase(cluster.children, "OPPConfig").steps.find(
+          candidate => candidate.name === "configure-economy"
+        )
+      expect(step.input).toMatchObject({ startTime: "2026-11-20T12:34:56" })
     })
   })
 
