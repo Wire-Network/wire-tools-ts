@@ -8,7 +8,6 @@ import {
 } from "@wireio/cluster-tool-shared"
 import { PidSources, pidIsAlive, readPid } from "@wireio/debugging-shared"
 import { getValue } from "@wireio/shared"
-import { ProtocolTiming } from "../Constants.js"
 import { BindConfigProvider } from "../config/BindConfigProvider.js"
 import type { ClusterBuildOptions } from "../config/ClusterBuildOptions.js"
 import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
@@ -19,7 +18,6 @@ import { ClusterBuildContext } from "../orchestration/ClusterBuildContext.js"
 import { ClusterBuildDefaults } from "../orchestration/ClusterBuildDefaults.js"
 import { ClusterBuildPhase } from "../orchestration/ClusterBuildPhase.js"
 import { Steps } from "../orchestration/steps/index.js"
-import { pollUntil } from "../orchestration/StepTools.js"
 import { Report } from "../report/Report.js"
 import { OperatorDaemonTool } from "../tools/wire/OperatorDaemonTool.js"
 import { eachSeries } from "../utils/asyncUtils.js"
@@ -53,6 +51,9 @@ export namespace ClusterManager {
    * here so every `Steps.processes.*` step can get-or-create against it.
    */
   export async function create(options: ClusterBuildOptions): Promise<Report> {
+    // Reject an invalid challenge window BEFORE `--force` removes an existing
+    // cluster path — resolve re-checks it, but only after the removal.
+    ClusterConfigProvider.assertSyndicationChallengeWindowSec(options)
     // The cluster path must be absent, or `--force` must authorize replacing
     // it — enforced BEFORE anything is resolved, bound, or written.
     prepareClusterPath(options)
@@ -313,12 +314,26 @@ export namespace ClusterManager {
 
   /**
    * Start an existing cluster from saved state. Resolves once every daemon is
-   * up and the epoch is confirmed advancing; daemons keep running until the
-   * process exits (Ctrl+C → `ProcessManager`'s SIGINT teardown). Produces NO
-   * `Report` — a plain launcher; the cluster's own logs under
-   * `<cluster-path>/logs/` are the observable surface. Supports only clusters
+   * up and every outpost chain has decided an epoch after the relaunch; daemons
+   * keep running until the process exits (Ctrl+C → `ProcessManager`'s SIGINT
+   * teardown). Produces NO `Report` — a plain launcher; the cluster's own logs
+   * under `<cluster-path>/logs/` are the observable surface. Supports only clusters
    * produced by `wire-cluster-tool create` — flow-run clusters are ephemeral
    * and never persist `cluster-state.json` / `cluster-keys.json`.
+   *
+   * The relaunch epoch gate WRITES to the depot on a local cluster: epochs are
+   * depot-paced and an idle chain never advances, so the gate gives every idle
+   * chain still in the epoch it started in traffic through the keep-due pump
+   * (`EpochAdvanceSteps.keepChainsDue` pushing `sysio.epoch::notetraffic`, signed
+   * `sysio.msgch@active` through the unlocked kiod wallet — the key behind
+   * `sysio@active`), none once it has advanced, and waits until each
+   * chain's `sysio.msgch::outpcons` records a winner past the epoch it was in
+   * when the gate started: an epoch decided before shutdown lets `chkcons`
+   * advance the chain on that old consensus, so only a later winner proves the
+   * outpost answered an envelope built after the relaunch
+   * (`EpochAdvanceSteps.awaitEpochIndicesAdvanced`). An external-outpost
+   * cluster (`config.externalOutposts`) skips the gate, so `run` writes nothing
+   * there: its success condition is head-block advance alone.
    *
    * @param config - The loaded `cluster-config.json`.
    * @throws If the cluster is still running, ports have been reclaimed since
@@ -350,7 +365,7 @@ export namespace ClusterManager {
     // port between the check and this process's registration.
     Assert.ok(
       await BindConfigProvider.claimResolved(config.bind),
-      `cluster ${config.clusterPath}: one or more resolved ports are reserved, held by another process or no longer bind — cannot relaunch (the "bind registry:" warning logged just before names the ports)`
+      `cluster ${config.clusterPath}: one or more resolved ports are reserved, blocked by Node Fetch, held by another process or no longer bind — cannot relaunch (the "bind registry:" warning logged just before names the ports)`
     )
 
     const controller = new AbortController(),
@@ -424,37 +439,23 @@ export namespace ClusterManager {
       return
     }
 
-    log.info("[cluster] verifying epoch-advance liveness")
-    const { rows: startRows } = await ctx.wire.getEpochState(),
-      startEpochIndex = startRows[0]?.current_epoch_index ?? 0,
-      budgetMs =
-        ProtocolTiming.EpochVerifyEpochCount *
-        ProtocolTiming.effectiveEpochSec(config.epochDurationSec) *
-        ProtocolTiming.MsPerSecond
+    // Depot-paced epochs: an idle chain never advances, so the gate gives every
+    // idle chain that has not advanced yet traffic (the keep-due pump's
+    // `sysio.epoch::notetraffic`, signed `sysio.msgch@active` — a write, made on a
+    // local cluster only; the external branch above returned before it) and waits
+    // for each to decide an epoch past its index now, which only an outpost
+    // answering a post-relaunch envelope does.
+    log.info("[cluster] verifying every outpost chain's epoch-advance liveness")
+    const startIndices = await Steps.contracts.sysio.epoch.readCurrentEpochIndices(ctx)
     try {
-      await pollUntil(
-        `sysio.epoch current_epoch_index advances past ${startEpochIndex}`,
-        async () => {
-          try {
-            const { rows } = await ctx.wire.getEpochState()
-            return (rows[0]?.current_epoch_index ?? 0) > startEpochIndex
-          } catch (error) {
-            log.debug(
-              `[cluster] epoch-state read transient: ${error instanceof Error ? error.message : String(error)}`
-            )
-            return false
-          }
-        },
-        budgetMs,
-        ProtocolTiming.EpochVerifyPollIntervalMs
-      )
+      await Steps.epochAdvance.awaitEpochIndicesAdvanced(ctx, startIndices, controller.signal)
     } catch (error) {
       log.error(
         `[cluster] epoch-advance liveness check failed: ${error instanceof Error ? error.message : String(error)}`
       )
       throw error
     }
-    log.info("[cluster] epoch-advance liveness confirmed — cluster is live")
+    log.info("[cluster] every outpost chain decided an epoch after the relaunch — cluster is live")
   }
 
   /** Stop every managed process (graceful, or force-kill when `forceKill`). */

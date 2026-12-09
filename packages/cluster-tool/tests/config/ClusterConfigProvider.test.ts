@@ -7,10 +7,12 @@ import {
   DefaultChainStateDbSizeMb,
   EthereumReadBlockTag,
   ExternalOutpostConfigSchemaCodec,
+  MaximumPort,
   NodeopReadMode,
   createUnsetEthereumReadConfirmationConfig,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
+  type AWSKMSSignatureProviderOptionsInput,
   type ClusterSignatureProviderOptions
 } from "@wireio/cluster-tool-shared"
 import { LiqPoolSpec, TokenAmount } from "@wireio/opp-typescript-models"
@@ -18,7 +20,7 @@ import { Base58, KeyType, PrivateKey, PublicKey, SlugName } from "@wireio/sdk-co
 import { NestedError } from "@wireio/shared"
 import { Constants } from "@wireio/cluster-tool/Constants"
 
-import { KeyGenerator } from "@wireio/cluster-tool/clients/wire"
+import { KeyGenerator, WireClient } from "@wireio/cluster-tool/clients/wire"
 import {
   BindConfigProvider,
   ClusterConfigProvider,
@@ -57,6 +59,58 @@ import {
  */
 const PartialMergeKiodPin = BindConfigProvider.DefaultKiod + 1
 
+/** The SSM secret-id pattern the SSM fixtures resolve with. */
+const FixtureSecretIdPattern = "/wire/{cluster}/{account}/{keyType}"
+
+/** The SSM signature provider and AWS placement of an SSM cluster, for spreading into options. */
+function fixtureSSMOptions(): ClusterBuildOptions {
+  return {
+    signatureProvider: {
+      type: SignatureProviderType.SSM,
+      ssm: { awsSecretIdPattern: FixtureSecretIdPattern }
+    },
+    awsClusterNodeConfig: {
+      account: AWSAccountName.dev,
+      regions: ["us-east-1"],
+      ssm: null,
+      kms: null
+    }
+  }
+}
+
+/** The role the KMS fixture names as `bond.judge`'s signer. */
+const FixtureJudgeSignerArn = "arn:aws:iam::123456789012:role/wire-judge-signer"
+/** The role the KMS fixture names as `andon.panic`'s signer. */
+const FixturePanicSignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+/** The role the KMS fixture names as the delegate keys' administrator. */
+const FixtureDelegateKeyAdminArn = "arn:aws:iam::123456789012:role/wire-governance-admin"
+
+/**
+ * {@link fixtureSSMOptions} with KMS settings custodying only the outpost curves (a
+ * delegate account's K1 lives in KMS whatever `keyTypes` names) and naming both
+ * delegates' signers, plus `kms` overrides.
+ */
+function fixtureKMSOptions(
+  kms: Partial<AWSKMSSignatureProviderOptionsInput> = {}
+): ClusterBuildOptions {
+  const ssm = fixtureSSMOptions()
+  return {
+    ...ssm,
+    signatureProvider: {
+      ...ssm.signatureProvider,
+      kms: {
+        awsKeyAliasPattern: "alias/wire/{cluster}/{account}/{keyType}",
+        awsRegion: "us-east-1",
+        keyTypes: [KeyType.EM, KeyType.ED],
+        judgeSignerArn: FixtureJudgeSignerArn,
+        panicSignerArn: FixturePanicSignerArn,
+        delegateKeyAdminArn: FixtureDelegateKeyAdminArn,
+        ...kms
+      }
+    }
+  }
+}
+
 describe("ClusterConfigProvider", () => {
   // A resolve locks its ports, a 64-port validator window among them, in get-port's
   // in-process cache for up to 30 s. Each test's registry is its own, so nothing needs
@@ -81,6 +135,21 @@ describe("ClusterConfigProvider", () => {
           solanaPath: "/s"
         })
       ).rejects.toThrow(/clusterPath is required/)
+    })
+    it("fails fast on a challenge window outside the positive uint32 range, before any port is claimed", async () => {
+      for (const syndicationChallengeWindowSec of [0, -1, 1.5, 4_294_967_296]) {
+        await expect(
+          ClusterConfigProvider.resolve({
+            buildPath: "/b",
+            clusterPath: "/c",
+            ethereumPath: "/e",
+            solanaPath: "/s",
+            syndicationChallengeWindowSec
+          })
+        ).rejects.toThrow(
+          /syndicationChallengeWindowSec must be a positive uint32/
+        )
+      }
     })
   })
 
@@ -305,6 +374,27 @@ describe("ClusterConfigProvider", () => {
       const reloaded = ClusterConfigProvider.loadSync(file)
       expect(reloaded.clusterPath).toBe(dir)
       expect(reloaded.bind.nodeop.ports.batch).toHaveLength(3)
+    })
+
+    it("loads a cluster-config.json saved before the economic clock, its economic duration the epoch duration", async () => {
+      const file = Path.join(dir, ClusterConfigProvider.ConfigFilename),
+        saved = JSON.parse(
+          JSON.stringify({ ...PersistedFixture, clusterPath: dir, epochDurationSec: 300 })
+        )
+      delete saved.economicEpochDurationSec
+      delete saved.economicStartTime
+      Fs.writeFileSync(file, JSON.stringify(saved))
+      // `run` and `destroy` both start from this load.
+      expect(ClusterConfigProvider.loadSync(file)).toMatchObject({
+        epochDurationSec: 300,
+        economicEpochDurationSec: 300,
+        economicStartTime: null
+      })
+      await expect(ClusterConfigProvider.load(file)).resolves.toMatchObject({
+        epochDurationSec: 300,
+        economicEpochDurationSec: 300,
+        economicStartTime: null
+      })
     })
 
     it("refuses to load a read confirmation nodeop would refuse, a depth beside a non-latest tag", async () => {
@@ -1079,7 +1169,7 @@ describe("ClusterConfigProvider", () => {
     })
   })
 
-  describe("resolve batch-operator roster lattice", () => {
+  describe("resolve batch-operator default roster", () => {
     let environment: ResolveEnvironment
 
     beforeEach(() => {
@@ -1100,26 +1190,26 @@ describe("ClusterConfigProvider", () => {
       }
     }
 
-    // NO accept case drives a full resolve here: a 21-operator topology claims
-    // ~50 ports under the host-global bind lock, which starves every other
-    // suite's resolve. The default roster's accept path is exercised by every
-    // other `resolve` test in this file, and the admissible lattice is covered
-    // lock-free in ClusterBuildDefaultsEpochShape.
+    // NO accept case drives a full resolve here: a 7-operator topology claims
+    // a cluster's worth of ports under the host-global bind lock, which starves
+    // every other suite's resolve. The default roster's accept path is exercised
+    // by every other `resolve` test in this file, and the admissible rosters are
+    // covered lock-free in ClusterBuildDefaultsEpochShape.
 
-    // 4/20 are even; 5/7 are odd but not 3-divisible; 6 is 3-divisible but even
-    // (an even quotient = an even group size, which breaks the strict-majority
-    // path-2 threshold). Every one used to bootstrap ~15 min and then revert in
-    // `schbatchgps` with "not enough available batch operators".
-    it.each([1, 4, 5, 7, 20])(
-      "rejects a roster of %i off the odd/3-divisible lattice",
+    // The default schedule is one group of the whole roster: 4/20 are even (an
+    // even group breaks the strict-majority threshold) and 9 is past the
+    // seven-member group ceiling. Each would bootstrap ~15 min and then revert
+    // in `sysio.epoch::setconfig`.
+    it.each([4, 9, 20])(
+      "rejects a roster of %i that one odd group cannot seat",
       async batchOperatorCount => {
         await expect(
           ClusterConfigProvider.resolve(rosterOptions(batchOperatorCount))
-        ).rejects.toThrow(/must be ODD and divisible by 3/)
+        ).rejects.toThrow(/must be ODD and at most 7/)
       }
     )
 
-    // The lattice constants themselves are pinned in BatchOperatorSchedule.test.ts.
+    // The schedule constants themselves are pinned in BatchOperatorSchedule.test.ts.
 
     // The explicit-shape acceptance case (`6` with a 1 x 3 shape) is covered
     // lock-free in BatchOperatorSchedule.test.ts — driving it through `resolve`
@@ -1434,8 +1524,10 @@ describe("ClusterConfigProvider", () => {
 
   describe("resolve --bind-config classify/merge", () => {
     let environment: ResolveEnvironment
+    let hostRegistryPath: string
 
     beforeEach(() => {
+      hostRegistryPath = BindConfigProvider.registryPath()
       environment = fixtureResolveEnvironment("bind-config-")
     })
     afterEach(() => {
@@ -1472,6 +1564,52 @@ describe("ClusterConfigProvider", () => {
       expect(config.bind.kiod.port).toBe(bind.kiod.port)
       expect(config.bind.nodeop.ports.bios.http).toBe(
         bind.nodeop.ports.bios.http
+      )
+    })
+
+    it("checks local Fetch compatibility of a COMPLETE bind config after CLI overrides", async () => {
+      process.env[BindConfigProvider.RegistryPathEnvVar] = hostRegistryPath
+      const bind = await BindConfigProvider.resolve(
+          {},
+          {
+            adHocCount: PersistedFixture.bind.nodeop.ports.adHoc.length,
+            apiCount: PersistedFixture.bind.nodeop.ports.api.length
+          }
+        ),
+        port = bind.kiod.port,
+        options = baseOptions(writeBindConfig(bind)),
+        { FetchBlockedPorts } = BindConfigProvider,
+        isBlocked = FetchBlockedPorts.has.bind(FetchBlockedPorts),
+        policy = jest
+          .spyOn(FetchBlockedPorts, "has")
+          .mockImplementation(
+            candidate => candidate === port || isBlocked(candidate)
+          )
+      try {
+        await expect(ClusterConfigProvider.resolve(options)).rejects.toThrow(
+          `--bind-config: locally bound ports blocked by Node Fetch: ${port}`
+        )
+        const replacement = await BindConfigProvider.findAvailable(
+          BindConfigProvider.DefaultKiod
+        )
+        await expect(
+          ClusterConfigProvider.resolve({
+            ...options,
+            bind: { kiod: { port: replacement } }
+          })
+        ).resolves.toMatchObject({ bind: { kiod: { port: replacement } } })
+      } finally {
+        policy.mockRestore()
+      }
+    })
+
+    it("rejects an out-of-bounds Solana port window in a COMPLETE bind config", async () => {
+      const bind = structuredClone(PersistedFixture.bind)
+      bind.solana.ports.dynamicRange.last = MaximumPort + 1
+      await expect(
+        ClusterConfigProvider.resolve(baseOptions(writeBindConfig(bind)))
+      ).rejects.toThrow(
+        /invalid port range .* for --bind-config solana\.dynamicRange/
       )
     })
 
@@ -1753,7 +1891,9 @@ describe("ClusterConfigProvider", () => {
   describe.each([
     {
       delegate: "judge",
+      delegateAccount: Constants.JUDGE_ACCOUNT,
       optionKey: "judgePublicKey",
+      signerArnOption: "judgeSignerArn",
       publicKey: FixtureJudgePublicKey,
       otherKeys: { panicPublicKey: FixturePanicPublicKey },
       holds: /bond\.judge rules every sysio\.bond request/,
@@ -1762,7 +1902,9 @@ describe("ClusterConfigProvider", () => {
     },
     {
       delegate: "panic",
+      delegateAccount: Constants.PANIC_ACCOUNT,
       optionKey: "panicPublicKey",
+      signerArnOption: "panicSignerArn",
       publicKey: FixturePanicPublicKey,
       otherKeys: { judgePublicKey: FixtureJudgePublicKey },
       holds: /andon\.panic pulls and clears the depot emergency stop/,
@@ -1771,7 +1913,7 @@ describe("ClusterConfigProvider", () => {
     }
   ] as const)(
     "the $delegate key",
-    ({ optionKey, publicKey, otherKeys, holds, acts, exposes }) => {
+    ({ delegateAccount, optionKey, signerArnOption, publicKey, otherKeys, holds, acts, exposes }) => {
       const ethereumKey = PrivateKey.generate(KeyType.EM).toPublic()
       let environment: ResolveEnvironment
 
@@ -1905,6 +2047,107 @@ describe("ClusterConfigProvider", () => {
         expect(config[optionKey]).toBe(publicKey)
       })
 
+      it("accepts an external KMS build that names no key for it, custodying the key in KMS", async () => {
+        const config = await ClusterConfigProvider.resolve(
+          externalOptions(fixtureKMSOptions())
+        )
+        expect(config[optionKey]).toBeNull()
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(config)).toEqual([
+          delegateAccount
+        ])
+      })
+
+      it("refuses an external KMS build that names neither the key nor its signer", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            externalOptions(fixtureKMSOptions({ [signerArnOption]: undefined }))
+          )
+        ).rejects.toThrow(
+          new RegExp(
+            `signatureProvider\\.kms\\.${signerArnOption} is required with externalOutpostConfig when ${optionKey} names no key`
+          )
+        )
+      })
+
+      it("refuses an external KMS build that names neither the key nor the delegate keys' admin", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            externalOptions(fixtureKMSOptions({ delegateKeyAdminArn: undefined }))
+          )
+        ).rejects.toThrow(
+          new RegExp(
+            `signatureProvider\\.kms\\.delegateKeyAdminArn is required with externalOutpostConfig when ${optionKey} names no key`
+          )
+        )
+      })
+
+      it("accepts an external KMS build that names the key but no signer", async () => {
+        const config = await ClusterConfigProvider.resolve(
+          externalOptions({
+            ...fixtureKMSOptions({ [signerArnOption]: undefined }),
+            [optionKey]: publicKey
+          })
+        )
+        expect(config[optionKey]).toBe(publicKey)
+      })
+
+      it.each([
+        ["no ARN", "wire-signer"],
+        ["an account root", "arn:aws:iam::123456789012:root"]
+      ])("refuses a signer or admin that is %s", async (_case, arn) => {
+        await Promise.all(
+          [signerArnOption, "delegateKeyAdminArn"].map(option =>
+            expect(
+              ClusterConfigProvider.resolve(localOptions(fixtureKMSOptions({ [option]: arn })))
+            ).rejects.toThrow(
+              new RegExp(`signatureProvider\\.kms\\.${option} must be an IAM role or user ARN`)
+            )
+          )
+        )
+      })
+
+      it("refuses an external SSM build without KMS that names no key for it", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(externalOptions(fixtureSSMOptions()))
+        ).rejects.toThrow(
+          new RegExp(`${optionKey} is required with externalOutpostConfig without signatureProvider\\.kms`)
+        )
+      })
+
+      it("refuses the development key against external outposts under KMS too", async () => {
+        const resolved = ClusterConfigProvider.resolve(
+          externalOptions({
+            ...fixtureKMSOptions(),
+            [optionKey]: Constants.DEV_K1_PUBLIC_KEY
+          })
+        )
+        await expect(resolved).rejects.toThrow(
+          new RegExp(`${optionKey} is the development key`)
+        )
+      })
+
+      it("custodies the key of a local KMS build that names none, and not of one that names it", async () => {
+        const unnamed = await ClusterConfigProvider.resolve(
+            localOptions(fixtureKMSOptions())
+          ),
+          named = await ClusterConfigProvider.resolve(
+            localOptions({ ...fixtureKMSOptions(), [optionKey]: publicKey })
+          )
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(unnamed)).toContain(
+          delegateAccount
+        )
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(named)).not.toContain(
+          delegateAccount
+        )
+      })
+
+      it("custodies no key without KMS settings, where an unnamed delegate takes the initial key", async () => {
+        const keyMode = await ClusterConfigProvider.resolve(localOptions()),
+          ssmOnly = await ClusterConfigProvider.resolve(localOptions(fixtureSSMOptions()))
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(keyMode)).toEqual([])
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(ssmOnly)).toEqual([])
+      })
+
       it.each([
         ["its legacy spelling", Constants.DEV_K1_PUBLIC_KEY],
         ["its PUB_K1 spelling", PublicKey.from(Constants.DEV_K1_PUBLIC_KEY).toString()],
@@ -1981,11 +2224,56 @@ describe("ClusterConfigProvider", () => {
       expect(config.initialFinalizerKey).toBe(KeyGenerator.BiosBLSKey.publicKey)
     })
 
-    it("defaults the depot epoch to 300 seconds when the caller names none", async () => {
+    it("names each outpost chain's default consensus epoch and the economic default", () => {
+      expect(ClusterConfigProvider.DefaultEthereumEpochDurationSec).toBe(60)
+      expect(ClusterConfigProvider.DefaultSolanaEpochDurationSec).toBe(30)
+      expect(ClusterConfigProvider.DefaultOutpostEpochDurationSec).toEqual({
+        [Constants.ETHEREUM_CHAIN_CODENAME]: ClusterConfigProvider.DefaultEthereumEpochDurationSec,
+        [Constants.SOLANA_CHAIN_CODENAME]: ClusterConfigProvider.DefaultSolanaEpochDurationSec
+      })
+      expect(ClusterConfigProvider.DefaultEconomicEpochDurationSec).toBe(300)
+      expect(ClusterConfigProvider.MinimumEconomicEpochDurationSec).toBe(60)
+    })
+
+    it("runs each outpost chain at its own default and the economic clock at its default when the caller names no duration", async () => {
       const { config } =
         await ClusterConfigProvider.resolveWithBiosKeys(keyModeOptions())
-      expect(ClusterConfigProvider.DefaultEpochDurationSec).toBe(300)
-      expect(config.epochDurationSec).toBe(300)
+      expect(config.epochDurationSec).toBeNull()
+      expect(config.outpostEpochDurationSec).toEqual(
+        ClusterConfigProvider.DefaultOutpostEpochDurationSec
+      )
+      expect(config.economicEpochDurationSec).toBe(
+        ClusterConfigProvider.DefaultEconomicEpochDurationSec
+      )
+    })
+
+    it("gives a chain the caller names no duration for its own default, beside a named chain", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        outpostEpochDurationSec: { [Constants.SOLANA_CHAIN_CODENAME]: 150 }
+      })
+      expect(config.epochDurationSec).toBeNull()
+      expect(config.outpostEpochDurationSec).toEqual({
+        [Constants.ETHEREUM_CHAIN_CODENAME]: ClusterConfigProvider.DefaultEthereumEpochDurationSec,
+        [Constants.SOLANA_CHAIN_CODENAME]: 150
+      })
+      expect(config.economicEpochDurationSec).toBe(
+        ClusterConfigProvider.DefaultEconomicEpochDurationSec
+      )
+    })
+
+    it("persists the resolved durations, so a reload keeps each chain's default", async () => {
+      const config = await ClusterConfigProvider.resolve(keyModeOptions()),
+        reloaded = ClusterConfigProvider.deserialize(
+          ClusterConfigProvider.serialize(config)
+        )
+      expect(reloaded.epochDurationSec).toBeNull()
+      expect(reloaded.outpostEpochDurationSec).toEqual(
+        ClusterConfigProvider.DefaultOutpostEpochDurationSec
+      )
+      expect(reloaded.economicEpochDurationSec).toBe(
+        ClusterConfigProvider.DefaultEconomicEpochDurationSec
+      )
     })
 
     it("keeps a caller's epoch duration over the default", async () => {
@@ -1995,6 +2283,141 @@ describe("ClusterConfigProvider", () => {
       })
       expect(config.epochDurationSec).toBe(60)
     })
+
+    it("gives every outpost chain the caller's epoch duration over its own default", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        epochDurationSec: 60
+      })
+      expect(config.outpostEpochDurationSec).toEqual({
+        [Constants.ETHEREUM_CHAIN_CODENAME]: 60,
+        [Constants.SOLANA_CHAIN_CODENAME]: 60
+      })
+    })
+
+    it("keeps a caller's duration for one chain, the other at the epoch duration", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        epochDurationSec: 60,
+        outpostEpochDurationSec: { [Constants.SOLANA_CHAIN_CODENAME]: 150 }
+      })
+      expect(config.epochDurationSec).toBe(60)
+      expect(config.outpostEpochDurationSec).toEqual({
+        [Constants.ETHEREUM_CHAIN_CODENAME]: 60,
+        [Constants.SOLANA_CHAIN_CODENAME]: 150
+      })
+    })
+
+    it("keeps a caller's duration for every chain, the default unused", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        outpostEpochDurationSec: {
+          [Constants.ETHEREUM_CHAIN_CODENAME]: 90,
+          [Constants.SOLANA_CHAIN_CODENAME]: 120
+        }
+      })
+      expect(config.epochDurationSec).toBeNull()
+      expect(config.outpostEpochDurationSec).toEqual({
+        [Constants.ETHEREUM_CHAIN_CODENAME]: 90,
+        [Constants.SOLANA_CHAIN_CODENAME]: 120
+      })
+      // Per-chain durations never reach the economic clock.
+      expect(config.economicEpochDurationSec).toBe(
+        ClusterConfigProvider.DefaultEconomicEpochDurationSec
+      )
+    })
+
+    it.each([
+      ["zero", 0],
+      ["negative", -60],
+      ["fractional", 60.5]
+    ])("refuses a %s chain duration", async (_label, durationSec) => {
+      await expect(
+        ClusterConfigProvider.resolveWithBiosKeys({
+          ...keyModeOptions(),
+          outpostEpochDurationSec: { [Constants.ETHEREUM_CHAIN_CODENAME]: durationSec }
+        })
+      ).rejects.toThrow(
+        new RegExp(`the ${Constants.ETHEREUM_CHAIN_CODENAME} consensus epoch duration must be a positive safe integer`)
+      )
+    })
+
+    it("defaults the economic clock to the epoch duration, anchored at the chain head", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        epochDurationSec: 60
+      })
+      expect(config.economicEpochDurationSec).toBe(60)
+      expect(config.economicStartTime).toBeNull()
+    })
+
+    it.each([
+      ["below", 15],
+      ["just below", 59]
+    ])(
+      "raises an economic duration derived from an epoch duration %s the depot's economic floor to that floor",
+      async (_label, epochDurationSec) => {
+        const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+          ...keyModeOptions(),
+          epochDurationSec
+        })
+        expect(config.outpostEpochDurationSec).toEqual({
+          [Constants.ETHEREUM_CHAIN_CODENAME]: epochDurationSec,
+          [Constants.SOLANA_CHAIN_CODENAME]: epochDurationSec
+        })
+        expect(config.economicEpochDurationSec).toBe(
+          ClusterConfigProvider.MinimumEconomicEpochDurationSec
+        )
+      }
+    )
+
+    it("keeps a caller's economic duration as given, the floor applying only to the derived default", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        epochDurationSec: 15,
+        economicEpochDurationSec: 45
+      })
+      expect(config.economicEpochDurationSec).toBe(45)
+    })
+
+    it("keeps a caller's economic duration and past start", async () => {
+      const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+        ...keyModeOptions(),
+        epochDurationSec: 60,
+        economicEpochDurationSec: 360,
+        economicStartTime: "2026-11-01T06:00:00"
+      })
+      expect(config.epochDurationSec).toBe(60)
+      expect(config.economicEpochDurationSec).toBe(360)
+      expect(config.economicStartTime).toBe("2026-11-01T06:00:00")
+    })
+
+    it("refuses an economic start that is not a timestamp", async () => {
+      await expect(
+        ClusterConfigProvider.resolveWithBiosKeys({
+          ...keyModeOptions(),
+          economicStartTime: "last tuesday"
+        })
+      ).rejects.toThrow(/economicStartTime must be an ISO-8601 timestamp/)
+    })
+
+    it.each([
+      ["a +00:00 offset", "2026-11-20T12:34:56+00:00", "2026-11-20T12:34:56"],
+      ["a Z", "2026-11-20T12:34:56Z", "2026-11-20T12:34:56"],
+      ["no zone, read as UTC", "2026-11-20T12:34:56.750", "2026-11-20T12:34:56"],
+      ["a non-UTC offset", "2026-11-20T14:34:56+02:00", "2026-11-20T12:34:56"]
+    ])(
+      "normalizes an economic start with %s to the stamp seteconomy pushes",
+      async (_form, economicStartTime, expected) => {
+        const { config } = await ClusterConfigProvider.resolveWithBiosKeys({
+          ...keyModeOptions(),
+          economicStartTime
+        })
+        expect(config.economicStartTime).toBe(expected)
+        // The bootstrap step normalizes with the same parser, so it pushes the persisted value.
+        expect(WireClient.toChainSeconds(config.economicStartTime)).toBe(expected)
+      }
+    )
 
     it("plain resolve already carries the same genesis publics (config-only facade)", async () => {
       const config = await ClusterConfigProvider.resolve(keyModeOptions())

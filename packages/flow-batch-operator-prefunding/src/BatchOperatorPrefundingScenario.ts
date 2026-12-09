@@ -17,7 +17,8 @@ import {
   WireSyndicationTool,
   type ClusterBuild,
   type ClusterBuildOptions,
-  type Logger
+  type Logger,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { BatchOperatorPrefundingScenarioConstants as Constants } from "./BatchOperatorPrefundingScenarioConstants.js"
 import { BatchOperatorPrefundingScenarioExports as Exports } from "./BatchOperatorPrefundingScenarioExports.js"
@@ -44,6 +45,7 @@ export class BatchOperatorPrefundingScenario extends FlowScenario {
     "Pre-created batch-operator keys are adopted by the bootstrap, credited by the frozen launch-data import, and underwrite a user's Ethereum syndication from the first epochs"
 
   readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
@@ -159,7 +161,7 @@ export class BatchOperatorPrefundingScenario extends FlowScenario {
         "ethereum-requested",
         "the Ethereum envelope gets its request from the operators' crank, without a flow crank",
         UnderwritingSteps.UnderwriterRequestIssuedOptions,
-        plan.amount,
+        Constants.CreditedAmount,
         null,
         plan.firstEpoch,
         plan.firstRequest,

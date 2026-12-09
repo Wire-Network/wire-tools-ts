@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-node-owner-nft",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "type": "commonjs",
   "description": "Flow: ERC-1155 mint -> sysio.roa create-in-flow node-owner registration (happy path, soft-fail audits, depot hard-aborts)",
@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@wireio/cluster-tool": "workspace:*",
-    "@wireio/sdk-core": "^1.0.110"
+    "@wireio/sdk-core": "^1.0.119"
   },
   "devDependencies": {
     "@types/node": "25.5.0"

@@ -23,7 +23,7 @@ import Assert from "node:assert"
 
 import { identity } from "lodash"
 import { match, P } from "ts-pattern"
-import { Asset, SlugName, SysioContracts } from "@wireio/sdk-core"
+import { Asset, SysioContracts } from "@wireio/sdk-core"
 
 import { ProtocolTiming } from "../../Constants.js"
 import { WireClient } from "../../clients/wire/WireClient.js"
@@ -40,7 +40,7 @@ import { pollUntil } from "../../orchestration/StepTools.js"
 import { BondContractSteps } from "../../orchestration/steps/contracts/sysio/BondContractSteps.js"
 import { Report } from "../../report/Report.js"
 import { matchesProtoEnum } from "../../utils/predicateUtils.js"
-import { slugValue } from "../../utils/slugUtils.js"
+import { isCode } from "../../utils/slugUtils.js"
 import { assetUnits } from "../../utils/index.js"
 
 const {
@@ -48,6 +48,7 @@ const {
   SysioContractAccount,
   SysioBondRequestState,
   SysioSyndEnvelopeState,
+  SysioSyndItemKind,
   SysioSyndRequestOutcome,
   SysioTokensTokenkind
 } = SysioContracts
@@ -137,6 +138,42 @@ export namespace WireSyndicationTool {
     assertCompleteRead(result.more, SysioContractName.synd, "items")
     return result.rows.filter(
       row => isPair(row, chainCode, tokenCode) && row.epoch_index === epochIndex
+    )
+  }
+
+  /**
+   * What an envelope's items of one kind still hold: the sum of their `remaining`.
+   *
+   * @param items - The items the envelope holds ({@link readItems}).
+   * @param kind - The item kind to count; the chain may spell it by name or by value.
+   * @return The base units the items of `kind` still hold.
+   */
+  export function remainingOf(
+    items: SysioContracts.SysioSyndItemRowType[],
+    kind: SysioContracts.SysioSyndItemKind
+  ): bigint {
+    return items
+      .filter(item => matchesProtoEnum(item.kind, SysioSyndItemKind, kind))
+      .reduce((sum, item) => sum + BigInt(item.remaining), 0n)
+  }
+
+  /**
+   * What an envelope released to its syndications: its `released` less the yield it released.
+   * `sysio.synd` releases a `LIQ_YIELD` item whole into `released`, with no fee, bucket tick or
+   * `logrelease`, and erases it, so the released yield is `yield_total` less what the envelope's
+   * yield items still hold.
+   *
+   * @param envelope - The `sysio.synd::envelopes` row.
+   * @param items - The items the envelope holds ({@link readItems}).
+   * @return The base units released to the envelope's syndications.
+   */
+  export function syndicationReleasedOf(
+    envelope: SysioContracts.SysioSyndEnvelopeRowType,
+    items: SysioContracts.SysioSyndItemRowType[]
+  ): bigint {
+    const heldYield = remainingOf(items, SysioSyndItemKind.YIELD)
+    return (
+      BigInt(envelope.released) - (BigInt(envelope.yield_total) - heldYield)
     )
   }
 
@@ -319,7 +356,7 @@ export namespace WireSyndicationTool {
   }
 
   /** Basis-point denominator used by the depot's integer fee calculation. */
-  export const BasisPoints = 10_000n
+  export import BasisPoints = Constants.BasisPoints
 
   /**
    * Calculate floor(amount * feeBps / 10000) plus a flat base-unit charge.
@@ -1213,11 +1250,6 @@ export namespace WireSyndicationTool {
         matchesProtoEnum(request.state, SysioBondRequestState, state)
       )
     )
-  }
-
-  /** Whether a slug cell names `codename`. */
-  function isCode(cell: string, codename: string): boolean {
-    return slugValue(cell) === SlugName.from(codename)
   }
 
   /** The `(chain_code, token_code)` cells of a pair-keyed row. */

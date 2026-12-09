@@ -4,16 +4,22 @@ import { promises as Fsp } from "node:fs"
 import Path from "node:path"
 import {
   BindConfigSchemaCodec,
+  IAMRoleOrUserArnPattern,
   BindOptionsSchema,
   ClusterConfigSchemaCodec,
   ClusterDeploymentKind,
   ClusterFiles,
+  createUniformOutpostEpochDurations,
   DefaultChainStateDbSizeMb,
   DefaultSolanaSlotsPerEpoch,
   ExternalOutpostConfigSchemaCodec,
   isKMSCustodiableKeyType,
   isKMSCustodied,
   KMSCustodiedKeyTypes,
+  mapOutpostChains,
+  MaximumUint32,
+  OutpostChainCodename,
+  OutpostChainCodenames,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
   type AWSClusterNodeConfig,
@@ -34,14 +40,16 @@ import {
   type LcoImportChainConfig,
   type LcoImportChainOptions,
   type LcoImportConfig,
+  type OutpostEpochDurations,
   type QueryEngineOptions
 } from "@wireio/cluster-tool-shared"
 import { defaultsDeep } from "lodash"
-import { Either } from "@3fv/prelude-ts"
+import { asOption, Either } from "@3fv/prelude-ts"
 import { Level, NestedError } from "@wireio/shared"
 import { TokenAmount } from "@wireio/opp-typescript-models"
 import { KeyType, PublicKey, SlugName } from "@wireio/sdk-core"
 import { KeyGenerator } from "../clients/wire/KeyGenerator.js"
+import { WireClient } from "../clients/wire/WireClient.js"
 import {
   ListenAllAddress,
   Localhost,
@@ -106,14 +114,9 @@ function assertOption<T>(value: T | null, name: string): T {
 function assertBatchOperatorSchedule(options: ClusterBuildOptions): number {
   const {
     batchOperatorCount = ClusterConfigProvider.DefaultBatchOperatorCount,
-    operatorsPerEpoch,
-    batchOpGroups
+    operatorsPerEpoch
   } = options
-  BatchOperatorSchedule.resolve({
-    batchOperatorCount,
-    operatorsPerEpoch,
-    batchOpGroups
-  })
+  BatchOperatorSchedule.resolve({ batchOperatorCount, operatorsPerEpoch })
   return batchOperatorCount
 }
 
@@ -131,6 +134,84 @@ function assertApiCount(options: ClusterBuildOptions): number {
     `ClusterConfigProvider: apiCount must be a non-negative safe integer — got ${apiCount}`
   )
   return apiCount
+}
+
+/**
+ * Each outpost chain's consensus epoch duration: the caller's value for the chain; else the
+ * caller's `epochDurationSec`, which every chain it names no duration of its own for takes;
+ * else the chain's own default ({@link ClusterConfigProvider.DefaultOutpostEpochDurationSec}).
+ * Every duration must be a positive safe integer — the `uint32` the chain's
+ * `sysio.epoch::setconfig` takes; the contract owns the floor and ceiling.
+ *
+ * @param options - The caller's options (its `outpostEpochDurationSec` and
+ *   `epochDurationSec`, if any).
+ * @returns Every outpost chain's duration.
+ */
+function resolveOutpostEpochDurations(
+  options: ClusterBuildOptions
+): OutpostEpochDurations {
+  const { epochDurationSec, outpostEpochDurationSec = {} } = options,
+    unnamedChainDurations: OutpostEpochDurations = asOption(epochDurationSec)
+      .map(createUniformOutpostEpochDurations)
+      .getOrElse(ClusterConfigProvider.DefaultOutpostEpochDurationSec),
+    durations: OutpostEpochDurations = mapOutpostChains(
+      chain => outpostEpochDurationSec[chain] ?? unnamedChainDurations[chain]
+    )
+  OutpostChainCodenames.forEach(chain =>
+    Assert.ok(
+      Number.isSafeInteger(durations[chain]) && durations[chain] > 0,
+      `ClusterConfigProvider: the ${chain} consensus epoch duration must be a positive safe integer — got ${durations[chain]}`
+    )
+  )
+  return durations
+}
+
+/**
+ * The economic epoch duration: the caller's; else its `epochDurationSec` raised to the depot's
+ * economic floor ({@link ClusterConfigProvider.MinimumEconomicEpochDurationSec}); else the
+ * economic default ({@link ClusterConfigProvider.DefaultEconomicEpochDurationSec}), which no
+ * per-chain consensus default reaches.
+ *
+ * @param options - The caller's options (its `economicEpochDurationSec` and
+ *   `epochDurationSec`, if any).
+ * @returns The economic epoch duration (s).
+ */
+function resolveEconomicEpochDurationSec(options: ClusterBuildOptions): number {
+  const { economicEpochDurationSec, epochDurationSec } = options
+  return (
+    economicEpochDurationSec ??
+    asOption(epochDurationSec)
+      .map(durationSec =>
+        Math.max(
+          durationSec,
+          ClusterConfigProvider.MinimumEconomicEpochDurationSec
+        )
+      )
+      .getOrElse(ClusterConfigProvider.DefaultEconomicEpochDurationSec)
+  )
+}
+
+/**
+ * The economic clock's start, normalized by `WireClient.toChainSeconds` — the parser the
+ * bootstrap's `seteconomy` step applies — to the zone-less UTC stamp the action takes, so a
+ * start the step would refuse is refused here, and the step pushes exactly the value persisted.
+ *
+ * @param options - The caller's options (its `economicStartTime`, if any).
+ * @returns The start as `YYYY-MM-DDTHH:MM:SS` (UTC), or `null` to anchor it at the chain head.
+ * @throws NestedError when the start does not parse.
+ */
+function resolveEconomicStartTime(options: ClusterBuildOptions): string {
+  const { economicStartTime = null } = options
+  return economicStartTime == null
+    ? null
+    : Either.try(() => WireClient.toChainSeconds(economicStartTime))
+        .ifLeft(error => {
+          throw new NestedError(
+            "ClusterConfigProvider: economicStartTime must be an ISO-8601 timestamp",
+            { cause: error, context: { economicStartTime } }
+          )
+        })
+        .getOrThrow()
 }
 
 /**
@@ -256,15 +337,18 @@ export namespace ClusterConfigProvider {
    * batch operators funded, {@link DefaultBatchUnderwriterMaxExposures} as the caps — and
    * the pre-funded launch's native `stake` / `reserve` lists validated when the caller sets
    * them (each names every outpost native token exactly once; a stake is positive, a reserve
-   * non-negative). An unset list is carried unset: the persisted schema defaults it
-   * (`BatchOperatorUnderwritingConfig.DefaultStake` / `DefaultReserve`), and a
-   * cluster-less consumer (`fund-batch-operators`) destructures the same defaults.
+   * non-negative), as is its Ethereum `gasDriftMarginBps` (a non-negative integer). An unset
+   * member is carried unset: the persisted schema defaults it
+   * (`BatchOperatorUnderwritingConfig.DefaultStake` / `DefaultReserve` /
+   * `DefaultGasDriftMarginBps`), and a cluster-less consumer (`fund-batch-operators`)
+   * destructures the same defaults.
    *
    * @param options - The caller's options.
    * @param batchOperatorCount - The resolved batch-operator roster size.
    * @return The configuration, or `null` for relay-only operators.
    * @throws If underwriting options are set with the role off, more operators are funded
-   *   than exist, `maxExposure` is empty, or a native `stake` / `reserve` list is malformed.
+   *   than exist, `maxExposure` is empty, a native `stake` / `reserve` list is malformed, or
+   *   `gasDriftMarginBps` is not a non-negative integer.
    */
   export function resolveBatchOperatorUnderwriting(
     options: ClusterBuildOptions,
@@ -294,14 +378,21 @@ export namespace ClusterConfigProvider {
       "ClusterConfigProvider: batchOperatorUnderwriting.maxExposure must name at least one cap"
     )
     const stake = options.batchOperatorUnderwriting?.stake,
-      reserve = options.batchOperatorUnderwriting?.reserve
+      reserve = options.batchOperatorUnderwriting?.reserve,
+      gasDriftMarginBps = options.batchOperatorUnderwriting?.gasDriftMarginBps
     assertNativeTokenAmounts("stake", stake, true)
     assertNativeTokenAmounts("reserve", reserve, false)
+    Assert.ok(
+      gasDriftMarginBps == null ||
+        (Number.isInteger(gasDriftMarginBps) && gasDriftMarginBps >= 0),
+      `ClusterConfigProvider: batchOperatorUnderwriting.gasDriftMarginBps ${gasDriftMarginBps} must be a non-negative integer of basis points`
+    )
     return {
       fundedOperatorCount,
       maxExposure,
       ...(stake != null ? { stake } : {}),
-      ...(reserve != null ? { reserve } : {})
+      ...(reserve != null ? { reserve } : {}),
+      ...(gasDriftMarginBps != null ? { gasDriftMarginBps } : {})
     }
   }
 
@@ -411,11 +502,75 @@ export namespace ClusterConfigProvider {
   /** API nodes planned when a caller names no count — aliases the bind resolver's default. */
   export const DefaultApiCount = BindConfigProvider.DefaultApiCount
   /**
-   * The depot's minimum epoch duration (`sysio.epoch::epochcfg.epoch_duration_sec`) when a
-   * caller names none — the cadence a deployed cluster runs at. A flow pins its own, shorter,
-   * duration in its `Scenario.defaults`.
+   * The Ethereum outpost chain's consensus epoch duration (s) — its
+   * `sysio.epoch::epochcfg.epoch_duration_sec` — when a caller names neither the chain's own
+   * duration nor an `epochDurationSec`: the cadence a deployed cluster runs its Ethereum
+   * epochs at. Changing it changes the duration every such cluster's bootstrap writes for the
+   * chain, its outpost's initial roster window, and its shadow pair's syndication refill.
    */
-  export const DefaultEpochDurationSec = 300
+  export const DefaultEthereumEpochDurationSec = 60
+  /**
+   * The Solana outpost chain's consensus epoch duration (s) — its
+   * `sysio.epoch::epochcfg.epoch_duration_sec` — when a caller names neither the chain's own
+   * duration nor an `epochDurationSec`: the cadence a deployed cluster runs its Solana epochs
+   * at. Changing it changes the duration every such cluster's bootstrap writes for the chain,
+   * its outpost's `opp_bootstrap` window, and its shadow pair's syndication refill.
+   */
+  export const DefaultSolanaEpochDurationSec = 30
+  /**
+   * Each outpost chain's default consensus epoch duration (s), keyed by its depot codename:
+   * the duration of every chain a caller names neither its own duration nor an
+   * `epochDurationSec` for. Flows pin theirs in `Scenario.defaults`.
+   */
+  export const DefaultOutpostEpochDurationSec: Readonly<OutpostEpochDurations> = {
+    [OutpostChainCodename.ETHEREUM]: DefaultEthereumEpochDurationSec,
+    [OutpostChainCodename.SOLANA]: DefaultSolanaEpochDurationSec
+  }
+  /**
+   * The economic epoch duration (s) — `sysio.epoch::seteconomy`'s `epoch_duration_sec` —
+   * when a caller names neither it nor an `epochDurationSec`: the pay period a deployed
+   * cluster's emissions, collateral withdrawals and producer pay run on. Independent of every
+   * consensus default; changing it changes that period on every such cluster.
+   */
+  export const DefaultEconomicEpochDurationSec = 300
+  /**
+   * The shortest economic epoch duration (s) `sysio.epoch::seteconomy` accepts — the
+   * contract's `MIN_ECONOMIC_EPOCH_DURATION_SEC`. An economic duration derived from a
+   * caller's `epochDurationSec` is raised to it; it must track the contract's floor.
+   */
+  export const MinimumEconomicEpochDurationSec = 60
+
+  /**
+   * The challenge window (`sysio.synd::setconfig.window_sec`) of every shadow pair when a
+   * caller names none — 15 minutes, the cadence a deployed cluster runs at. A flow pins
+   * its own, shorter, window in its `Scenario.defaults`
+   * (`ProtocolTiming.SyndicationChallengeWindowSec`).
+   */
+  export const DefaultSyndicationChallengeWindowSec = 900
+
+  /**
+   * The syndication challenge window — a positive `uint32`, the range of
+   * `sysio.synd::setconfig.window_sec`. Exported so `ClusterManager.create`
+   * rejects a bad window BEFORE `--force` removes an existing cluster directory;
+   * {@link resolve} re-runs it for every other construction path.
+   *
+   * @param options - The caller's options (its `syndicationChallengeWindowSec`, if any).
+   * @returns The window to configure, seconds.
+   */
+  export function assertSyndicationChallengeWindowSec(
+    options: ClusterBuildOptions
+  ): number {
+    const {
+      syndicationChallengeWindowSec = DefaultSyndicationChallengeWindowSec
+    } = options
+    Assert.ok(
+      Number.isInteger(syndicationChallengeWindowSec) &&
+        syndicationChallengeWindowSec > 0 &&
+        syndicationChallengeWindowSec <= MaximumUint32,
+      `ClusterConfigProvider: syndicationChallengeWindowSec must be a positive uint32 — got ${syndicationChallengeWindowSec}`
+    )
+    return syndicationChallengeWindowSec
+  }
 
   /**
    * Resolve defaults → validate → return a ready config (the only forward
@@ -432,11 +587,29 @@ export namespace ClusterConfigProvider {
     // means an illegal topology never claims a cluster's worth of ports (nor
     // holds the host-global bind lock) on its way to failing.
     assertExternalOutpostMockData(options)
-    const judgePublicKey = resolveDelegatePublicKey(options, "judgePublicKey"),
-      panicPublicKey = resolveDelegatePublicKey(options, "panicPublicKey"),
+    const awsClusterNodeConfig = resolveAWSClusterNodeConfig(
+        options.awsClusterNodeConfig
+      ),
+      signatureProvider = resolveSignatureProvider(
+        options.signatureProvider,
+        awsClusterNodeConfig
+      ),
+      judgePublicKey = resolveDelegatePublicKey(
+        options,
+        "judgePublicKey",
+        signatureProvider
+      ),
+      panicPublicKey = resolveDelegatePublicKey(
+        options,
+        "panicPublicKey",
+        signatureProvider
+      ),
       lcoImport = resolveLcoImport(options),
       batchOperatorCount = assertBatchOperatorSchedule(options),
       apiCount = assertApiCount(options),
+      economicStartTime = resolveEconomicStartTime(options),
+      syndicationChallengeWindowSec = assertSyndicationChallengeWindowSec(options),
+      { epochDurationSec = null } = options,
       queryEngine = QueryEngineConfigProvider.resolve(
         assertQueryEngineUse(apiCount, options.queryEngine)
       ),
@@ -449,13 +622,6 @@ export namespace ClusterConfigProvider {
       executables = await resolveExecutables(buildPath),
       report = resolveReport(options.report, clusterPath),
       logging = resolveLogging(options.logging),
-      awsClusterNodeConfig = resolveAWSClusterNodeConfig(
-        options.awsClusterNodeConfig
-      ),
-      signatureProvider = resolveSignatureProvider(
-        options.signatureProvider,
-        awsClusterNodeConfig
-      ),
       externalOutposts = await loadExternalOutposts(
         options.externalOutpostConfig
       )
@@ -471,9 +637,12 @@ export namespace ClusterConfigProvider {
       batchOperatorCount,
       underwriterCount: options.underwriterCount ?? DefaultUnderwriterCount,
       apiCount,
-      epochDurationSec: options.epochDurationSec ?? DefaultEpochDurationSec,
+      epochDurationSec,
+      outpostEpochDurationSec: resolveOutpostEpochDurations(options),
+      economicEpochDurationSec: resolveEconomicEpochDurationSec(options),
+      economicStartTime,
+      syndicationChallengeWindowSec,
       operatorsPerEpoch: options.operatorsPerEpoch ?? null,
-      batchOpGroups: options.batchOpGroups ?? null,
       epochRetentionEnvelopeLogCount:
         options.epochRetentionEnvelopeLogCount ?? null,
       warmupEpochs: options.warmupEpochs ?? 1,
@@ -482,6 +651,8 @@ export namespace ClusterConfigProvider {
         options.terminateMaxConsecutiveMisses ?? null,
       terminateMaxPercentMisses24h:
         options.terminateMaxPercentMisses24h ?? null,
+      terminateMinimumPercentSamples:
+        options.terminateMinimumPercentSamples ?? null,
       terminateWindowMs: options.terminateWindowMs ?? null,
       ethereumPath: assertOption(options.ethereumPath, "ethereumPath"),
       solanaPath: assertOption(options.solanaPath, "solanaPath"),
@@ -741,7 +912,9 @@ export namespace ClusterConfigProvider {
   /** What a delegate account's key holder can do, as {@link resolveDelegatePublicKey}'s refusals word it. */
   interface DelegateReach {
     /** The delegate account. */
-    readonly account: string
+    readonly account: Constants.DelegateAccount
+    /** The KMS settings member naming the principal that may sign with its KMS key. */
+    readonly signerArn: DelegateSignerArnOption
     /** What the account does — why a deployed cluster must name the key. */
     readonly holds: string
     /** What the account could never do under a key that cannot sign. */
@@ -757,42 +930,185 @@ export namespace ClusterConfigProvider {
   const DelegateReaches = {
     judgePublicKey: {
       account: Constants.JUDGE_ACCOUNT,
+      signerArn: "judgeSignerArn",
       holds: "rules every sysio.bond request",
       acts: "rule",
       exposes: "rule a sysio.bond request"
     },
     panicPublicKey: {
       account: Constants.PANIC_ACCOUNT,
+      signerArn: "panicSignerArn",
       holds: "pulls and clears the depot emergency stop",
       acts: "pull or clear the depot emergency stop",
       exposes: "pull or clear the depot emergency stop"
     }
   } as const satisfies Partial<Record<keyof ClusterBuildOptions, DelegateReach>>
 
+  /** A {@link ClusterBuildOptions} member naming a delegate account's key (`judgePublicKey`, `panicPublicKey`). */
+  export type DelegatePublicKeyOption = keyof typeof DelegateReaches
+
+  /** The KMS settings members naming a delegate key's signer. */
+  const DelegateSignerArnOptions = [
+    "judgeSignerArn",
+    "panicSignerArn"
+  ] as const satisfies ReadonlyArray<keyof AWSKMSSignatureProviderOptions>
+
+  /** A KMS settings member naming a delegate key's signer (`judgeSignerArn`, `panicSignerArn`). */
+  type DelegateSignerArnOption = (typeof DelegateSignerArnOptions)[number]
+
+  /** The KMS settings member naming the delegate keys' administrator. */
+  const DelegateKeyAdminArnOption = "delegateKeyAdminArn" satisfies keyof AWSKMSSignatureProviderOptions
+
+  /** Every KMS settings member naming a delegate key principal. */
+  const DelegateKeyArnOptions = [...DelegateSignerArnOptions, DelegateKeyAdminArnOption]
+
+  /** Every {@link DelegatePublicKeyOption}. */
+  const DelegatePublicKeyOptions = Object.keys(
+    DelegateReaches
+  ) as DelegatePublicKeyOption[]
+
+  /**
+   * The delegate accounts ({@link Constants.DELEGATE_ACCOUNTS}) whose key KMS
+   * custodies: with KMS settings ({@link isKMSCustodiedKey}), each one the caller named
+   * no key for. The bootstrap adopts or creates each K1 key by its alias
+   * (`KeySteps.adoptOrCreateDelegateKeys`). Without KMS settings none: an unnamed
+   * delegate takes the initial key.
+   *
+   * @param config - The resolved cluster config.
+   * @returns The custodied delegate accounts.
+   */
+  export function custodiedDelegateAccounts(
+    config: ClusterConfig
+  ): Constants.DelegateAccount[] {
+    return DelegatePublicKeyOptions.filter(optionKey => config[optionKey] == null)
+      .map(optionKey => DelegateReaches[optionKey].account)
+      .filter(account => isKMSCustodiedKey(config, account, KeyType.K1))
+  }
+
+  /**
+   * The KMS settings member naming the signer of `account`'s key.
+   *
+   * @param account - A delegate account.
+   * @returns `judgeSignerArn` or `panicSignerArn`.
+   */
+  function delegateSignerArnOption(
+    account: Constants.DelegateAccount
+  ): DelegateSignerArnOption {
+    return DelegateReaches[delegatePublicKeyOption(account)].signerArn
+  }
+
+  /**
+   * The IAM principal ARN the KMS settings name as the signer of `account`'s key —
+   * the one principal its key policy lets sign ({@link delegateSignerArnOption}).
+   *
+   * @param settings - The key-custody settings (a `ClusterConfig` is one).
+   * @param account - A delegate account.
+   * @returns The signer's ARN.
+   * @throws When the KMS settings name none.
+   */
+  export function assertDelegateSignerArn(
+    settings: KeyCustodySettings,
+    account: Constants.DelegateAccount
+  ): string {
+    const option = delegateSignerArnOption(account),
+      signerArn = settings.signatureProvider.kms?.[option]
+    Assert.ok(
+      signerArn != null,
+      `${account}'s KMS key needs signatureProvider.kms.${option}: its key policy lets that principal alone sign with it`
+    )
+    return signerArn
+  }
+
+  /**
+   * The IAM role or user the KMS settings name as the delegate keys' administrator —
+   * the one principal their key policy lets administer them.
+   *
+   * @param settings - The key-custody settings (a `ClusterConfig` is one).
+   * @returns The administrator's ARN.
+   * @throws When the KMS settings name none.
+   */
+  export function assertDelegateKeyAdminArn(settings: KeyCustodySettings): string {
+    const adminArn = settings.signatureProvider.kms?.[DelegateKeyAdminArnOption]
+    Assert.ok(
+      adminArn != null,
+      `a delegate account's KMS key needs signatureProvider.kms.${DelegateKeyAdminArnOption}: its key policy lets that principal alone administer it`
+    )
+    return adminArn
+  }
+
+  /**
+   * Refuse a custodied delegate's key adopted from KMS that is the development key
+   * against external outposts, as a named one is ({@link resolveDelegatePublicKey}).
+   *
+   * @param config - The resolved cluster config.
+   * @param account - The custodied delegate account.
+   * @param publicKey - Its adopted or created key.
+   * @throws When the cluster bootstraps against external outposts and the key is the
+   *   development key.
+   */
+  export function assertCustodiedDelegateKey(
+    config: ClusterConfig,
+    account: Constants.DelegateAccount,
+    publicKey: string
+  ): void {
+    const optionKey = delegatePublicKeyOption(account)
+    assertNotDevelopmentKey(
+      config.externalOutposts != null,
+      optionKey,
+      publicKeyFromChainString(publicKey),
+      `${optionKey} names no key, and the ${account} key in KMS`
+    )
+  }
+
+  /**
+   * The option naming `account`'s key.
+   *
+   * @param account - A delegate account.
+   * @returns Its {@link DelegatePublicKeyOption}.
+   */
+  export function delegatePublicKeyOption(
+    account: Constants.DelegateAccount
+  ): DelegatePublicKeyOption {
+    return DelegatePublicKeyOptions.find(
+      optionKey => DelegateReaches[optionKey].account === account
+    )
+  }
+
   /**
    * The key a delegate account (`bond.judge`, `andon.panic`) is created under, or
-   * `null` for the cluster's initial key. Whoever holds it keeps the account's
-   * reach after `sysio` is handed to governance, so a build against EXTERNAL
-   * outposts must name it and may not name the well-known development key.
+   * `null` when none is named: a cluster with KMS settings then custodies one in KMS
+   * ({@link custodiedDelegateAccounts}), any other takes the initial key. Whoever
+   * holds it keeps the account's reach after `sysio` is handed to governance, so a
+   * build against EXTERNAL outposts must name it or custody it in KMS, and may not
+   * name the well-known development key.
    *
    * @param options - The caller's options (the named key and `externalOutpostConfig`).
    * @param optionKey - Which delegate's key to resolve.
+   * @param signatureProvider - The cluster's resolved signature provider.
    * @returns The key in its canonical `PUB_` spelling, the one `clio create account`
    *   parses whatever spelling the caller used, or `null` when none was named.
    * @throws When the key is not a public key or is a BLS key, which cannot sign a
-   *   transaction, or when external mode names none or the development key, under
-   *   either type its private key signs for.
+   *   transaction, or when external mode names the development key (under either
+   *   type its private key signs for), or names none without KMS settings or without
+   *   the delegate's KMS signer and admin ARNs.
    */
   function resolveDelegatePublicKey(
     options: ClusterBuildOptions,
-    optionKey: keyof typeof DelegateReaches
+    optionKey: DelegatePublicKeyOption,
+    signatureProvider: ClusterSignatureProviderConfig
   ): string {
     const { [optionKey]: publicKey = null, externalOutpostConfig } = options,
-      { account, holds, acts, exposes } = DelegateReaches[optionKey]
+      { account, holds, acts, signerArn } = DelegateReaches[optionKey]
     if (publicKey == null) {
       Assert.ok(
-        externalOutpostConfig == null,
-        `${optionKey} is required with externalOutpostConfig: ${account} ${holds}, so a deployed cluster must name the key that holds it.`
+        externalOutpostConfig == null || signatureProvider.kms != null,
+        `${optionKey} is required with externalOutpostConfig without signatureProvider.kms: ${account} ${holds}, so a deployed cluster must name the key that holds it or custody one in KMS.`
+      )
+      ;[signerArn, DelegateKeyAdminArnOption].forEach(option =>
+        Assert.ok(
+          externalOutpostConfig == null || signatureProvider.kms?.[option] != null,
+          `signatureProvider.kms.${option} is required with externalOutpostConfig when ${optionKey} names no key: ${account} ${holds}, so its KMS key policy must name the one principal that signs with it and the one that administers it.`
+        )
       )
       return null
     }
@@ -808,12 +1124,33 @@ export namespace ClusterConfigProvider {
       key.type !== KeyType.BLS,
       `${optionKey} is a ${KeyType.BLS} key, which cannot sign a transaction: ${account} could never ${acts}.`
     )
-    Assert.ok(
-      externalOutpostConfig == null ||
-        !isSameSigningKey(key, PublicKey.from(Constants.DEV_K1_PUBLIC_KEY)),
-      `${optionKey} is the development key, which externalOutpostConfig refuses: anyone could ${exposes} on the deployed cluster.`
-    )
+    assertNotDevelopmentKey(externalOutpostConfig != null, optionKey, key, optionKey)
     return chainStringFromPublicKey(key)
+  }
+
+  /**
+   * Refuse the well-known development key for a delegate account against external
+   * outposts, where anyone could sign with it. Checks a named key
+   * ({@link resolveDelegatePublicKey}) and a key adopted from KMS
+   * ({@link assertCustodiedDelegateKey}) alike.
+   *
+   * @param external - Whether the cluster bootstraps against external outposts.
+   * @param optionKey - The delegate's option, for its reach.
+   * @param key - The delegate's key.
+   * @param subject - What the refusal calls the key.
+   * @throws When `external` and `key` is the development key, under either type its
+   *   private key signs for.
+   */
+  function assertNotDevelopmentKey(
+    external: boolean,
+    optionKey: DelegatePublicKeyOption,
+    key: PublicKey,
+    subject: string
+  ): void {
+    Assert.ok(
+      !external || !isSameSigningKey(key, PublicKey.from(Constants.DEV_K1_PUBLIC_KEY)),
+      `${subject} is the development key, which externalOutpostConfig refuses: anyone could ${DelegateReaches[optionKey].exposes} on the deployed cluster.`
+    )
   }
 
   /**
@@ -879,6 +1216,13 @@ export namespace ClusterConfigProvider {
         kms.awsKeyAliasPattern.includes(placeholder)
       ),
       `signatureProvider.kms.awsKeyAliasPattern must carry ${KMSAliasRequiredPlaceholders.join(" and ")} — one alias per operator per custodied curve (got "${kms.awsKeyAliasPattern}")`
+    )
+    DelegateKeyArnOptions.forEach(
+      option =>
+        Assert.ok(
+          kms[option] == null || IAMRoleOrUserArnPattern.test(kms[option]),
+          `signatureProvider.kms.${option} must be an IAM role or user ARN (arn:<partition>:iam::<account>:role/… or user/…) — got "${kms[option]}"`
+        )
     )
     return { ...kms, keyTypes }
   }
@@ -970,10 +1314,10 @@ export namespace ClusterConfigProvider {
    * Resolve the cluster's network binding. Without `--bind-config` the resolver
    * picks free ports (current behavior). WITH `--bind-config`, the file is
    * classified via {@link BindConfigSchemaCodec}'s `check`:
-   * - COMPLETE `BindConfig` → cross-validated against the topology counts and
-   *   used VERBATIM (remote addresses taken as-is — no port probe / claim /
-   *   registry, since a remote endpoint's port is not this host's to reserve),
-   *   with any CLI `--bind-*` overrides layered on top (CLI > file).
+   * - COMPLETE `BindConfig` → cross-validated against the topology counts, with
+   *   any CLI `--bind-*` overrides layered on top (CLI > file). The Solana
+   *   port window must be valid and local ports must be compatible with Node
+   *   Fetch. No ports are probed or registered.
    * - PARTIAL override → validated via {@link BindOptionsSchema} and merged over
    *   the resolver's picked defaults (CLI > file > resolver).
    *
@@ -1000,7 +1344,7 @@ export namespace ClusterConfigProvider {
     return bind
   }
 
-  /** Classify + merge a `--bind-config` file (complete → verbatim | partial → merged). */
+  /** Resolve a complete `--bind-config` or merge a partial file over defaults. */
   async function resolveBindFromFile(
     bindConfigFile: string,
     cliBind: BindOptions,
@@ -1010,10 +1354,20 @@ export namespace ClusterConfigProvider {
       await Fsp.readFile(Path.resolve(bindConfigFile), "utf-8")
     )
     if (BindConfigSchemaCodec.check(parsed)) {
-      // COMPLETE: cross-validate cardinality, then use verbatim with the CLI
-      // `--bind-*` overrides layered on top — remote ports are NOT probed.
       assertBindCardinality(parsed, topology)
-      return defaultsDeep({ ...cliBind }, parsed) as BindConfig
+      const bind = defaultsDeep({ ...cliBind }, parsed) as BindConfig
+      BindConfigProvider.assertValidPortRange(
+        bind.solana.ports.dynamicRange,
+        "--bind-config solana.dynamicRange"
+      )
+      const fetchBlocked = BindConfigProvider.locallyBoundPorts(bind).filter(
+        port => BindConfigProvider.FetchBlockedPorts.has(port)
+      )
+      Assert.ok(
+        fetchBlocked.length === 0,
+        `--bind-config: locally bound ports blocked by Node Fetch: ${fetchBlocked.join(", ")}`
+      )
+      return bind
     }
     // PARTIAL: validate the override shape, then merge over resolver defaults.
     const fileBind = BindOptionsSchema.parse(parsed) as BindOptions
@@ -1352,6 +1706,10 @@ export namespace ClusterConfigProvider {
    * custody decision — the adopt read, the publish walker, the persisted ref,
    * the daemon spec, the emitted external config — goes through here.
    *
+   * A delegate account's K1 (`Constants.DELEGATE_ACCOUNTS`) lives in KMS whenever the
+   * cluster has KMS settings, whatever `kms.keyTypes` names: that list gates the keys
+   * a daemon signs with, and no daemon signs for a delegate.
+   *
    * @param settings - The key-custody settings (a `ClusterConfig` is one).
    * @param account - The key's DURABLE handle (the `{account}` placeholder).
    * @param keyType - The key's curve.
@@ -1362,10 +1720,11 @@ export namespace ClusterConfigProvider {
     account: string,
     keyType: KeyType
   ): boolean {
-    return (
-      isKMSCustodied(settings.signatureProvider, keyType) &&
-      (keyType !== KeyType.K1 || Constants.isBatchOperatorLabel(account))
-    )
+    return keyType === KeyType.K1 && Constants.isDelegateAccount(account)
+      ? settings.signatureProvider.type === SignatureProviderType.SSM &&
+          settings.signatureProvider.kms != null
+      : isKMSCustodied(settings.signatureProvider, keyType) &&
+          (keyType !== KeyType.K1 || Constants.isBatchOperatorLabel(account))
   }
 
   /**

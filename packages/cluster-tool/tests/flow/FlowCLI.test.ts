@@ -13,7 +13,8 @@ const mockParsedArgv = {
   clusterPath: "/tmp/flow-cli-test/cluster",
   buildPath: "/tmp/flow-cli-test/build",
   ethereumPath: "/tmp/flow-cli-test/eth",
-  solanaPath: "/tmp/flow-cli-test/sol"
+  solanaPath: "/tmp/flow-cli-test/sol",
+  syndicationChallengeWindowSec: undefined as number | undefined
 }
 
 /** The epoch duration the preparing scenario's stage settles on. */
@@ -78,10 +79,43 @@ class FailingPrepareScenario extends FlowTestScenario {
   }
 }
 
+/** The challenge window the pinning scenario's defaults carry (s). */
+const PinnedWindowSec = 60
+
+/** A scenario that pins its syndication challenge window, like every flow does. */
+class WindowPinningScenario extends FlowTestScenario {
+  readonly name: string = "flow-cli-window-pin-test"
+  readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: PinnedWindowSec
+  }
+}
+
 describe("FlowCLI.run", () => {
   afterEach(() => {
     jest.restoreAllMocks()
     preparedWith.length = 0
+    mockParsedArgv.syndicationChallengeWindowSec = undefined
+  })
+
+  it("refuses a challenge window other than the scenario's pin, before anything is composed", async () => {
+    const compose = jest.spyOn(ClusterBuildDefaults, "create")
+    mockParsedArgv.syndicationChallengeWindowSec = 900
+    await expect(FlowCLI.create(WindowPinningScenario).run()).rejects.toThrow(
+      /syndication-challenge-window-sec is create-only/
+    )
+    expect(compose).not.toHaveBeenCalled()
+  })
+
+  it("accepts the pinned window itself and composes", async () => {
+    const composed = new Error("composed"),
+      compose = jest
+        .spyOn(ClusterBuildDefaults, "create")
+        .mockRejectedValue(composed)
+    mockParsedArgv.syndicationChallengeWindowSec = PinnedWindowSec
+    await expect(FlowCLI.create(WindowPinningScenario).run()).rejects.toBe(
+      composed
+    )
+    expect(compose).toHaveBeenCalledTimes(1)
   })
 
   it("composes the bootstrap with the scenario's context and never sets a create-only option", async () => {

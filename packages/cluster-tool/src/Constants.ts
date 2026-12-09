@@ -6,9 +6,14 @@ import { range, uniq } from "lodash"
 import {
   EthereumNativeTokenCodename,
   NativeTokenDepotPrecision,
+  OutpostChainCodename as SharedOutpostChainCodename,
+  OutpostChainCodenames,
   SolanaNativeTokenCodename,
+  type OutpostEpochDurations,
   type QueryEngineLimitKey
 } from "@wireio/cluster-tool-shared"
+
+import type { ClusterBuildStepOptions } from "./orchestration/ClusterBuildStep.js"
 
 /**
  * Cross-cutting harness constants — development keys, system-account names,
@@ -18,6 +23,12 @@ import {
  * `config/BindConfigProvider.ts`, which owns binding.
  */
 export namespace Constants {
+  /**
+   * Basis points per whole: 1 bps = 1/10_000, so `bps` basis points of `x` is
+   * `x × bps / BasisPoints`. A unit definition, not a tunable — every
+   * basis-point computation divides by it.
+   */
+  export const BasisPoints = 10_000n
   /** Depot asset frame shared by native collateral and syndication. */
   export const DepotPrecisionCap = 9
   export const WireChainCode = Number(SlugName.from("WIRE"))
@@ -229,11 +240,12 @@ export namespace Constants {
 
   /**
    * The `sysio.chains` codename of the Ethereum outpost. The registry, the operator daemons'
-   * outpost client ids and every chain-keyed contract row use it.
+   * outpost client ids and every chain-keyed contract row use it — an ALIAS of the shared
+   * declaration the persisted config schema keys per-chain values by.
    */
-  export const ETHEREUM_CHAIN_CODENAME = "ETHEREUM"
+  export const ETHEREUM_CHAIN_CODENAME = SharedOutpostChainCodename.ETHEREUM
   /** The `sysio.chains` codename of the Solana outpost; see {@link ETHEREUM_CHAIN_CODENAME}. */
-  export const SOLANA_CHAIN_CODENAME = "SOLANA"
+  export const SOLANA_CHAIN_CODENAME = SharedOutpostChainCodename.SOLANA
 
   /**
    * The shadow liq symbols the bootstrap opens on `sysio.liq` — `[chainCodename,
@@ -287,8 +299,8 @@ export namespace Constants {
     [SOLANA_CHAIN_CODENAME, SOL_TOKEN_CODENAME]
   ] as const
 
-  /** An outpost chain's codename — derived from {@link NATIVE_TOKEN_PAIRS}, never re-spelled. */
-  export type OutpostChainCodename = (typeof NATIVE_TOKEN_PAIRS)[number][0]
+  /** An outpost chain's codename — an alias of the shared enum, never re-spelled. */
+  export import OutpostChainCodename = SharedOutpostChainCodename
 
   /**
    * The native asset codename of an outpost chain — its {@link NATIVE_TOKEN_PAIRS}
@@ -329,17 +341,18 @@ export namespace Constants {
 
   /**
    * The `sysio.andon` panic account: besides `sysio`, the one account that may pull and
-   * clear the depot's emergency stop. The bootstrap creates it (under `panicPublicKey`, or
-   * the cluster's initial key when none is named) and delegates the native
-   * `sysio.andon@pull` and `@clear` permissions to it.
+   * clear the depot's emergency stop. The bootstrap creates it (under `panicPublicKey`; when
+   * none is named, under a key a KMS cluster adopts or creates in KMS, else the cluster's
+   * initial key) and delegates the native `sysio.andon@pull` and `@clear` permissions to it.
    */
   export const PANIC_ACCOUNT = "andon.panic"
 
   /**
    * The `sysio.bond` judge account: besides `sysio`, the one account that may rule a
-   * request VALID or INVALID. The bootstrap creates it (under `judgePublicKey`, or the
-   * cluster's initial key when none is named) and delegates the native
-   * `sysio.bond@rslvvalid` and `@rslvinvalid` permissions to it.
+   * request VALID or INVALID. The bootstrap creates it (under `judgePublicKey`; when none
+   * is named, under a key a KMS cluster adopts or creates in KMS, else the cluster's
+   * initial key) and delegates the native `sysio.bond@rslvvalid` and `@rslvinvalid`
+   * permissions to it.
    */
   export const JUDGE_ACCOUNT = "bond.judge"
 
@@ -348,6 +361,19 @@ export namespace Constants {
    * of its own, so each sits outside `sysio.*`, under a prefix of its own.
    */
   export const DELEGATE_ACCOUNTS = [PANIC_ACCOUNT, JUDGE_ACCOUNT] as const
+
+  /** One of the {@link DELEGATE_ACCOUNTS}. */
+  export type DelegateAccount = (typeof DELEGATE_ACCOUNTS)[number]
+
+  /**
+   * Whether `account` is one of the {@link DELEGATE_ACCOUNTS}.
+   *
+   * @param account - An account name or key handle.
+   * @returns True for `andon.panic` and `bond.judge`.
+   */
+  export function isDelegateAccount(account: string): account is DelegateAccount {
+    return (DELEGATE_ACCOUNTS as readonly string[]).includes(account)
+  }
 
   /** The character between an account name's prefix and the rest of it. */
   export const ACCOUNT_NAME_SEPARATOR = "."
@@ -777,8 +803,13 @@ export namespace Constants {
 /**
  * Protocol timing envelope (author guidance, 2026-07-04) — the authoritative
  * worst-case durations of OPP propagation classes at the 60s minimum epoch.
- * An epoch can extend ~15–30s past its nominal duration while a scheduled
- * batch operator has yet to deliver (operators crank on ~15s internal loops);
+ * Epochs are depot-paced: a chain advances only once it is due (it has traffic,
+ * its minimum duration has passed since its epoch start and its traffic wait,
+ * at most that minimum, since that traffic), so every epoch-counted budget
+ * counts from a traffic injection, never from a cadence: from traffic, a chain
+ * is due within one minimum. An advance can land ~15–30s after its chain is due
+ * while a scheduled batch operator has yet to deliver or crank (operators crank
+ * on ~15s internal loops);
  * collateral deposit + depot verification takes ~4–6 minutes; a single-hop
  * wait (act on an outpost, verify on the depot — or the reverse) commonly
  * reaches 5–7 minutes; a full outpost → depot → outpost path doubles that to
@@ -797,8 +828,25 @@ export namespace Constants {
  * takes a parameter.
  */
 export namespace ProtocolTiming {
-  /** Max extension an epoch can run past `epoch_duration_sec` while a
-   *  scheduled batch operator has yet to deliver (s). */
+  /**
+   * Max time one epoch of a chain kept due can run past its minimum duration (s).
+   * Inside it accumulate, per epoch: the keep-due pump's latency from the advance
+   * to its traffic (`EpochAdvanceSteps.keepChainsDue` runs on each poll of the
+   * wait: its poll interval, at most 2 s, plus one tick of reads and
+   * irreversible pushes, up to ~8 s on a loaded host), the elected relay's
+   * `chkcons` poll once the chain is due (minimum / 24, capped at 15 s: 2.5 s at
+   * 60 s) and the block that carries it, and any decision lag (none while an
+   * epoch's round trip decides it inside its minimum, which it does by seconds).
+   * At a 60 s minimum that is at most ~13 s of the 30 s, so a kept-due cycle runs
+   * ≤ 73 s against the 90 s an N-epoch bound counts. Over a window W the
+   * lower bound `floor(W / (minimum + 30))` then trails the worst real count by
+   * `W × (1/73 − 1/90)` epochs, ≥ 2 only from W ≈ 770 s: the windows that assert
+   * that bound are sized to it (per-chain-epochs' `PacingWindowSec`,
+   * economic-clock's `ClockObservationEpochs`). At a 360 s minimum the relay poll
+   * alone is 15 s, leaving ~5 s per epoch; no flow counts such a chain's advances.
+   * Raising it lowers every kept-due lower bound and lengthens every N-epoch
+   * budget; lowering it under ~13 s fails healthy kept-due chains.
+   */
   export const EpochExtensionMaxSec = 30
 
   /**
@@ -862,10 +910,13 @@ export namespace ProtocolTiming {
   export const OutpostWriteBudgetMs = 60_000
 
   /**
-   * The challenge window of every `sysio.synd` pair the bootstrap configures (s): one
-   * default 60 s epoch. A flow that bonds an envelope waits this long after the request
-   * is fully bonded before `sysio.bond::approve` succeeds, and a challenge must land
-   * within it. The contract refuses 0.
+   * The challenge window every syndication FLOW pins for every `sysio.synd` pair (s): a
+   * fixed span, not a count of the pair's chain's epochs (one epoch at the 60 s the flows
+   * pin, two at the 30 s Solana default). A flow that bonds an envelope waits this
+   * long after the request is fully bonded before `sysio.bond::approve` succeeds, and a
+   * challenge must land within it. The contract refuses 0. A deployed cluster runs at
+   * `ClusterConfigProvider.DefaultSyndicationChallengeWindowSec` instead; every flow
+   * pins this value in its `Scenario.defaults`, the way it pins `epochDurationSec`.
    */
   export const SyndicationChallengeWindowSec = 60
 
@@ -878,17 +929,48 @@ export namespace ProtocolTiming {
   export const PollDeadlineBufferMs = 30_000
 
   /**
-   * Epoch-advance liveness budget as a count of effective-epoch windows. At the
-   * default 60s epoch this is 3 × (60 + 30)s = 270s — ≥ the ~4min a *resumed*
-   * cluster can need to restart OPP circulation before `current_epoch_index`
-   * advances. A healthy cluster still passes in ~1 epoch (the poll returns the
-   * moment the index moves), so the larger ceiling adds no wall clock to a
-   * healthy run — it only keeps a slow restart from failing a live cluster.
+   * Epoch-advance liveness budget as a count of effective-epoch windows,
+   * counted from the traffic the wait injects (the `EpochAdvanceSteps` keep-due
+   * pump). At a 60s minimum this is 3 × (60 + 30)s = 270s — ≥
+   * {@link OppCirculationRestartMs}. A healthy cluster still passes in ~1 epoch
+   * (the poll returns the moment the index moves), so the larger ceiling adds no
+   * wall clock to a healthy run — it only keeps a slow restart from failing a
+   * live cluster.
    *
-   * ONE envelope, two owners: `ClusterManager.run`'s post-relaunch liveness
-   * check and `ClusterBuildDefaults`' bootstrap epoch-advance gate.
+   * ONE envelope, every epoch-advance wait ({@link epochAdvanceBudgetMs}):
+   * `EpochAdvanceSteps` sizes the bootstrap's per-chain gate (its genesis epoch
+   * decided) by each chain's minimum and an every-chain wait
+   * (`ClusterManager.run`'s post-relaunch liveness check, a flow's advance past
+   * a snapshot) by the slowest chain's.
    */
   export const EpochVerifyEpochCount = 3
+
+  /**
+   * Wall clock a newly started or *resumed* cluster can need to (re)start OPP
+   * circulation before a chain given traffic advances its `current_epoch_index`
+   * (ms): about four minutes, whatever the chain's minimum duration — the start
+   * is daemon and delivery latency, not epochs. The floor of every
+   * epoch-advance budget, so a chain whose {@link EpochVerifyEpochCount}
+   * effective epochs are shorter (the 30 s Solana default: 3 × 60 s = 180 s) is
+   * not failed by its first close.
+   */
+  export const OppCirculationRestartMs = 240_000
+
+  /**
+   * The budget of a wait on one clock's consensus epoch advancing (ms):
+   * {@link EpochVerifyEpochCount} effective epochs of its duration, counted from
+   * the chain's traffic, never less than {@link OppCirculationRestartMs}.
+   *
+   * @param epochDurationSec - The awaited chain's minimum consensus epoch
+   *   duration (s) — for a wait on every chain, the slowest chain's.
+   * @returns The budget (ms).
+   */
+  export function epochAdvanceBudgetMs(epochDurationSec: number): number {
+    return Math.max(
+      effectiveEpochsMs(epochDurationSec, EpochVerifyEpochCount),
+      OppCirculationRestartMs
+    )
+  }
 
   /** Poll gap for the epoch-advance liveness verify (ms). */
   export const EpochVerifyPollIntervalMs = 1_000
@@ -931,14 +1013,70 @@ export namespace ProtocolTiming {
   }
 
   /**
-   * Effective per-epoch duration for N-epoch deadlines (s): the nominal
-   * duration plus the maximum delivery extension, so an N-epoch budget
-   * survives N consecutively-extended epochs.
+   * Effective per-epoch duration for N-epoch deadlines (s): the minimum
+   * duration plus the maximum delivery extension — the longest one advance of a
+   * depot-paced chain takes from the traffic that makes it due — so an N-epoch
+   * budget survives N consecutively-extended epochs of a chain kept due. An
+   * idle chain takes no epochs at all; a wait that needs one gives it traffic.
    *
-   * @param epochDurationSec - The cluster's configured epoch duration (s).
+   * @param epochDurationSec - The clock's (minimum) epoch duration (s).
    * @returns The extension-inclusive per-epoch duration (s).
    */
   export function effectiveEpochSec(epochDurationSec: number): number {
     return epochDurationSec + EpochExtensionMaxSec
+  }
+
+  /**
+   * A wait of `epochs` effective epochs of one clock (ms) — an outpost chain's consensus epoch
+   * (counted from the traffic that keeps it due) or the economic epoch: {@link effectiveEpochSec}
+   * of its duration, per epoch. THE form of every N-epoch deadline.
+   *
+   * @param epochDurationSec - The clock's epoch duration (s).
+   * @param epochs - The epochs waited.
+   * @returns The wait (ms).
+   */
+  export function effectiveEpochsMs(epochDurationSec: number, epochs: number): number {
+    return effectiveEpochSec(epochDurationSec) * epochs * MsPerSecond
+  }
+
+  /**
+   * The options of a Step that wraps a poll of `pollMs` (ms): a `timeoutMs` of the poll's own
+   * deadline plus {@link PollDeadlineBufferMs}, so the Step's ceiling never races the poll.
+   *
+   * @param pollMs - The poll's deadline (ms).
+   * @returns The Step options.
+   */
+  export function pollStepOptions(pollMs: number): ClusterBuildStepOptions {
+    return { timeoutMs: pollMs + PollDeadlineBufferMs }
+  }
+
+  /**
+   * The longest outpost chain consensus epoch duration of a cluster (s) — the duration a
+   * budget waiting on EVERY chain's epoch (the relaunch's epoch-advance gate, a withdrawal
+   * waiting on each chain its operator serves) is sized by.
+   *
+   * @param durations - Each outpost chain's consensus epoch duration (s) — a config's
+   *   `outpostEpochDurationSec`.
+   * @returns The slowest chain's duration (s).
+   */
+  export function slowestOutpostEpochSec(durations: OutpostEpochDurations): number {
+    return Math.max(...OutpostChainCodenames.map(chain => durations[chain]))
+  }
+
+  /**
+   * Effective duration of the slower clock, for N-epoch deadlines that wait on both (s): a
+   * collateral withdrawal matures only once its economic wait AND its consensus guard have
+   * passed. Consensus never extends an economic epoch, but its tick lands up to a crank poll
+   * after the boundary, which the same extension margin covers.
+   *
+   * @param epochDurationSec - The cluster's consensus epoch duration (s).
+   * @param economicEpochDurationSec - The cluster's economic epoch duration (s).
+   * @returns The extension-inclusive duration of the slower clock (s).
+   */
+  export function effectiveSlowerEpochSec(
+    epochDurationSec: number,
+    economicEpochDurationSec: number
+  ): number {
+    return effectiveEpochSec(Math.max(epochDurationSec, economicEpochDurationSec))
   }
 }

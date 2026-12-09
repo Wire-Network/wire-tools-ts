@@ -1,7 +1,7 @@
 import Assert from "node:assert"
 import { asOption } from "@3fv/prelude-ts"
 import { ethers } from "ethers"
-import { identity } from "lodash"
+import { castArray, identity, isEqual, isPlainObject, mapValues, sortBy } from "lodash"
 import {
   PublicKey as SolanaPublicKey,
   Transaction,
@@ -18,8 +18,18 @@ import {
   type SignerProvider
 } from "@wireio/sdk-core"
 import { Deferred, getLogger, NestedError } from "@wireio/shared"
-import type { KMSCustodiedKeyType } from "@wireio/cluster-tool-shared"
-import type { KeySpec, KMSClient, Tag } from "@aws-sdk/client-kms"
+import {
+  IAMRoleOrUserArnPattern,
+  type KMSCustodiedKeyType
+} from "@wireio/cluster-tool-shared"
+import type {
+  KeyMetadata,
+  KeySpec,
+  KMSClient,
+  MultiRegionConfiguration,
+  OriginType,
+  Tag
+} from "@aws-sdk/client-kms"
 import type { SolanaSigner } from "../types/SolanaSigner.js"
 import { mapSeries } from "../utils/asyncUtils.js"
 
@@ -127,14 +137,419 @@ export namespace KMSClientProvider {
   /**
    * The prefix AWS gives every multi-Region key's key id (`mrk-…`) — the ONE
    * mark {@link isMultiRegionKeyArn} reads: `GetPublicKey` reports no
-   * multi-Region flag, and the harness role deliberately has no
-   * `kms:DescribeKey`.
+   * multi-Region flag, and adopting a batch operator's key needs no
+   * `kms:DescribeKey` (only a delegate key's adoption describes its key family,
+   * {@link relatedKeys}).
    */
   export const MultiRegionKeyIdPrefix = "mrk-"
+
+  /** The IAM policy language version every key policy carries. */
+  export const PolicyVersion = "2012-10-17"
+
+  /** The name of a KMS key's one key policy (`GetKeyPolicy` / `PutKeyPolicy`). */
+  export const DefaultKeyPolicyName = "default"
+
+  /**
+   * What the key's own account may do with a delegate key, through IAM: read it, its
+   * policies and its grants (what adoption verifies), and bind its alias. Nothing that
+   * changes who signs.
+   */
+  export const KeyAccountActions = [
+    "kms:DescribeKey",
+    "kms:GetPublicKey",
+    "kms:GetKeyPolicy",
+    "kms:ListKeyPolicies",
+    "kms:ListGrants",
+    "kms:CreateAlias"
+  ] as const
+
+  /**
+   * What a delegate key's administrator may do. Never `kms:Sign`, and never
+   * `kms:CreateGrant`, which could hand `kms:Sign` on.
+   */
+  export const KeyAdministrationActions = [
+    "kms:CreateAlias",
+    "kms:DeleteAlias",
+    "kms:UpdateAlias",
+    "kms:DescribeKey",
+    "kms:GetPublicKey",
+    "kms:GetKeyPolicy",
+    "kms:PutKeyPolicy",
+    "kms:ListKeyPolicies",
+    "kms:ListGrants",
+    "kms:RevokeGrant",
+    "kms:ListResourceTags",
+    "kms:TagResource",
+    "kms:UntagResource",
+    "kms:UpdateKeyDescription",
+    "kms:EnableKey",
+    "kms:DisableKey",
+    "kms:ReplicateKey",
+    "kms:UpdatePrimaryRegion",
+    "kms:ScheduleKeyDeletion",
+    "kms:CancelKeyDeletion"
+  ] as const
+
+  /** What a key's signer may do: sign, and read the key it signs with. */
+  export const KeySignerActions = [
+    "kms:Sign",
+    "kms:GetPublicKey",
+    "kms:DescribeKey"
+  ] as const
+
+  /** An AWS account a key belongs to (`STSClientProvider.Account`'s shape). */
+  export interface KeyAccount {
+    /** The ARN partition (`aws`, `aws-us-gov`, …). */
+    readonly partition: string
+    /** The 12-digit account id. */
+    readonly accountId: string
+  }
+
+  /**
+   * The key policy of a delegate key: the key's own account root may only read the
+   * key and bind its alias through IAM ({@link KeyAccountActions}), so no IAM grant
+   * reaches `kms:Sign` or the policy itself; `adminArn` alone administers it and
+   * `signerArn` alone signs with it. The signer may live in another account; the admin
+   * may not, since KMS refuses `PutKeyPolicy` across accounts.
+   *
+   * @param keyAccount - The account the key belongs to.
+   * @param adminArn - The IAM role or user that administers it ({@link IAMRoleOrUserArnPattern}).
+   * @param signerArn - The IAM role or user that signs with it.
+   * @returns The policy document, as `CreateKey` takes it.
+   * @throws When either ARN is not an IAM role or user ARN, or the admin is not in
+   *   the key's account.
+   */
+  export function delegateKeyPolicy(
+    keyAccount: KeyAccount,
+    adminArn: string,
+    signerArn: string
+  ): string {
+    ;[adminArn, signerArn].forEach(principalArn =>
+      Assert.ok(
+        IAMRoleOrUserArnPattern.test(principalArn),
+        `KMSClientProvider: ${principalArn} is not an IAM role or user ARN; a delegate key's policy names a role or user, never an account root`
+      )
+    )
+    const adminAccount = arnAccountOf(adminArn)
+    Assert.ok(
+      isEqual(adminAccount, keyAccount),
+      `KMSClientProvider: delegateKeyAdminArn ${adminArn} is in ${adminAccount.partition} account ${adminAccount.accountId}, but the delegate key belongs to ${keyAccount.partition} account ${keyAccount.accountId}: KMS refuses PutKeyPolicy across accounts, so no one could change the key's policy — name a role in ${keyAccount.accountId} that the governance team assumes`
+    )
+    return JSON.stringify({
+      Version: PolicyVersion,
+      Statement: [
+        {
+          Sid: "KeyAccountReadsTheKey",
+          Effect: "Allow",
+          Principal: {
+            AWS: `${ArnPrefix}${keyAccount.partition}:iam::${keyAccount.accountId}:root`
+          },
+          Action: [...KeyAccountActions],
+          Resource: "*"
+        },
+        {
+          Sid: "AdminAdministersTheKey",
+          Effect: "Allow",
+          Principal: { AWS: adminArn },
+          Action: [...KeyAdministrationActions],
+          Resource: "*"
+        },
+        {
+          Sid: "SignerSigns",
+          Effect: "Allow",
+          Principal: { AWS: signerArn },
+          Action: [...KeySignerActions],
+          Resource: "*"
+        }
+      ]
+    })
+  }
+
+  /**
+   * Whether two key policy documents grant the same: equal once canonical — object
+   * members sorted at every level, and every list sorted (statements, actions,
+   * resources, principals and condition values are all unordered in a policy), a
+   * single action, resource or principal counting as a one-item list. Any other
+   * difference (an extra statement, a condition, `NotAction`) makes them differ.
+   *
+   * @param left - One policy document (JSON).
+   * @param right - The other.
+   * @returns True when they grant the same.
+   */
+  export function isSameKeyPolicy(left: string, right: string): boolean {
+    return isEqual(canonicalPolicy(JSON.parse(left)), canonicalPolicy(JSON.parse(right)))
+  }
+
+  /** Policy members whose value may be one item or a list of them. */
+  const ListValuedPolicyMembers = new Set([
+    "Statement",
+    "Action",
+    "NotAction",
+    "Resource",
+    "NotResource"
+  ])
+
+  /** Policy members whose own members each hold one principal or a list of them. */
+  const PrincipalPolicyMembers = new Set(["Principal", "NotPrincipal"])
+
+  /**
+   * A parsed policy value in canonical form ({@link isSameKeyPolicy}): objects with
+   * sorted members, lists sorted by their canonical JSON. `listValued` turns a single
+   * value into a one-item list.
+   */
+  function canonicalPolicy(value: unknown, listValued = false): unknown {
+    if (Array.isArray(value) || listValued) {
+      return sortBy(
+        castArray(value).map(item => canonicalPolicy(item)),
+        item => JSON.stringify(item)
+      )
+    }
+    if (!isPlainObject(value)) return value
+    const members = value as Record<string, unknown>
+    return Object.fromEntries(
+      Object.keys(members)
+        .sort()
+        .map(member => [
+          member,
+          PrincipalPolicyMembers.has(member) && isPlainObject(members[member])
+            ? mapValues(members[member] as Record<string, unknown>, principals =>
+                canonicalPolicy(principals, true)
+              )
+            : canonicalPolicy(members[member], ListValuedPolicyMembers.has(member))
+        ])
+    )
+  }
+
+  /**
+   * The partition and account of an ARN — a KMS key's
+   * (`arn:<partition>:kms:<region>:<account>:key/…`) or an IAM principal's
+   * (`arn:<partition>:iam::<account>:role/…`).
+   *
+   * @param arn - An ARN.
+   * @returns Its partition and account.
+   * @throws When `arn` is not an ARN.
+   */
+  export function arnAccountOf(arn: string): KeyAccount {
+    const fields = arn.split(ArnFieldSeparator)
+    Assert.ok(
+      arn.startsWith(ArnPrefix) && fields.length > ArnResourceFieldIndex,
+      `KMSClientProvider: ${arn} is not an ARN`
+    )
+    return {
+      partition: fields[ArnPartitionFieldIndex],
+      accountId: fields[ArnAccountFieldIndex]
+    }
+  }
+
+  /** One key of a key's family: itself, or a multi-Region key's primary or replica. */
+  export interface RelatedKey {
+    /** The key's ARN. */
+    readonly arn: string
+    /** The region it lives in. */
+    readonly region: string
+    /** Where its key material came from (`DescribeKey` `Origin`). */
+    readonly origin: OriginType
+    /** Whether KMS generated its key material (`Origin` `AWS_KMS`), so none exists outside KMS. */
+    readonly generatedInKMS: boolean
+  }
+
+  /**
+   * Every key that shares `keyId`'s key material, each described in its own region:
+   * the key alone, or for a multi-Region key its primary and every replica. The
+   * family is read from the primary's description, and every replica's own
+   * description must name that primary and list the same replica set; a replica
+   * `keyId` names must be listed by its primary. `DescribeKey` is eventually consistent, so any disagreement or
+   * missing multi-Region configuration fails rather than verifying a partial family.
+   *
+   * @param region - The region `keyId` resolves in.
+   * @param keyId - The key's id, ARN or alias.
+   * @returns The related keys, the one `keyId` names always among them.
+   * @throws When the descriptions are incomplete or disagree.
+   */
+  export async function relatedKeys(region: string, keyId: string): Promise<RelatedKey[]> {
+    const kms = await importKMSModule(),
+      target = await describeKey(region, keyId),
+      related = (metadata: KeyMetadata, keyRegion: string): RelatedKey => ({
+        arn: metadata.Arn,
+        region: keyRegion,
+        origin: metadata.Origin,
+        generatedInKMS: metadata.Origin === kms.OriginType.AWS_KMS
+      })
+    if (target.MultiRegion !== true) return [related(target, region)]
+    const targetConfiguration = assertMultiRegionConfiguration(target, region),
+      targetIsPrimary =
+        targetConfiguration.MultiRegionKeyType === kms.MultiRegionKeyType.PRIMARY,
+      primaryRegion = targetIsPrimary ? region : targetConfiguration.PrimaryKey?.Region,
+      primary = targetIsPrimary
+        ? target
+        : await describeKey(primaryRegion, targetConfiguration.PrimaryKey?.Arn),
+      primaryConfiguration = assertMultiRegionConfiguration(primary, primaryRegion),
+      { ReplicaKeys: replicaKeys = [] } = primaryConfiguration
+    Assert.ok(
+      primaryConfiguration.MultiRegionKeyType === kms.MultiRegionKeyType.PRIMARY &&
+        primary.Arn === (targetIsPrimary ? target.Arn : targetConfiguration.PrimaryKey?.Arn),
+      `KMSClientProvider: ${target.Arn} in ${region} names primary ${targetConfiguration.PrimaryKey?.Arn}, but that key describes itself as a ${primaryConfiguration.MultiRegionKeyType} key ${primary.Arn} — the descriptions disagree`
+    )
+    Assert.ok(
+      targetIsPrimary ||
+        replicaKeys.some(
+          replica => replica.Arn === target.Arn && replica.Region === region
+        ),
+      `KMSClientProvider: replica ${target.Arn} in ${region} names primary ${primary.Arn} in ${primaryRegion}, whose description does not list it among its replicas (${replicaKeys.map(replica => replica.Arn).join(", ") || "none"}) — the descriptions disagree`
+    )
+    const replicas = await mapSeries(replicaKeys, async ({ Arn: arn, Region: replicaRegion }) => {
+      const replica =
+          arn === target.Arn && replicaRegion === region
+            ? target
+            : await describeKey(replicaRegion, arn),
+        replicaConfiguration = assertMultiRegionConfiguration(replica, replicaRegion)
+      Assert.ok(
+        replicaConfiguration.MultiRegionKeyType === kms.MultiRegionKeyType.REPLICA &&
+          replicaConfiguration.PrimaryKey?.Arn === primary.Arn,
+        `KMSClientProvider: primary ${primary.Arn} in ${primaryRegion} lists replica ${arn} in ${replicaRegion}, which describes itself as a ${replicaConfiguration.MultiRegionKeyType} key of primary ${replicaConfiguration.PrimaryKey?.Arn} — the descriptions disagree`
+      )
+      // Each replica lists the whole replica set, itself included, as its primary does.
+      Assert.ok(
+        isEqual(replicaSet(replicaConfiguration), replicaSet(primaryConfiguration)),
+        `KMSClientProvider: replica ${arn} in ${replicaRegion} lists replicas (${describeReplicaSet(replicaConfiguration)}), but its primary ${primary.Arn} in ${primaryRegion} lists (${describeReplicaSet(primaryConfiguration)}) — the descriptions disagree`
+      )
+      return related(replica, replicaRegion)
+    })
+    return [related(primary, primaryRegion), ...replicas]
+  }
+
+  /** A multi-Region configuration's replica set, by ARN and region, in a canonical order. */
+  function replicaSet(configuration: MultiRegionConfiguration): string[] {
+    const { ReplicaKeys: replicaKeys = [] } = configuration
+    return replicaKeys.map(({ Arn: arn, Region: region }) => `${arn} in ${region}`).sort()
+  }
+
+  /** {@link replicaSet} for a message. */
+  function describeReplicaSet(configuration: MultiRegionConfiguration): string {
+    return replicaSet(configuration).join(", ") || "none"
+  }
+
+  /**
+   * The `MultiRegionConfiguration` of a multi-Region key's description.
+   *
+   * @throws When the description has none.
+   */
+  function assertMultiRegionConfiguration(
+    description: KeyMetadata,
+    region: string
+  ): MultiRegionConfiguration {
+    const configuration = description.MultiRegionConfiguration
+    Assert.ok(
+      description.MultiRegion === true && configuration != null,
+      `KMSClientProvider: ${description.Arn} in ${region} is not described as a multi-Region key with its configuration — the family cannot be verified`
+    )
+    return configuration
+  }
+
+  /** One `DescribeKey` in `region`. */
+  async function describeKey(region: string, keyId: string): Promise<KeyMetadata> {
+    const kms = await importKMSModule(),
+      client = await kmsClientForRegion(region),
+      { KeyMetadata: metadata } = await verificationRead(
+        "kms:DescribeKey",
+        region,
+        keyId,
+        () => client.send(new kms.DescribeKeyCommand({ KeyId: keyId }))
+      )
+    Assert.ok(
+      metadata?.Arn != null,
+      `KMSClientProvider: DescribeKey for ${keyId} in ${region} returned no key`
+    )
+    return metadata
+  }
+
+  /**
+   * The names of the key policies `keyArn` carries (`ListKeyPolicies`; KMS keeps one,
+   * `default`).
+   *
+   * @param region - The key's region.
+   * @param keyArn - The key's ARN.
+   * @returns The policy names, and whether KMS cut the list short.
+   */
+  export async function listKeyPolicyNames(
+    region: string,
+    keyArn: string
+  ): Promise<KeyListing> {
+    const kms = await importKMSModule(),
+      client = await kmsClientForRegion(region),
+      { PolicyNames: names, Truncated: truncated } = await verificationRead(
+        "kms:ListKeyPolicies",
+        region,
+        keyArn,
+        () => client.send(new kms.ListKeyPoliciesCommand({ KeyId: keyArn }))
+      )
+    return { items: names ?? [], truncated: truncated === true }
+  }
+
+  /**
+   * The ids of the grants on `keyArn` (`ListGrants`, first page).
+   *
+   * @param region - The key's region.
+   * @param keyArn - The key's ARN.
+   * @returns The grant ids, and whether KMS cut the list short.
+   */
+  export async function listGrantIds(region: string, keyArn: string): Promise<KeyListing> {
+    const kms = await importKMSModule(),
+      client = await kmsClientForRegion(region),
+      { Grants: grants, Truncated: truncated } = await verificationRead(
+        "kms:ListGrants",
+        region,
+        keyArn,
+        () => client.send(new kms.ListGrantsCommand({ KeyId: keyArn }))
+      )
+    return {
+      items: (grants ?? []).map(grant => grant.GrantId ?? ""),
+      truncated: truncated === true
+    }
+  }
+
+  /** One page of a key listing. */
+  export interface KeyListing {
+    /** The listed names or ids. */
+    readonly items: string[]
+    /** Whether KMS has more to list. */
+    readonly truncated: boolean
+  }
+
+  /**
+   * The key policy of the key `keyId` names (`GetKeyPolicy`, policy `default`).
+   *
+   * @param region - The key's region.
+   * @param keyId - The key's id or ARN (`GetKeyPolicy` takes no alias).
+   * @returns The policy document (JSON).
+   */
+  export async function getKeyPolicy(region: string, keyId: string): Promise<string> {
+    const kms = await importKMSModule(),
+      client = await kmsClientForRegion(region),
+      { Policy: policy } = await verificationRead(
+        "kms:GetKeyPolicy",
+        region,
+        keyId,
+        () =>
+          client.send(
+            new kms.GetKeyPolicyCommand({ KeyId: keyId, PolicyName: DefaultKeyPolicyName })
+          )
+      )
+    Assert.ok(
+      policy != null,
+      `KMSClientProvider: GetKeyPolicy for ${keyId} in ${region} returned no policy`
+    )
+    return policy
+  }
+
   /** The scheme every AWS ARN starts with. */
   const ArnPrefix = "arn:"
   /** The field separator of an ARN (`arn:partition:service:region:account:resource`). */
   const ArnFieldSeparator = ":"
+  /** The ARN field holding the partition (`aws`, `aws-us-gov`, …). */
+  const ArnPartitionFieldIndex = 1
+  /** The ARN field holding the account id. */
+  const ArnAccountFieldIndex = 4
   /** The ARN field holding the resource — `key/<id>` for a key, `alias/<name>` for an alias. */
   const ArnResourceFieldIndex = 5
   /** The resource prefix of a KEY ARN (`…:key/<id>`); an alias ARN carries `alias/` there instead. */
@@ -353,6 +768,45 @@ export namespace KMSClientProvider {
     return match(error)
       .with(P.instanceOf(Error), ({ name }) => name === NotFoundErrorName)
       .otherwise(() => false)
+  }
+
+  /** The `name` AWS gives an error for a call IAM or the key policy does not allow. */
+  const AccessDeniedErrorName = "AccessDeniedException"
+
+  /** Whether `error` is AWS's `AccessDeniedException`, matched by name as {@link isNotFound} is. */
+  function isAccessDenied(error: unknown): boolean {
+    return match(error)
+      .with(P.instanceOf(Error), ({ name }) => name === AccessDeniedErrorName)
+      .otherwise(() => false)
+  }
+
+  /**
+   * Send one read a delegate key's adoption verifies with, naming the permission it
+   * needs when IAM or the key policy denies it.
+   *
+   * @param action - The IAM action the call is authorized as (`kms:DescribeKey`, …).
+   * @param region - The key's region.
+   * @param keyId - The key the call names.
+   * @param call - The call.
+   * @returns The call's answer.
+   * @throws A `NestedError` naming `action`, the key and the region when the call is
+   *   denied; any other failure as it is.
+   */
+  async function verificationRead<T>(
+    action: string,
+    region: string,
+    keyId: string,
+    call: () => Promise<T>
+  ): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      if (!isAccessDenied(error)) throw error
+      throw new NestedError(
+        `KMSClientProvider: ${action} on ${keyId} in ${region} was denied — verifying a delegate key before adopting it needs ${action} on the key, through IAM and its key policy`,
+        { cause: error, context: { action, keyId, region } }
+      )
+    }
   }
 
   /**
@@ -672,6 +1126,8 @@ export namespace KMSClientProvider {
    * @param keyType - The curve the key signs for.
    * @param description - The key's KMS description (what it is for).
    * @param tags - Tags applied at creation (omit for none).
+   * @param policy - The key policy ({@link delegateKeyPolicy}), created past the lockout
+   *   check; omit for AWS's default.
    * @returns The new key's public identity.
    */
   export async function createKey(
@@ -679,7 +1135,8 @@ export namespace KMSClientProvider {
     aliasName: string,
     keyType: KMSCustodiedKeyType,
     description: string,
-    tags: readonly Tag[] = []
+    tags: readonly Tag[] = [],
+    policy: string = null
   ): Promise<PublicKey> {
     assertAliasName(aliasName)
     const kms = await importKMSModule(),
@@ -691,7 +1148,12 @@ export namespace KMSClientProvider {
           Description: description,
           // A multi-Region PRIMARY, unconditionally — replicable later, never convertible.
           MultiRegion: true,
-          ...(tags.length > 0 ? { Tags: [...tags] } : {})
+          ...(tags.length > 0 ? { Tags: [...tags] } : {}),
+          // A delegate key's policy deliberately leaves the caller no kms:PutKeyPolicy:
+          // it is not the key's administrator, so the lockout check would refuse the key.
+          ...(policy != null
+            ? { Policy: policy, BypassPolicyLockoutSafetyCheck: true }
+            : {})
         })
       ),
       keyArn = created.KeyMetadata?.Arn

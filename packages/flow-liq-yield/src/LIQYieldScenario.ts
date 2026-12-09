@@ -8,6 +8,7 @@ import {
   DesyndicateLIQ
 } from "@wireio/opp-typescript-models"
 import { Asset, SysioContracts } from "@wireio/sdk-core"
+
 import {
   assetUnits,
   ClusterBuildPhase,
@@ -41,18 +42,6 @@ const { SysioContractName, SysioSyndChainkind, SysioSyndItemKind } =
 const { Actor } = Report
 
 // ── reads (execute freely inside verify steps) ──────────────────────────────
-
-/** `sysio.epoch::epochstate.current_epoch_index` (a read — the depot-liveness metric). */
-async function readCurrentEpochIndex(
-  ctx: ClusterBuildContext
-): Promise<number> {
-  const { rows } = await ctx.wire.getEpochState()
-  Assert.ok(
-    rows.length >= 1,
-    "sysio.epoch::epochstate has no row — did the bootstrap's EpochBootstrap run?"
-  )
-  return rows[0].current_epoch_index
-}
 
 /** The user's persisted Solana public key, as the 32 bytes `sysio.synd` parks against. */
 function readUserPubkeyBytes(ctx: ClusterBuildContext): Uint8Array {
@@ -196,6 +185,10 @@ async function readCirculatedDesyndications(
 /**
  * LIQ yield — the reward flow end to end, on the real `liqsol_core` paths and
  * the real depot contracts: with explicit underwriting and release Steps.
+ * Epochs are depot-paced: Solana's are driven by each Solana → depot attestation
+ * the outpost queues (the relays report the outpost's backlog to the depot,
+ * `sysio.msgch::reportqueue`) and by the desyndication's own `DESYNDICATE_LIQ`
+ * outbound; the final advance check keeps both chains due.
  *
  * 1. **SnapshotDepotEpoch** — record `current_epoch_index` BEFORE any write.
  * 2. **ProvisionUser** — the user's WIRE account and their Solana wallet.
@@ -228,6 +221,7 @@ export class LIQYieldScenario extends FlowScenario {
     // `regliqpool` is epoch-0-gated by the depot, so it rides the bootstrap.
     enableMockLiqPools: true,
     enableMockSyndicationImport: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,
@@ -239,36 +233,24 @@ export class LIQYieldScenario extends FlowScenario {
         timeoutMs: Constants.OutpostWriteTimeoutMs
       },
       depotWriteStepOptions = { timeoutMs: Constants.DepotWriteTimeoutMs },
-      circulationStepOptions = {
-        timeoutMs:
-          Constants.CirculationTimeoutMs + ProtocolTiming.PollDeadlineBufferMs
-      },
-      crankStepOptions = {
-        timeoutMs:
-          Constants.CrankTimeoutMs + ProtocolTiming.PollDeadlineBufferMs
-      },
-      epochAdvanceStepOptions = {
-        timeoutMs:
-          Constants.epochAdvanceDeadlineMs() +
-          ProtocolTiming.PollDeadlineBufferMs
-      }
+      circulationStepOptions = ProtocolTiming.pollStepOptions(Constants.CirculationTimeoutMs),
+      crankStepOptions = ProtocolTiming.pollStepOptions(Constants.CrankTimeoutMs),
+      epochAdvanceStepOptions = ProtocolTiming.pollStepOptions(
+        Steps.epochAdvance.everyChainAdvanceBudgetMs(cluster.context.config)
+      )
 
     // ── 1. Snapshot the depot's epoch index BEFORE any write ──
     ClusterBuildPhase.create(
       cluster,
       "SnapshotDepotEpoch",
-      "Record the depot's current_epoch_index before any liq attestation is produced"
+      "Record every outpost chain's current_epoch_index before any liq attestation is produced"
     ).push(
-      verifyStep(
+      Steps.epochAdvance.planRecordEpochIndices(
         Actor.Sysio,
         "snapshot-epoch-index",
-        "record sysio.epoch::epochstate.current_epoch_index",
-        async ctx => {
-          ctx.outputs.set(
-            LIQYieldScenario.EpochIndexBeforeKey,
-            await readCurrentEpochIndex(ctx)
-          )
-        }
+        "record each chain's sysio.epoch::epochstate.current_epoch_index",
+        {},
+        Constants.PreSyndicationEpochSnapshot
       )
     )
 
@@ -402,6 +384,8 @@ export class LIQYieldScenario extends FlowScenario {
         "syndicate-liq-circulates",
         "SYNDICATE_LIQ appears in an OUTPOST_SOLANA_DEPOT envelope artifact",
         async ctx => {
+          // Traffic: `synd`'s own SYNDICATE_LIQ on the outpost — the relays report the outpost's
+          // backlog to the depot (`sysio.msgch::reportqueue`), which makes Solana due.
           await pollUntil(
             "SYNDICATE_LIQ in an OUTPOST_SOLANA_DEPOT envelope",
             async () =>
@@ -417,6 +401,7 @@ export class LIQYieldScenario extends FlowScenario {
         "syndication-held-before-bond",
         "the closed envelope holds the user's full item before bonding",
         async ctx => {
+          // Traffic: the SYNDICATE_LIQ the previous Step saw circulate; holding it needs no advance.
           await pollUntil(
             "held syndication envelope",
             async () => {
@@ -588,6 +573,7 @@ export class LIQYieldScenario extends FlowScenario {
             LIQYieldScenario.SupplyBeforeYieldKey,
             await readShadowSupply(ctx)
           )
+          // Traffic: `report_liq_yield`'s own LIQ_YIELD on the outpost, reported as its backlog.
           await pollUntil(
             `LIQ_YIELD held for ${reportedAmount}`,
             async () => {
@@ -871,24 +857,14 @@ export class LIQYieldScenario extends FlowScenario {
     ClusterBuildPhase.create(
       cluster,
       "DepotKeepsAdvancing",
-      "The depot advances its epoch past the snapshot — consensus kept closing epochs across every liq attestation"
+      "Kept due, every chain decides an epoch past the snapshot — consensus kept closing epochs across every liq attestation"
     ).push(
-      verifyStep(
+      Steps.epochAdvance.planVerifyEpochIndicesAdvanced(
         Actor.Sysio,
         "epoch-index-advances",
-        "sysio.epoch::epochstate.current_epoch_index advances past the pre-syndication snapshot",
-        async ctx => {
-          const before = ctx.outputs.assert(
-            LIQYieldScenario.EpochIndexBeforeKey
-          )
-          await pollUntil(
-            `current_epoch_index advances past ${before}`,
-            async () => (await readCurrentEpochIndex(ctx)) > before,
-            Constants.epochAdvanceDeadlineMs(),
-            Constants.EpochAdvancePollMs
-          )
-        },
-        epochAdvanceStepOptions
+        "every outpost chain, given keep-due traffic while idle, decides an epoch (sysio.msgch::outpcons) past its pre-syndication sysio.epoch::epochstate.current_epoch_index",
+        epochAdvanceStepOptions,
+        Constants.PreSyndicationEpochSnapshot
       )
     )
     ClusterBuildPhase.create(
@@ -948,11 +924,6 @@ export namespace LIQYieldScenario {
   export const RedemptionAmountKey = outputKey<bigint>(
     "LIQYieldScenario.redemptionAmount",
     "net outpost redemption"
-  )
-  /** `epochstate.current_epoch_index` snapshotted before the syndication. */
-  export const EpochIndexBeforeKey = outputKey<number>(
-    "LIQYieldScenario.epochIndexBefore",
-    "the depot's current_epoch_index before any liq attestation was produced"
   )
   /** `GlobalState`'s liq-yield accounting snapshotted before the bonus donation. */
   export const LiqYieldStateBeforeKey =

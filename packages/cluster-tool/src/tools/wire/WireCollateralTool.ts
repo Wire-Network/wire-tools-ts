@@ -11,8 +11,8 @@ import { Constants } from "../../Constants.js"
  * when these are constructed — and delegates the write to the matching
  * `Steps.contracts.sysio` runner, so each action has one invoke body.
  *
- * {@link WireCollateralTool.planVerifyBalanceRow} and
- * {@link WireCollateralTool.planVerifyRemitClaim} are the verify Steps; their reads go
+ * {@link WireCollateralTool.planVerifyBalanceRow}, {@link WireCollateralTool.planVerifyRemitClaim}
+ * and {@link WireCollateralTool.planVerifyOperatorStatus} are the verify Steps; their reads go
  * through the typed `operators` / `remitclaims` table accessors.
  * {@link WireCollateralTool.planRecordWireBalance} and
  * {@link WireCollateralTool.planVerifyWireBalanceIncrease} bracket a payout: the first
@@ -21,14 +21,20 @@ import { Constants } from "../../Constants.js"
 
 import Assert from "node:assert"
 
-import type {
-  ChainTokenAmount,
-  CollateralRequirement
+import { asOption } from "@3fv/prelude-ts"
+
+import {
+  OutpostChainCodenames,
+  type ChainTokenAmount,
+  type ClusterConfig,
+  type CollateralRequirement,
+  type PerOutpostChain
 } from "@wireio/cluster-tool-shared"
 import { TokenAmount } from "@wireio/opp-typescript-models"
 import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { getLogger } from "@wireio/shared"
 
+import { WireClient } from "../../clients/wire/WireClient.js"
 import { ProtocolTiming } from "../../Constants.js"
 import { ClusterBuildContext } from "../../orchestration/ClusterBuildContext.js"
 import {
@@ -41,12 +47,14 @@ import { pollUntil } from "../../orchestration/StepTools.js"
 import { OpregContractSteps } from "../../orchestration/steps/contracts/sysio/OpregContractSteps.js"
 import { TokenContractSteps } from "../../orchestration/steps/contracts/sysio/TokenContractSteps.js"
 import { Report } from "../../report/Report.js"
-import { slugValue } from "../../utils/slugUtils.js"
+import { matchesProtoEnum } from "../../utils/predicateUtils.js"
+import { isCode, slugValue } from "../../utils/slugUtils.js"
+import type { WireEconomicClockTool } from "./WireEconomicClockTool.js"
 import { formatWireAsset } from "./WireUserTool.js"
 
 const log = getLogger(__filename)
 
-const { SysioContractName } = SysioContracts
+const { SysioContractName, SysioOpregOperatorstatus } = SysioContracts
 
 /** Depot-native collateral on `sysio.opreg` — fund, bond, withdraw, claim, and verify Steps. */
 export namespace WireCollateralTool {
@@ -70,8 +78,17 @@ export namespace WireCollateralTool {
   export const TableRowLimit = 100
 
   /**
-   * Epochs a remit claim may take to appear: the contract's two-epoch withdraw wait, the
-   * boundary whose `flushwtdw` credits the claim, and one epoch of margin. Changing it
+   * `sysio.opreg`'s `WITHDRAW_WAIT_EPOCHS`: the consensus epochs each chain a withdrawal waits
+   * on closes after the request — a request at a chain's epoch N is guarded until N + this, or
+   * until the chain's current epoch is decided first ({@link consensusWaitsPassed}). It mirrors
+   * the contract; changing it without the contract makes every guard check fail.
+   */
+  export const WithdrawWaitConsensusEpochs = 2
+
+  /**
+   * Epochs of the slower clock a remit claim may take to appear once the economic clock
+   * ticks: the contract's two-epoch economic wait and its consensus wait of at most two epochs,
+   * the economic tick whose `flushwtdw` credits the claim, and one epoch of margin. Changing it
    * moves the {@link planVerifyRemitClaim} deadline.
    */
   export const RemitClaimEpochCount = 4
@@ -331,6 +348,103 @@ export namespace WireCollateralTool {
       .tables.wtdwqueue.query({ limit: TableRowLimit })
     assertCompleteRead(result.more, WithdrawQueueTable)
     return result.rows.filter(row => row.account === account)
+  }
+
+  /**
+   * The outpost chain one consensus wait of a withdrawal names — pure.
+   *
+   * @param wait - One `withdraw_request.consensus_waits` entry.
+   * @returns The chain's codename.
+   * @throws When the wait names a chain that is not an outpost chain.
+   */
+  export function consensusWaitChain(
+    wait: SysioContracts.SysioOpregConsensusWaitType
+  ): Constants.OutpostChainCodename {
+    const chain = OutpostChainCodenames.find(candidate =>
+      isCode(wait.chain_code, candidate)
+    )
+    Assert.ok(
+      chain != null,
+      `WireCollateralTool: a consensus wait names ${wait.chain_code}, which is not an outpost chain`
+    )
+    return chain
+  }
+
+  /**
+   * Each outpost chain a withdrawal waits on, with the consensus epoch index it waits for — pure.
+   * A chain absent from the result is one the request does not wait on.
+   *
+   * @param request - The `wtdwqueue` row.
+   * @returns The `eligible_at_epoch` of every waited-on chain, by codename.
+   */
+  export function consensusWaitEpochs(
+    request: SysioContracts.SysioOpregWithdrawRequestType
+  ): Partial<PerOutpostChain<number>> {
+    return Object.fromEntries(
+      request.consensus_waits.map(wait => [consensusWaitChain(wait), wait.eligible_at_epoch])
+    )
+  }
+
+  /**
+   * Whether every consensus wait of a withdrawal has passed, as `sysio.opreg::flushwtdw` judges
+   * it — pure. A waited-on chain passes once its consensus epoch index has reached the request's
+   * `eligible_at_epoch` for it, or once its current epoch is decided (its winner accepted, no
+   * dispute open on it); an undecided or disputed epoch below that index holds the request.
+   *
+   * @param request - The `wtdwqueue` row.
+   * @param consensus - Each outpost chain's consensus reading
+   *   (`WireEconomicClockTool.readConsensusReadings`).
+   * @returns `true` once no chain holds the request (always, for a request that waits on none).
+   */
+  export function consensusWaitsPassed(
+    request: SysioContracts.SysioOpregWithdrawRequestType,
+    consensus: WireEconomicClockTool.ConsensusReadings
+  ): boolean {
+    return request.consensus_waits.every(wait => {
+      const chain = consensus[consensusWaitChain(wait)]
+      return chain.epochIndex >= wait.eligible_at_epoch || chain.decided
+    })
+  }
+
+  /**
+   * Assert a queued withdrawal's consensus guards — pure. It waits on exactly `chains`, once
+   * each, and each chain's `eligible_at_epoch` is {@link WithdrawWaitConsensusEpochs} past a
+   * consensus epoch of that chain between `before` and `after`: the request landed between
+   * the two readings, so the epoch it was guarded from lies between their indices.
+   *
+   * @param request - The `wtdwqueue` row.
+   * @param chains - The outpost chains the request must wait on: the chains its operator serves.
+   * @param before - Each outpost chain's consensus epoch index right before the request.
+   * @param after - Each outpost chain's consensus epoch index right after it.
+   * @throws When the request waits on another set of chains, on a chain twice, or a chain's
+   *   guard is not the wait past an epoch of `before`..`after`.
+   */
+  export function assertConsensusWaits(
+    request: SysioContracts.SysioOpregWithdrawRequestType,
+    chains: readonly Constants.OutpostChainCodename[],
+    before: Readonly<PerOutpostChain<number>>,
+    after: Readonly<PerOutpostChain<number>>
+  ): void {
+    const waits = consensusWaitEpochs(request),
+      waitedChains = Object.keys(waits)
+    Assert.strictEqual(
+      request.consensus_waits.length,
+      waitedChains.length,
+      `withdrawal ${request.request_id} waits on a chain more than once`
+    )
+    Assert.deepStrictEqual(
+      [...waitedChains].sort(),
+      [...chains].sort(),
+      `withdrawal ${request.request_id} waits on ${waitedChains.join(", ") || "no chain"}, not on ${chains.join(", ") || "no chain"}`
+    )
+    chains.forEach(chain => {
+      const guardedFrom = waits[chain] - WithdrawWaitConsensusEpochs
+      Assert.ok(
+        guardedFrom >= before[chain] && guardedFrom <= after[chain],
+        `withdrawal ${request.request_id} waits for ${chain} epoch ${waits[chain]}, not ` +
+          `${WithdrawWaitConsensusEpochs} past a ${chain} consensus epoch in ${before[chain]}..${after[chain]}`
+      )
+    })
   }
 
   /**
@@ -643,6 +757,67 @@ export namespace WireCollateralTool {
     )
   }
 
+  // ── Verify: the operator's `operators` row status ────────────────────────
+
+  /** Input for {@link planVerifyOperatorStatus}. */
+  export interface VerifyOperatorStatusInput extends StepInput {
+    readonly kind: "WireCollateralTool.VerifyOperatorStatusInput"
+    /** Operator's durable `label` handle — resolved from `ctx.keyStore` (NOT its on-chain `account`). */
+    readonly operatorLabel: string
+    /** The status its `sysio.opreg::operators` row must carry. */
+    readonly status: SysioContracts.SysioOpregOperatorstatus
+  }
+
+  /**
+   * Assert the operator's `sysio.opreg::operators` row carries `status` ({@link readOperatorRow};
+   * the row's status compared by the ABI enum's value or spelling).
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param operatorLabel - The operator's durable label.
+   * @param status - The status its row must carry.
+   * @returns The verify step.
+   */
+  export function planVerifyOperatorStatus<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    operatorLabel: string,
+    status: SysioContracts.SysioOpregOperatorstatus
+  ): ClusterBuildStep<C, VerifyOperatorStatusInput> {
+    return ClusterBuildStep.create<C, VerifyOperatorStatusInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "WireCollateralTool.VerifyOperatorStatusInput", operatorLabel, status },
+      runVerifyOperatorStatus
+    )
+  }
+
+  /** Named runner — read the operator's `operators` row and compare its status. */
+  export async function runVerifyOperatorStatus<C extends ClusterBuildContext>(
+    ctx: C,
+    input: VerifyOperatorStatusInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const row = await readOperatorRow(ctx, input.operatorLabel)
+    Assert.ok(
+      row != null,
+      `WireCollateralTool: ${input.operatorLabel} has no sysio.opreg::operators row`
+    )
+    Assert.ok(
+      matchesProtoEnum(row.status, SysioOpregOperatorstatus, input.status),
+      `WireCollateralTool: ${input.operatorLabel} is ${String(row.status)}, not ${SysioOpregOperatorstatus[input.status]}`
+    )
+  }
+
   // ── Verify: the `remitclaims{account, token}` row ────────────────────────
 
   /** Input for {@link planVerifyRemitClaim}. */
@@ -661,8 +836,9 @@ export namespace WireCollateralTool {
    * termination payouts and lock releases. The caller passes that cumulative expected
    * value, not the amount of the last withdrawal.
    * The row appears at the epoch boundary whose `flushwtdw` matures the withdrawal, so the
-   * runner polls for up to {@link RemitClaimEpochCount} effective epochs. A missing row
-   * reads as zero, so a zero expectation verifies a claim that `claimremit` has paid.
+   * runner polls until the first economic tick ({@link economicStartDelayMs}) plus
+   * {@link RemitClaimEpochCount} effective epochs. A missing row reads as zero, so a zero
+   * expectation verifies a claim that `claimremit` has paid.
    */
   export function planVerifyRemitClaim<
     C extends ClusterBuildContext = ClusterBuildContext
@@ -700,7 +876,7 @@ export namespace WireCollateralTool {
     await pollUntil(
       `${account} remitclaims(${tokenSpelling(tokenCode)}) = ${amount}`,
       async () => (await readRemitClaim(ctx, account, tokenCode)) === amount,
-      remitClaimDeadlineMs(ctx.config.epochDurationSec),
+      remitClaimDeadlineMs(ctx.config),
       RemitClaimPollIntervalMs
     )
   }
@@ -726,28 +902,70 @@ export namespace WireCollateralTool {
   }
 
   /**
-   * The {@link planVerifyRemitClaim} deadline for a cluster's epoch duration (ms):
-   * {@link RemitClaimEpochCount} effective epochs.
+   * Wall clock until a cluster's first economic tick may land (ms). `sysio.epoch::tickeconomy`
+   * refuses economic epoch 1 before the configured start, and a withdrawal matures only on
+   * economic ticks, so a start still ahead of `nowMs` defers every remit claim by the time
+   * left until it. A start at the chain head (`null`) or in the past adds nothing: the clock
+   * is ticking, or catching up one epoch per tick.
+   *
+   * @param economicStartTime - The cluster's economic start, as `ClusterConfigProvider.resolve`
+   *   normalized it, or `null`.
+   * @param nowMs - The instant the wait starts (epoch ms).
+   * @returns The non-negative lead (ms).
    */
-  export function remitClaimDeadlineMs(epochDurationSec: number): number {
+  export function economicStartDelayMs(
+    economicStartTime: ClusterConfig["economicStartTime"],
+    nowMs: number
+  ): number {
+    return asOption(economicStartTime)
+      .map(start => Math.max(0, WireClient.chainTimeMs(start) - nowMs))
+      .getOrElse(0)
+  }
+
+  /**
+   * The {@link planVerifyRemitClaim} deadline for a cluster (ms): the wait for its first
+   * economic tick ({@link economicStartDelayMs}), then {@link RemitClaimEpochCount} effective
+   * epochs of its slower clock: the economic clock, or the slowest outpost chain's consensus
+   * epoch a withdrawal can wait on.
+   *
+   * @param config - The resolved cluster config (its per-chain consensus and economic
+   *   durations, and its economic start).
+   * @param nowMs - The instant the wait starts (epoch ms); defaults to now.
+   */
+  export function remitClaimDeadlineMs(
+    config: ClusterConfig,
+    nowMs: number = Date.now()
+  ): number {
     return (
+      economicStartDelayMs(config.economicStartTime, nowMs) +
       RemitClaimEpochCount *
-      ProtocolTiming.effectiveEpochSec(epochDurationSec) *
-      ProtocolTiming.MsPerSecond
+        ProtocolTiming.effectiveSlowerEpochSec(
+          ProtocolTiming.slowestOutpostEpochSec(
+            config.outpostEpochDurationSec
+          ),
+          config.economicEpochDurationSec
+        ) *
+        ProtocolTiming.MsPerSecond
     )
   }
 
   /**
    * The Step ceiling for a {@link planVerifyRemitClaim} Step (ms): its poll deadline
    * ({@link remitClaimDeadlineMs}) plus `ProtocolTiming.PollDeadlineBufferMs`, so the Step's
-   * timeout never races the poll it wraps. Pass the same epoch duration the runner reads —
-   * a scenario's `plan()` passes `cluster.context.config.epochDurationSec`, the value its
-   * runners later read as `ctx.config.epochDurationSec`.
+   * timeout never races the poll it wraps. Pass the config the runner reads — a scenario's
+   * `plan()` passes `cluster.context.config`, which its runners later read as `ctx.config`.
+   * Measured at plan time, before the runner measures its own, the economic start's lead here
+   * is never the shorter one.
+   *
+   * @param config - The resolved cluster config.
+   * @param nowMs - The instant the Step is planned (epoch ms); defaults to now.
    */
-  export function remitClaimStepTimeoutMs(epochDurationSec: number): number {
+  export function remitClaimStepTimeoutMs(
+    config: ClusterConfig,
+    nowMs: number = Date.now()
+  ): number {
     return (
-      remitClaimDeadlineMs(epochDurationSec) +
-      ProtocolTiming.PollDeadlineBufferMs
+      remitClaimDeadlineMs(config, nowMs) + ProtocolTiming.PollDeadlineBufferMs
     )
   }
 

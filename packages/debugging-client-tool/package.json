@@ -1,6 +1,6 @@
 {
   "name": "@wireio/debugging-client-tool",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "private": false,
   "publishConfig": {
     "access": "public"
@@ -35,7 +35,7 @@
     "@wireio/debugging-client-shared": "workspace:*",
     "@wireio/debugging-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.110",
+    "@wireio/sdk-core": "^1.0.119",
     "@wireio/shared": "^1.0.109",
     "get-port": "^7.2.0",
     "lodash": "^4.17.21",

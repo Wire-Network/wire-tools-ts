@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-ethereum-round-trip",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "commonjs",
   "description": "Fresh Ethereum acquisition, syndication and external redemption",
@@ -13,7 +13,7 @@
   "dependencies": {
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/debugging-shared": "workspace:*",
-    "@wireio/sdk-core": "^1.0.97",
+    "@wireio/sdk-core": "^1.0.119",
     "@wireio/opp-typescript-models": "^1.0.51"
   },
   "devDependencies": {

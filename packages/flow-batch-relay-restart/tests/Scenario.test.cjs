@@ -1,55 +1,37 @@
 const Assert = require("node:assert/strict")
 const { test, afterEach, mock } = require("node:test")
-const { NodeConfig, NodeRole } = require("@wireio/cluster-tool")
+const { ClusterBuild, NodeConfig, NodeRole, OutputStore } = require("@wireio/cluster-tool")
 const {
   BatchRelayRestartScenario: Scenario
 } = require("../lib/BatchRelayRestartScenario.js")
 afterEach(() => mock.restoreAll())
-test("stop reaps and unregisters the real daemon without removing its disk data", async () => {
-  const events = [],
-    signal = new AbortController().signal
-  mock.method(NodeConfig, "plan", () => [
-    { role: NodeRole.batch_operator, name: "actual-relay" }
-  ])
-  const ctx = {
-    config: {},
-    processManager: {
-      get: label => {
-        Assert.equal(label, "actual-relay")
-        return {
-          stop: async value => {
-            Assert.equal(value, signal)
-            events.push("stopped")
-          }
-        }
-      },
-      remove: label => events.push(label)
-    }
-  }
-  await Scenario.runStop(
-    ctx,
-    { kind: "BatchRelayRestartScenario.StopInput" },
-    signal
+test("the interruption stops every planned relay and nothing else", () => {
+  const relays = [
+    { role: NodeRole.batch_operator, name: "node-01" },
+    { role: NodeRole.batch_operator, name: "node-02" }
+  ]
+  mock.method(NodeConfig, "plan", () => [{ role: NodeRole.producer, name: "node-00" }, ...relays])
+  Assert.deepEqual(Scenario.relayNodes({ config: {} }), relays)
+})
+test("a cluster with no relay has nothing to interrupt", () => {
+  mock.method(NodeConfig, "plan", () => [{ role: NodeRole.producer, name: "node-00" }])
+  Assert.throws(() => Scenario.relayNodes({ config: {} }), /requires a relay/)
+})
+test("the interruption stops every relay, then restarts each once the payout is seen waiting", () => {
+  const relays = [
+    { role: NodeRole.batch_operator, name: "node-01" },
+    { role: NodeRole.batch_operator, name: "node-02" }
+  ]
+  mock.method(NodeConfig, "plan", () => [{ role: NodeRole.producer, name: "node-00" }, ...relays])
+  const build = ClusterBuild.forContext({ outputs: new OutputStore(), config: {} })
+  new Scenario().plan(build)
+  const phase = name => build.children.find(child => child.name === name)
+  Assert.deepEqual(
+    phase("StopRelays").steps.map(step => step.name),
+    ["stop-node-01", "stop-node-02"]
   )
-  Assert.deepEqual(events, ["stopped", "actual-relay"])
-})
-test("extra relays invalidate the outstanding-work experiment", () => {
-  mock.method(NodeConfig, "plan", () => [
-    { role: NodeRole.batch_operator },
-    { role: NodeRole.batch_operator }
-  ])
-  Assert.throws(() => Scenario.relayNode({ config: {} }), /exactly one/)
-})
-test("a missing relay cannot count as a successful interruption", async () => {
-  mock.method(NodeConfig, "plan", () => [
-    { role: NodeRole.batch_operator, name: "absent" }
-  ])
-  await Assert.rejects(
-    Scenario.runStop(
-      { config: {}, processManager: { get: () => null } },
-      { kind: "BatchRelayRestartScenario.StopInput" },
-      new AbortController().signal
-    ),
-    /not running/
+  Assert.deepEqual(
+    phase("RecoverRelays").steps.map(step => step.name),
+    ["payout-awaits-relays", "restart-node-01", "restart-node-02"]
   )
 })

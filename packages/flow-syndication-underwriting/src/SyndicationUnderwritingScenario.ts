@@ -37,6 +37,7 @@ export class SyndicationUnderwritingScenario extends SyndicationScenario {
   override readonly defaults: ClusterBuildOptions = {
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,
@@ -235,7 +236,13 @@ export class SyndicationUnderwritingScenario extends SyndicationScenario {
               ctx,
               Constants.SecondEpoch
             )
-          Assert.strictEqual(BigInt(first.released), Constants.Amount)
+          Assert.strictEqual(
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.FirstEpoch
+            ),
+            Constants.Amount
+          )
           Assert.strictEqual(
             await SyndicationScenario.readBalance(ctx, Constants.User.account),
             Constants.Amount - fee

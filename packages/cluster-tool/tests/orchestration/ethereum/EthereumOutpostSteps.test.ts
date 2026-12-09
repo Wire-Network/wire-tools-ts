@@ -4,10 +4,12 @@ import Path from "node:path"
 import { ethers } from "ethers"
 import { getLogger } from "@wireio/shared"
 import { OperatorType } from "@wireio/opp-typescript-models"
+import { SysioContracts } from "@wireio/sdk-core"
 import { Constants } from "@wireio/cluster-tool"
 import { EthereumWallet } from "@wireio/cluster-tool/clients/ethereum"
 import {
   ClusterBuildContext,
+  EthereumOutpostBootstrapper,
   EthereumOutpostSteps,
   Steps
 } from "@wireio/cluster-tool/orchestration"
@@ -86,45 +88,40 @@ describe("Steps.ethereumOutpost.deploy", () => {
 })
 
 describe("EthereumOutpostSteps.resolveInitialRoster", () => {
-  it("carries the depot's epoch duration", () => {
-    const ctx = context({ epochDurationSec: 45 })
+  it("carries the Ethereum chain's own consensus epoch duration, not the default or Solana's", () => {
+    const ctx = context({
+      epochDurationSec: 45,
+      outpostEpochDurationSec: {
+        [Constants.ETHEREUM_CHAIN_CODENAME]: 75,
+        [Constants.SOLANA_CHAIN_CODENAME]: 150
+      }
+    })
     seedBatchOperators(ctx)
     expect(EthereumOutpostSteps.resolveInitialRoster(ctx).epochDurationSec).toBe(
-      45
+      75
     )
   })
 
-  it("seats EVERY batch operator, at the address of the EM key its identity step materialized", () => {
+  it("seats EVERY batch operator of the group, at the address of the EM key its identity step materialized", () => {
     // The whole point of WNE-41 on a cluster: these are the addresses the
     // daemons sign `epochIn` with, and `isActiveOperator` is fail-closed.
-    const ctx = context({
-        batchOperatorCount: 3,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 1
-      }),
+    const ctx = context({ batchOperatorCount: 5 }),
       addresses = seedBatchOperators(ctx),
       roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
-    // Order is the depot's business — `schbatchgps` interleaves before
-    // partitioning — so this asserts MEMBERSHIP, which is what authorization
-    // depends on.
+    // Order is the depot's business, so this asserts MEMBERSHIP, which is what
+    // authorization depends on.
     expect(roster.groups.flat().sort()).toEqual([...addresses].sort())
   })
 
   it("walks the batch-operator LABEL sequence, not the key store's insertion order", () => {
-    const ctx = context({
-        batchOperatorCount: 3,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 1
-      }),
-      // Inserted c, b, a — the roster still reads a, b, c.
-      [a, b, c] = seedBatchOperators(
+    const ctx = context({ batchOperatorCount: 6, operatorsPerEpoch: 3 }),
+      // Inserted f … a — the group still seats a … c, the first three labels.
+      addresses = seedBatchOperators(
         ctx,
-        [...Constants.batchOperatorLabels(3)].reverse()
+        [...Constants.batchOperatorLabels(6)].reverse()
       )
-    expect(EthereumOutpostSteps.resolveInitialRoster(ctx).groups[0]).toEqual([
-      a,
-      c,
-      b
+    expect(EthereumOutpostSteps.resolveInitialRoster(ctx).groups).toEqual([
+      [addresses[0], addresses[1], addresses[2]]
     ])
   })
 
@@ -142,50 +139,32 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
     expect(seated).not.toContain(producer.ethereum.address)
   })
 
-  it("sizes group 0 by the depot's operators-per-epoch (the consensus threshold)", () => {
-    // `OPPInbound` derives its threshold from `batchOpGroups[0].length`, so a
-    // group 0 wider than the depot's active group would demand deliveries that
-    // never come and stall the epoch.
-    const ctx = context({
-      batchOperatorCount: 9,
-      operatorsPerEpoch: 3,
-      batchOpGroups: 3
-    })
-    seedBatchOperators(ctx)
-    const roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
-    expect(roster.groups).toHaveLength(3)
-    roster.groups.forEach(group => expect(group).toHaveLength(3))
-  })
-
-  it("seats every scheduled operator across the window's slots, once", () => {
-    // 9 operators, 3 groups of 3: the whole roster is scheduled, so every
-    // address lands in exactly one slot — slot `k` serving epoch `1 + k`.
-    const ctx = context({
-        batchOperatorCount: 9,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 3
-      }),
+  it("seats the default schedule as ONE group of every batch operator", () => {
+    const ctx = context({ batchOperatorCount: 3 }),
       addresses = seedBatchOperators(ctx),
       roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
-    expect(roster.groups.flat()).toContain(addresses[8])
-    expect(new Set(roster.groups.flat()).size).toBe(9)
+    expect(roster.groups).toHaveLength(1)
+    expect([...roster.groups[0]].sort()).toEqual([...addresses].sort())
   })
 
-  it("interleaves the pool the way `schbatchgps` does", () => {
-    // The depot shuffles evens-then-odds before partitioning, so group 0 is
-    // [0, 2, 4] rather than [0, 1, 2]. Reproducing it keeps the initial
-    // grouping the same SHAPE the depot installs on its first attestation.
-    const ctx = context({
-        batchOperatorCount: 9,
-        operatorsPerEpoch: 3,
-        batchOpGroups: 3
-      }),
-      addresses = seedBatchOperators(ctx)
-    expect(EthereumOutpostSteps.resolveInitialRoster(ctx).groups[0]).toEqual([
-      addresses[0],
-      addresses[2],
-      addresses[4]
-    ])
+  it("leaves a standby past the one group OUT of the roster", () => {
+    const ctx = context({ batchOperatorCount: 4, operatorsPerEpoch: 3 }),
+      addresses = seedBatchOperators(ctx),
+      roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
+    expect(roster.groups).toHaveLength(1)
+    expect(roster.groups[0]).toHaveLength(3)
+    expect(roster.groups[0]).not.toContain(addresses[3])
+  })
+
+  it("sizes the group by the depot's operators-per-epoch (the consensus threshold)", () => {
+    // `OPPInbound` derives its threshold from `batchOpGroups[0].length`, so a
+    // group wider than the depot's would demand deliveries that never come and
+    // stall the epoch.
+    const ctx = context({ batchOperatorCount: 9, operatorsPerEpoch: 3 })
+    seedBatchOperators(ctx)
+    const roster = EthereumOutpostSteps.resolveInitialRoster(ctx)
+    expect(roster.groups).toHaveLength(1)
+    expect(roster.groups[0]).toHaveLength(3)
   })
 
   it("throws when a batch operator's identity was never materialized", () => {
@@ -211,41 +190,101 @@ describe("EthereumOutpostSteps.resolveInitialRoster", () => {
   })
 })
 
-describe("EthereumOutpostSteps.partitionLikeDepot", () => {
+describe("EthereumOutpostSteps.seatLikeDepot", () => {
   const pool = (count: number) =>
     Array.from({ length: count }, (_unused, index) => `0x${index}`)
 
-  it("trims to batch_operator_minimum_active before grouping", () => {
-    // 9 addresses but the depot only schedules 3: group 0's length is the
-    // consensus threshold, so the untrimmed pool must not widen it.
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(9), 3, 1, 3)
-    expect(groups[0]).toHaveLength(3)
+  it("seats the first operators_per_epoch of the pool", () => {
+    expect(EthereumOutpostSteps.seatLikeDepot(pool(5), 3)).toEqual([
+      "0x0",
+      "0x1",
+      "0x2"
+    ])
   })
 
-  it("leaves operators past the scheduled window OUT — the depot leaves them ungrouped too", () => {
-    // Under WNE-27 a slot authorizes its members for the epoch it serves, so a
-    // seat for an unscheduled operator would authorize it for an epoch the
-    // depot never scheduled it for. It stays ACTIVE and ungrouped, as on the
-    // depot, until a rotation schedules it.
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(5), 3, 1, 3)
-    expect(groups).toHaveLength(1)
-    expect(groups[0]).toHaveLength(3)
-    expect(groups.flat()).not.toContain("0x3")
-    expect(groups.flat()).not.toContain("0x4")
+  it("leaves operators past the group OUT — the depot leaves them standing by too", () => {
+    // Under WNE-27 a seat authorizes its member for every epoch, so a seat for
+    // a standby would authorize it for epochs the depot never seated it for.
+    const group = EthereumOutpostSteps.seatLikeDepot(pool(8), 3)
+    expect(group).toHaveLength(3)
+    expect(group).not.toContain("0x3")
+    expect(group).not.toContain("0x7")
   })
 
-  it("emits exactly batch_op_groups groups when the pool fills them", () => {
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(9), 3, 3, 9)
-    expect(groups).toHaveLength(3)
-    expect(groups[0]).toEqual(["0x0", "0x2", "0x4"])
+  it("seats the whole pool when it is the group's size", () => {
+    expect(EthereumOutpostSteps.seatLikeDepot(pool(3), 3)).toEqual(pool(3))
+  })
+})
+
+describe("Steps.ethereumOutpost.runOppBootstrap", () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  /** A context with two batch operators and its wallet loads stubbed: the runner's own inputs. */
+  function bootstrapContext(): ClusterBuildContext {
+    const ctx = context({
+        outpostEpochDurationSec: {
+          [Constants.ETHEREUM_CHAIN_CODENAME]: 999,
+          [Constants.SOLANA_CHAIN_CODENAME]: 150
+        }
+      }),
+      wallet = ethereumKeyPairFromWallet(ethers.Wallet.createRandom())
+    ctx.keyStore.setOperator(batchOperator("batchop.a", "acct.aaaaa"))
+    ctx.keyStore.setOperator(batchOperator("batchop.b", "acct.bbbbb"))
+    jest.spyOn(EthereumWallet, "loadKeyPair").mockReturnValue(wallet)
+    return ctx
+  }
+
+  /** The Ethereum chain's `epochstate` row: a two-slot window at cursor 1. */
+  function epochState() {
+    return {
+      chain_code: 0,
+      current_epoch_index: 0,
+      current_epoch_start: "2026-11-24T00:00:00.000",
+      traffic_since: "1970-01-01T00:00:00.000",
+      due_at: "1970-01-01T00:00:00.000",
+      current_batch_op_group: 1,
+      batch_op_groups: [["acct.aaaaa"], ["acct.bbbbb"]],
+      is_paused: false,
+      previous_group: [],
+      next_group: []
+    }
+  }
+
+  it("seeds the roster at the Ethereum chain's epochcfg duration, not the config's seed of it", async () => {
+    const ctx = bootstrapContext(),
+      state = jest.spyOn(Steps.contracts.sysio.epoch, "readEpochState").mockResolvedValue(epochState()),
+      duration = jest.spyOn(Steps.contracts.sysio.epoch, "readEpochDurationSec").mockResolvedValue(75),
+      seed = jest.spyOn(EthereumOutpostBootstrapper.prototype, "oppBootstrap").mockResolvedValue(undefined)
+    await Steps.ethereumOutpost.runOppBootstrap(ctx, null, new AbortController().signal)
+    expect(state).toHaveBeenCalledWith(ctx, Constants.ETHEREUM_CHAIN_CODENAME)
+    expect(duration).toHaveBeenCalledWith(ctx, Constants.ETHEREUM_CHAIN_CODENAME)
+    expect(seed).toHaveBeenCalledTimes(1)
+    const [seeded] = seed.mock.calls[0]
+    expect(seeded.window.epochDurationSec).toBe(75)
+    expect(seeded.activeGroupIndex).toBe(1)
   })
 
-  it("never emits an EMPTY group — the contract rejects one", () => {
-    // A pool short of `batchOpGroups * operatorsPerEpoch` yields fewer groups
-    // rather than padded ones; `_installInitialRoster` reverts on an empty one.
-    const groups = EthereumOutpostSteps.partitionLikeDepot(pool(3), 3, 3, 3)
-    expect(groups.every(group => group.length > 0)).toBe(true)
-    expect(groups.flat()).toHaveLength(3)
+  it("refuses to seed before the Ethereum chain's setconfig wrote its epochcfg row", async () => {
+    const ctx = bootstrapContext(),
+      contract = ctx.wire.getSysioContract(SysioContracts.SysioContractName.epoch)
+    jest.spyOn(ctx.wire, "getSysioContract").mockReturnValue(contract)
+    jest.spyOn(contract.tables.epochcfg, "query").mockResolvedValue({ rows: [], more: false })
+    jest.spyOn(Steps.contracts.sysio.epoch, "readEpochState").mockResolvedValue(epochState())
+    const seed = jest.spyOn(EthereumOutpostBootstrapper.prototype, "oppBootstrap").mockResolvedValue(undefined)
+    await expect(
+      Steps.ethereumOutpost.runOppBootstrap(ctx, null, new AbortController().signal)
+    ).rejects.toThrow(new RegExp(`epochcfg has no ${Constants.ETHEREUM_CHAIN_CODENAME} row`))
+    expect(seed).not.toHaveBeenCalled()
+  })
+
+  it("refuses to seed before the Ethereum chain has a schedule", async () => {
+    const ctx = bootstrapContext()
+    jest.spyOn(Steps.contracts.sysio.epoch, "readEpochState").mockResolvedValue(undefined)
+    const seed = jest.spyOn(EthereumOutpostBootstrapper.prototype, "oppBootstrap").mockResolvedValue(undefined)
+    await expect(
+      Steps.ethereumOutpost.runOppBootstrap(ctx, null, new AbortController().signal)
+    ).rejects.toThrow(/schbatchgps must precede the roster seed/)
+    expect(seed).not.toHaveBeenCalled()
   })
 })
 

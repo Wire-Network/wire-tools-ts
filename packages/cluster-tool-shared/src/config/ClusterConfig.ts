@@ -1,8 +1,12 @@
-import { Level } from "@wireio/shared"
+import { identity } from "lodash"
 import { z } from "zod"
+
+import { Level } from "@wireio/shared"
 
 import { SchemaCodec } from "../schema/index.js"
 import { ChainTokenAmountSchema } from "../types/ChainTokenAmount.js"
+import { mapOutpostChains } from "../types/outpostChainCodenames.js"
+import { Uint32Schema } from "../types/unsignedIntegers.js"
 import { AWSClusterNodeConfigSchema } from "./AWSClusterNodeConfig.js"
 import { BatchOperatorUnderwritingConfigSchema } from "./BatchOperatorUnderwritingConfig.js"
 import { BindConfigSchema } from "./BindConfig.js"
@@ -83,6 +87,40 @@ export const CollateralRequirementSchema = z.object({
 /** Per-(chain,token) collateral minimum — the shape of {@link CollateralRequirementSchema}. */
 export type CollateralRequirement = z.infer<typeof CollateralRequirementSchema>
 
+/**
+ * Each outpost chain's consensus epoch duration, seconds, keyed by its depot codename: the
+ * `epoch_duration_sec` the bootstrap writes to that chain's `sysio.epoch::epochcfg` row
+ * through its `setconfig`. The depot row is the source of truth once written; this is the
+ * value the bootstrap seeds it with.
+ */
+export const OutpostEpochDurationsSchema = z
+  .object(
+    mapOutpostChains(chain =>
+      z
+        .number()
+        .int()
+        .positive()
+        .describe(`The ${chain} outpost chain's consensus epoch duration, seconds`)
+    )
+  )
+  .describe("Each outpost chain's consensus epoch duration, seconds, keyed by its depot codename")
+/** Each outpost chain's consensus epoch duration — the shape of {@link OutpostEpochDurationsSchema}. */
+export type OutpostEpochDurations = z.infer<typeof OutpostEpochDurationsSchema>
+
+/**
+ * Every outpost chain at one consensus epoch duration — the durations a config saved without
+ * per-chain durations decodes with, and the ones a caller's `epochDurationSec` gives every
+ * chain it names no duration of its own for.
+ *
+ * @param epochDurationSec - The duration every chain takes, seconds.
+ * @returns Each outpost chain's duration.
+ */
+export function createUniformOutpostEpochDurations(
+  epochDurationSec: number
+): OutpostEpochDurations {
+  return mapOutpostChains(() => epochDurationSec)
+}
+
 /** Absolute paths of the resolved binaries a cluster runs. */
 export const ClusterExecutablePathsSchema = z.object({
   /** WIRE chain node. */
@@ -154,13 +192,10 @@ export const DefaultChainStateDbSizeMb = 1_024
 export const DefaultSolanaSlotsPerEpoch = 100
 
 /**
- * THE canonical cluster configuration — the plain JSON shape persisted to
- * `cluster-config.json` (`ClusterFiles.ConfigFilename`) and flowed through
- * the harness at runtime. `ClusterConfigProvider` (cluster-tool) resolves,
- * loads, and saves it (via {@link ClusterConfigSchemaCodec}); the debugging
- * server, TUI, and flows consume it read-only.
+ * Every member of a cluster config — the decoded side of {@link ClusterConfigSchema},
+ * which validates a persisted config against it once a missing economic duration is filled.
  */
-export const ClusterConfigSchema = z.object({
+const ClusterConfigShape = z.object({
   /** wire-sysio build directory (binaries + contract artifacts). */
   buildPath: z.string(),
   /** Root directory of this cluster's on-disk state. */
@@ -183,20 +218,46 @@ export const ClusterConfigSchema = z.object({
    * producing set's p2p mesh.
    */
   apiCount: z.number(),
-  /** Depot epoch duration, seconds (global — see the epoch-duration rule). */
-  epochDurationSec: z.number(),
+  /**
+   * The consensus epoch duration, seconds, the caller gave every outpost chain it named no
+   * duration of its own for in `outpostEpochDurationSec`, or `null` when it gave none and each
+   * such chain took its own default (`ClusterConfigProvider.DefaultOutpostEpochDurationSec`).
+   * A config saved before per-chain epochs carries the one duration every chain ran at.
+   * `null` (not absence) so the slot round-trips through JSON persistence.
+   */
+  epochDurationSec: z.number().nullable(),
+  /**
+   * Each outpost chain's consensus epoch duration, seconds — the `epoch_duration_sec` of
+   * its `sysio.epoch::setconfig` (see the epoch-duration-per-chain rule). A config saved
+   * without it decodes with every chain at `epochDurationSec`.
+   */
+  outpostEpochDurationSec: OutpostEpochDurationsSchema,
+  /**
+   * Economic epoch duration, seconds — the `sysio.epoch` clock emissions, collateral
+   * withdrawals and producer pay run on, independent of consensus. A config saved without
+   * it decodes with `epochDurationSec`, the duration its bootstrap gave the economic clock.
+   */
+  economicEpochDurationSec: z.number(),
+  /**
+   * Start of economic epoch 1 as the zone-less UTC stamp `YYYY-MM-DDTHH:MM:SS` that
+   * `ClusterConfigProvider.resolve` normalizes it to, or `null` to anchor it at the chain
+   * head when the bootstrap configures the clock. `null` (not absence) so the slot
+   * round-trips through JSON persistence.
+   */
+  economicStartTime: z.string().nullable().default(null),
+  /**
+   * Syndication challenge window, seconds — the `sysio.synd::setconfig.window_sec`
+   * the bootstrap writes for every shadow pair; a positive `uint32`, the contract
+   * field's range. Schema-defaulted to 60 so a config saved before the window was
+   * configurable loads with the value its bootstrap actually wrote.
+   */
+  syndicationChallengeWindowSec: Uint32Schema.positive().default(60),
   /**
    * `operators_per_epoch` (batch-op group SIZE) override, or `null` to derive
    * it from `batchOperatorCount` at bootstrap. `null` (not absence) so the slot
    * round-trips through JSON persistence.
    */
   operatorsPerEpoch: z.number().nullable().default(null),
-  /**
-   * `batch_op_groups` (group COUNT) override, or `null` to derive it from
-   * `batchOperatorCount` at bootstrap. `null` (not absence) so the slot
-   * round-trips through JSON persistence.
-   */
-  batchOpGroups: z.number().nullable().default(null),
   /**
    * `epoch_retention_envelope_log_count` override, or `null` for the bootstrap
    * default. `null` (not absence) so the slot round-trips through JSON.
@@ -216,6 +277,11 @@ export const ClusterConfigSchema = z.object({
    * `null` (not absence) so the slot round-trips through JSON persistence.
    */
   terminateMaxPercentMisses24h: z.number().nullable().default(null),
+  /**
+   * `terminate_min_pct_samples` override, or `null` for the dev default.
+   * `null` (not absence) so the slot round-trips through JSON persistence.
+   */
+  terminateMinimumPercentSamples: z.number().nullable().default(null),
   /**
    * `terminate_window_ms` override, or `null` for the dev default (24h).
    * `null` (not absence) so the slot round-trips through JSON persistence.
@@ -364,6 +430,57 @@ export const ClusterConfigSchema = z.object({
    */
   solanaSlotsPerEpoch: z.number()
 })
+
+/**
+ * The members of a persisted config that {@link ClusterConfigSchema} reads before
+ * {@link ClusterConfigShape} validates the rest: the caller's consensus epoch duration, and
+ * the economic and per-chain durations it stands in for when absent. Every other member
+ * passes through untouched.
+ */
+const ClusterConfigEpochDurationsSchema = z.looseObject({
+  /**
+   * The caller's consensus epoch duration, seconds, or `null` — the default of a missing
+   * economic or per-chain duration, which only a config saved before per-chain epochs lacks.
+   */
+  epochDurationSec: z.number().nullable(),
+  /** Economic epoch duration, seconds — absent in a config saved before the economic clock. */
+  economicEpochDurationSec: z.number().optional(),
+  /** Each outpost chain's consensus epoch duration — absent in a config saved before per-chain epochs. */
+  outpostEpochDurationSec: OutpostEpochDurationsSchema.optional()
+})
+
+/**
+ * THE canonical cluster configuration — the plain JSON shape persisted to
+ * `cluster-config.json` (`ClusterFiles.ConfigFilename`) and flowed through
+ * the harness at runtime. `ClusterConfigProvider` (cluster-tool) resolves,
+ * loads, and saves it (via {@link ClusterConfigSchemaCodec}); the debugging
+ * server, TUI, and flows consume it read-only.
+ *
+ * Decoding defaults a missing `economicEpochDurationSec`, and a missing
+ * `outpostEpochDurationSec` for every outpost chain, to the saved `epochDurationSec` — a
+ * field default cannot read a sibling, so the codec fills them before
+ * {@link ClusterConfigShape} validates. Only a config saved before those members existed
+ * lacks them, and its bootstrap ran every chain and the economic clock at that one duration,
+ * so the decode reads back what its depot holds. A config missing them with a `null`
+ * `epochDurationSec` has no duration to decode and is refused. Encoding writes the config
+ * as it is.
+ */
+export const ClusterConfigSchema = z.codec(
+  ClusterConfigEpochDurationsSchema,
+  ClusterConfigShape,
+  {
+    decode: (persisted): z.input<typeof ClusterConfigShape> =>
+      ({
+        ...persisted,
+        economicEpochDurationSec:
+          persisted.economicEpochDurationSec ?? persisted.epochDurationSec,
+        outpostEpochDurationSec:
+          persisted.outpostEpochDurationSec ??
+          createUniformOutpostEpochDurations(persisted.epochDurationSec)
+      }) as z.input<typeof ClusterConfigShape>,
+    encode: identity
+  }
+)
 /** THE canonical cluster configuration — the schema-inferred shape of {@link ClusterConfigSchema}. */
 export type ClusterConfig = z.infer<typeof ClusterConfigSchema>
 

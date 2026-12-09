@@ -12,7 +12,8 @@ import {
   LIQYield,
   SyndicateLIQ
 } from "@wireio/opp-typescript-models"
-import { SysioContracts } from "@wireio/sdk-core"
+import { SlugName, SysioContracts } from "@wireio/sdk-core"
+import { Constants } from "@wireio/cluster-tool/Constants"
 import { SyndicationScenario } from "@wireio/cluster-tool/flow"
 import {
   ClusterBuild,
@@ -143,7 +144,34 @@ describe("syndication scenario accounting", () => {
     })
     expect(await SyndicationScenario.readFees(ctx)).toBe(123n)
   })
-  it("refuses an absent epoch singleton", async () => {
+  it("pins one 60 s consensus epoch the scenarios give every outpost chain", () => {
+    expect(SyndicationScenario.EpochDurationSec).toBe(60)
+  })
+
+  it("reads the syndication chain's own epoch, never another chain's row", async () => {
+    const ctx = fixtureContext(),
+      contract = ctx.wire.getSysioContract(SysioContractName.epoch),
+      row = (chain: string, index: number) => ({
+        chain_code: SlugName.from(chain),
+        current_epoch_index: index,
+        current_epoch_start: "2026-11-24T00:00:00.000",
+        traffic_since: "1970-01-01T00:00:00.000",
+        due_at: "1970-01-01T00:00:00.000",
+        current_batch_op_group: 0,
+        batch_op_groups: [],
+        is_paused: false,
+        previous_group: [],
+        next_group: []
+      })
+    jest.spyOn(ctx.wire, "getSysioContract").mockReturnValue(contract as never)
+    jest.spyOn(contract.tables.epochstate, "query").mockResolvedValue({
+      rows: [row(Constants.ETHEREUM_CHAIN_CODENAME, 9), row(SyndicationScenario.Chain, 4)],
+      more: false
+    })
+    expect(SyndicationScenario.Chain).toBe(Constants.SOLANA_CHAIN_CODENAME)
+    await expect(SyndicationScenario.readEpoch(ctx)).resolves.toBe(4)
+  })
+  it("refuses a missing epoch row of the syndication chain", async () => {
     const ctx = fixtureContext(),
       contract = ctx.wire.getSysioContract(SysioContractName.epoch)
     jest.spyOn(ctx.wire, "getSysioContract").mockReturnValue(contract as never)
@@ -151,7 +179,7 @@ describe("syndication scenario accounting", () => {
       .spyOn(contract.tables.epochstate, "query")
       .mockResolvedValue({ rows: [], more: false })
     await expect(SyndicationScenario.readEpoch(ctx)).rejects.toThrow(
-      "missing epoch"
+      `missing the ${SyndicationScenario.Chain} epoch state`
     )
   })
   it("resolves runtime epochs and refuses a missing envelope", async () => {
@@ -172,6 +200,98 @@ describe("syndication scenario accounting", () => {
       SyndicationScenario.Token,
       7
     )
+  })
+  it("reads what the recorded envelope released to its syndications, the row before and after its items", async () => {
+    const ctx = fixtureContext(),
+      key = outputKey<number>("test.releasedEpoch", "released epoch"),
+      // A released 1-lamport yield: erased, its whole amount in `released`.
+      row = jest
+        .spyOn(WireSyndicationTool, "readEnvelope")
+        .mockResolvedValue({ released: "1000000001", yield_total: "1" } as never),
+      items = jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue([])
+    ctx.outputs.set(key, 7)
+    await expect(
+      SyndicationScenario.readSyndicationReleased(ctx, key)
+    ).resolves.toBe(1_000_000_000n)
+    expect(items).toHaveBeenCalledWith(
+      ctx,
+      SyndicationScenario.Chain,
+      SyndicationScenario.Token,
+      7
+    )
+    expect(row).toHaveBeenCalledTimes(2)
+    expect(row.mock.invocationCallOrder[0]).toBeLessThan(
+      items.mock.invocationCallOrder[0]
+    )
+    expect(row.mock.invocationCallOrder[1]).toBeGreaterThan(
+      items.mock.invocationCallOrder[0]
+    )
+  })
+  describe("an envelope whose release moves while its items are read", () => {
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    const heldYield = {
+        kind: "YIELD",
+        remaining: "1"
+      } as SysioContracts.SysioSyndItemRowType,
+      /** An envelope row that released `released` beside `yieldTotal` of yield. */
+      envelopeRow = (released: bigint, yieldTotal: bigint) =>
+        ({ released: String(released), yield_total: String(yieldTotal) }) as never
+
+    it.each([
+      // A crank releases the held 1-lamport yield after the row read: the items no longer hold it.
+      ["a yield released", envelopeRow(1_000_000_000n, 1n), envelopeRow(1_000_000_001n, 1n), []],
+      // A relay's 1-lamport yield arrives after the row read: the items already hold it.
+      ["a yield arriving", envelopeRow(1_000_000_000n, 0n), envelopeRow(1_000_000_000n, 1n), [heldYield]]
+    ])("reads again until it holds still: %s", async (_label, moved, settled, held) => {
+      const ctx = fixtureContext(),
+        key = outputKey<number>("test.movingEpoch", "moving epoch"),
+        row = jest
+          .spyOn(WireSyndicationTool, "readEnvelope")
+          .mockResolvedValueOnce(moved)
+          .mockResolvedValue(settled),
+        items = jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue(held)
+      ctx.outputs.set(key, 7)
+      const result = expect(
+        SyndicationScenario.readSyndicationReleased(ctx, key)
+      ).resolves.toBe(1_000_000_000n)
+      await jest.runAllTimersAsync()
+      await result
+      expect(items).toHaveBeenCalledTimes(2)
+      expect(row).toHaveBeenCalledTimes(4)
+    })
+
+    it("refuses a release that keeps moving for the whole budget", async () => {
+      const ctx = fixtureContext(),
+        key = outputKey<number>("test.restlessEpoch", "restless epoch")
+      let released = 1_000_000_000n
+      jest
+        .spyOn(WireSyndicationTool, "readEnvelope")
+        .mockImplementation(
+          async () => ({ released: String(released++), yield_total: "0" }) as never
+        )
+      jest.spyOn(WireSyndicationTool, "readItems").mockResolvedValue([])
+      ctx.outputs.set(key, 7)
+      const result = expect(
+        SyndicationScenario.readSyndicationReleased(ctx, key)
+      ).rejects.toThrow(
+        `Timed out waiting for: the release of the ${SyndicationScenario.Chain} ${SyndicationScenario.Token} envelope of epoch 7 to stay unchanged`
+      )
+      await jest.runAllTimersAsync()
+      await result
+    })
+  })
+  it("refuses to read the release of a missing envelope", async () => {
+    const ctx = fixtureContext(),
+      key = outputKey<number>("test.missingEpoch", "missing epoch")
+    jest.spyOn(WireSyndicationTool, "readEnvelope").mockResolvedValue(undefined)
+    const items = jest.spyOn(WireSyndicationTool, "readItems")
+    ctx.outputs.set(key, 7)
+    await expect(
+      SyndicationScenario.readSyndicationReleased(ctx, key)
+    ).rejects.toThrow("missing scenario envelope")
+    expect(items).not.toHaveBeenCalled()
   })
   it("restoration uses the captured configuration and never writes if it is missing", async () => {
     const ctx = fixtureContext(),
@@ -469,6 +589,38 @@ describe("decoded syndication intake", () => {
     expect(read.mock.calls.length).toBeGreaterThan(1)
     expect(ctx.outputs.get(epoch)).toBe(intakeEpoch)
     expect(ctx.outputs.get(request)).toBe(intakeRequest)
+  })
+
+  it("adds no traffic while its intake has not reached the depot: the outpost's backlog report drives it", async () => {
+    const ctx = fixtureContext({ clusterPath }),
+      wallet = Keypair.generate(),
+      step = SyndicationScenario.planVerifyIntake(
+        Actor.Sysio,
+        "verify-intake",
+        "verify intake",
+        {},
+        user,
+        intakeAmount,
+        outputKey<number>("test.intake.epoch", "consensus epoch"),
+        outputKey<SysioContracts.SysioBondApproveAction["request_id"]>(
+          "test.intake.request",
+          "bond request"
+        )
+      )
+    jest.spyOn(SolanaFundingTool, "loadKeypair").mockReturnValue(wallet)
+    const states = jest.spyOn(Steps.contracts.sysio.epoch, "readEpochStates"),
+      push = jest.spyOn(Steps.contracts.sysio.epoch, "runNotetraffic").mockResolvedValue(undefined)
+    // The first read finds nothing held; the second finds the intake held and persisted.
+    jest
+      .spyOn(WireSyndicationTool, "readHeldEnvelope")
+      .mockImplementationOnce(async () => undefined)
+      .mockImplementation(async () => {
+        relay(syndication(wallet, intakeAmount, intakeAmount))
+        return heldEnvelope()
+      })
+    await step.runner(ctx, step.input, signal)
+    expect(push).not.toHaveBeenCalled()
+    expect(states).not.toHaveBeenCalled()
   })
 
   it("refuses a custody attestation below its own syndication", async () => {

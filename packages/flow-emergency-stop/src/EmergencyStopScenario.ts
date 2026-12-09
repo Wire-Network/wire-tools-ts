@@ -6,6 +6,7 @@ import {
   AttestationType,
   DebugOutpostEndpointsType,
   DesyndicateLIQ,
+  LIQYield,
   SyndicateLIQ
 } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
@@ -24,7 +25,6 @@ import {
   SyndicationScenario,
   WireSyndicationTool,
   pollUntil,
-  matchesProtoEnum,
   readEnvelopeAttestations,
   verifyStep,
   type ClusterBuild,
@@ -53,6 +53,7 @@ export class EmergencyStopScenario extends SyndicationScenario {
   override readonly defaults: ClusterBuildOptions = {
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,
@@ -399,34 +400,41 @@ export class EmergencyStopScenario extends SyndicationScenario {
       verifyStep(
         Actor.BatchOperator,
         "frozen-epochs-and-buckets",
-        "envelopes keep circulating and bucket levels stay fixed",
-        async ctx => {
-          await pollUntil(
-            "epoch advance under depot cord",
+        "kept due, envelopes keep circulating and bucket levels stay fixed",
+        async (ctx, signal) => {
+          // Nothing is queued to Solana under the cord: keep-due traffic keeps it due until it
+          // advances and the depot accepts the outpost's answer.
+          const readAudit = async () => {
+            const audit = await ctx.wire
+              .getSysioContract(SysioContractName.msgch)
+              .tables.envlog.query({ limit: SyndicationScenario.QueryLimit })
+            Assert.ok(!audit.more)
+            return audit.rows
+          }
+          await Steps.epochAdvance.pollUntilKeepingDue(
+            ctx,
+            [SyndicationScenario.Chain],
+            "epoch advance and an accepted Solana envelope under depot cord",
             async () =>
               (await SyndicationScenario.readEpoch(ctx)) >
-              ctx.outputs.assert(Constants.FreezeEpoch),
+                ctx.outputs.assert(Constants.FreezeEpoch) &&
+              EmergencyStopSteps.hasSolanaEnvelopeSince(
+                await readAudit(),
+                ctx.outputs.assert(Constants.EnvelopeLogId)
+              ),
             ProtocolTiming.SingleHopBudgetMs,
-            SyndicationScenario.PollMs
+            SyndicationScenario.PollMs,
+            signal
           )
           const { rows, more } = await ctx.wire
             .getSysioContract(SysioContractName.synd)
             .tables.buckets.query({ limit: SyndicationScenario.QueryLimit })
           Assert.ok(!more)
           Assert.deepStrictEqual(rows, ctx.outputs.assert(Constants.Buckets))
-          const audit = await ctx.wire
-            .getSysioContract(SysioContractName.msgch)
-            .tables.envlog.query({ limit: SyndicationScenario.QueryLimit })
-          Assert.ok(!audit.more)
           Assert.ok(
-            audit.rows.some(
-              row =>
-                BigInt(row.id) > ctx.outputs.assert(Constants.EnvelopeLogId) &&
-                matchesProtoEnum(
-                  row.endpoints.start.kind,
-                  SysioContracts.SysioMsgchChainkind,
-                  SysioContracts.SysioMsgchChainkind.CHAIN_KIND_SVM
-                )
+            EmergencyStopSteps.hasSolanaEnvelopeSince(
+              await readAudit(),
+              ctx.outputs.assert(Constants.EnvelopeLogId)
             ),
             "msgch accepted no new Solana envelope while pulled"
           )
@@ -541,9 +549,9 @@ export class EmergencyStopScenario extends SyndicationScenario {
         "held principal released and payout not repeated",
         async ctx => {
           Assert.strictEqual(
-            BigInt(
-              (await SyndicationScenario.readEnvelope(ctx, Constants.HeldEpoch))
-                .released
+            await SyndicationScenario.readSyndicationReleased(
+              ctx,
+              Constants.HeldEpoch
             ),
             Constants.HeldAmount
           )
@@ -639,23 +647,48 @@ export class EmergencyStopScenario extends SyndicationScenario {
             "Complete mismatch evidence at automatic pull",
             { mismatches: rows }
           )
+          // The probe syndication found the shortfall and pulled the cord, whose
+          // reason names its sequence. `sysio.synd` keeps one mismatch row per
+          // chain and token and replaces it with each later shortfall report, so
+          // a yield report the outpost sent after the syndication may hold it.
+          Assert.ok(cord.pulled)
+          Assert.strictEqual(
+            cord.reason,
+            `custody shortfall ${SyndicationScenario.Chain} ${SyndicationScenario.Token} seq ${message.sequence}`
+          )
           const matchingRows = rows.filter(
-            row =>
-              row.chain_code === SyndicationScenario.Chain &&
-              BigInt(row.sequence) === message.sequence
+            row => row.chain_code === SyndicationScenario.Chain
           )
           Assert.strictEqual(matchingRows.length, 1)
           const mismatch = matchingRows[0]
-          EmergencyStopSteps.assertProbeMismatchIdentity(
-            mismatch,
-            ctx.outputs.assert(Constants.ProbeEpoch)
-          )
-          Assert.strictEqual(BigInt(mismatch.sequence), message.sequence)
-          Assert.strictEqual(BigInt(mismatch.reported), message.totalSyndicated)
-          // `reported` is the pool custody AT the syndication. The permissionless
-          // per-epoch `report_liq_yield` crank may claim pool rewards into the
-          // ATA afterwards, so tie the snapshot to the live balance through
-          // every later custody change, each of which must be that crank.
+          if (BigInt(mismatch.sequence) === message.sequence) {
+            EmergencyStopSteps.assertProbeMismatchIdentity(
+              mismatch,
+              ctx.outputs.assert(Constants.ProbeEpoch)
+            )
+            Assert.strictEqual(BigInt(mismatch.reported), message.totalSyndicated)
+          } else {
+            Assert.ok(BigInt(mismatch.sequence) > message.sequence)
+            const report = await EmergencyStopSteps.awaitYieldReport(
+              async () =>
+                (
+                  await readEnvelopeAttestations(
+                    oppDebuggingPath(ctx.config.clusterPath),
+                    DebugOutpostEndpointsType.OUTPOST_SOLANA_DEPOT,
+                    AttestationType.LIQ_YIELD
+                  )
+                ).map(bytes => LIQYield.fromBinary(bytes)),
+              BigInt(mismatch.sequence),
+              ProtocolTiming.SingleHopBudgetMs,
+              SyndicationScenario.PollMs
+            )
+            EmergencyStopSteps.assertYieldReportMismatch(mismatch, report)
+          }
+          // The syndication reported the pool custody AT the syndication. The
+          // permissionless per-epoch `report_liq_yield` crank may claim pool
+          // rewards into the ATA afterwards, so tie the snapshot to the live
+          // balance through every later custody change, each of which must be
+          // that crank.
           const custody = await SolanaLiqSyndicationTool.readSyndicationCustody(
             ctx,
             message.sequence
@@ -664,7 +697,7 @@ export class EmergencyStopScenario extends SyndicationScenario {
             "Pool custody at and after the shortfall syndication",
             { custody }
           )
-          Assert.strictEqual(BigInt(mismatch.reported), custody.syndication.after)
+          Assert.strictEqual(message.totalSyndicated, custody.syndication.after)
           const liveCustody = custody.laterChanges.reduce((previous, change) => {
             Assert.ok(
               change.onlyYieldClaims,
@@ -689,11 +722,6 @@ export class EmergencyStopScenario extends SyndicationScenario {
           Assert.ok(
             BigInt(mismatch.expected) > BigInt(mismatch.reported),
             "reported custody must be below outstanding"
-          )
-          Assert.ok(cord.pulled)
-          Assert.strictEqual(
-            cord.reason,
-            `custody shortfall ${SyndicationScenario.Chain} ${SyndicationScenario.Token} seq ${mismatch.sequence}`
           )
           ctx.outputs.set(Constants.Mismatches, rows)
         }
@@ -742,6 +770,8 @@ export class EmergencyStopScenario extends SyndicationScenario {
             )
           Assert.ok(message, "missing post-repair syndication attestation")
           ctx.outputs.set(Constants.RecoverySequence, message.sequence)
+          // Traffic: the post-repair syndication already circulated, with the pre-repair messages
+          // ahead of it; the relays report any still queued as the outpost's backlog.
           await pollUntil(
             "depot cursor reaches post-repair Solana sequence",
             async () => {
@@ -1313,7 +1343,7 @@ export class EmergencyStopScenario extends SyndicationScenario {
       verifyStep(
         Actor.User,
         "ethereum-paid",
-        "successful receipt transfers the exact payout from the pool to the holder",
+        "successful receipt verifies the nominal payout and share-rounded pool debit",
         async ctx => {
           const holder = EmergencyStopScenario.ethereumAddress(ctx),
             payment = await EthereumSyndicationTool.readDesyndicationPayment(
@@ -1333,8 +1363,7 @@ export class EmergencyStopScenario extends SyndicationScenario {
             ethers.getAddress(payment.recipient),
             ethers.getAddress(holder)
           )
-          // The receipt proves the transfer at any transaction index, without
-          // reconstructing a rebasing balance from the previous block's state.
+          // Receipt verification prices the transfer at the payment transaction's share rate.
           const paid = await EthereumSyndicationTool.readLiqEthBalance(
             ctx,
             holder

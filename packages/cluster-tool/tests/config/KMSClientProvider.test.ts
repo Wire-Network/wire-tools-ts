@@ -48,7 +48,19 @@ jest.mock("@aws-sdk/client-kms", () => ({
     .mockImplementation((input: unknown) => ({ kind: "CreateAlias", input })),
   SignCommand: jest
     .fn()
-    .mockImplementation((input: unknown) => ({ kind: "Sign", input }))
+    .mockImplementation((input: unknown) => ({ kind: "Sign", input })),
+  GetKeyPolicyCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "GetKeyPolicy", input })),
+  DescribeKeyCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "DescribeKey", input })),
+  ListKeyPoliciesCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "ListKeyPolicies", input })),
+  ListGrantsCommand: jest
+    .fn()
+    .mockImplementation((input: unknown) => ({ kind: "ListGrants", input }))
 }))
 
 /** One captured command: its kind + the input its constructor received. */
@@ -624,6 +636,349 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     })
   })
 
+  describe("delegateKeyPolicy", () => {
+    /** The account the key belongs to. */
+    const KeyAccount = { partition: "aws", accountId: "111111111111" }
+    /** The governance admin role, in the key's account. */
+    const AdminArn = "arn:aws:iam::111111111111:role/wire-governance-admin"
+    /** The panic key's signer, in a third account. */
+    const SignerArn = "arn:aws:iam::333333333333:role/wire-panic-signer"
+
+    it("lets the key's account only read the key, its policies and grants and bind its alias, the admin alone administer it and the signer alone sign — the signer in another account", () => {
+      expect(
+        JSON.parse(KMSClientProvider.delegateKeyPolicy(KeyAccount, AdminArn, SignerArn))
+      ).toEqual({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Sid: "KeyAccountReadsTheKey",
+            Effect: "Allow",
+            Principal: { AWS: "arn:aws:iam::111111111111:root" },
+            Action: [
+              "kms:DescribeKey",
+              "kms:GetPublicKey",
+              "kms:GetKeyPolicy",
+              "kms:ListKeyPolicies",
+              "kms:ListGrants",
+              "kms:CreateAlias"
+            ],
+            Resource: "*"
+          },
+          {
+            Sid: "AdminAdministersTheKey",
+            Effect: "Allow",
+            Principal: { AWS: AdminArn },
+            Action: [...KMSClientProvider.KeyAdministrationActions],
+            Resource: "*"
+          },
+          {
+            Sid: "SignerSigns",
+            Effect: "Allow",
+            Principal: { AWS: SignerArn },
+            Action: ["kms:Sign", "kms:GetPublicKey", "kms:DescribeKey"],
+            Resource: "*"
+          }
+        ]
+      })
+    })
+
+    it("never lets the key's account or the admin sign, grant or change the policy through the account", () => {
+      expect(KMSClientProvider.KeyAccountActions).not.toContain("kms:Sign")
+      expect(KMSClientProvider.KeyAccountActions).not.toContain("kms:PutKeyPolicy")
+      expect(KMSClientProvider.KeyAccountActions).not.toContain("kms:CreateGrant")
+      expect(KMSClientProvider.KeyAdministrationActions).not.toContain("kms:Sign")
+      expect(KMSClientProvider.KeyAdministrationActions).not.toContain("kms:CreateGrant")
+    })
+
+    it("keeps the key account's partition", () => {
+      const policy = JSON.parse(
+        KMSClientProvider.delegateKeyPolicy(
+          { partition: "aws-us-gov", accountId: "111111111111" },
+          "arn:aws-us-gov:iam::111111111111:user/admin",
+          "arn:aws-us-gov:iam::333333333333:user/judge"
+        )
+      )
+      expect(policy.Statement[0].Principal).toEqual({
+        AWS: "arn:aws-us-gov:iam::111111111111:root"
+      })
+    })
+
+    it.each([
+      ["an admin in another account", "arn:aws:iam::222222222222:role/wire-governance-admin", /is in aws account 222222222222, but the delegate key belongs to aws account 111111111111: KMS refuses PutKeyPolicy across accounts/],
+      ["an admin in another partition", "arn:aws-us-gov:iam::111111111111:role/wire-governance-admin", /is in aws-us-gov account 111111111111/]
+    ])("refuses %s", (_case, adminArn, refusal) => {
+      expect(() =>
+        KMSClientProvider.delegateKeyPolicy(KeyAccount, adminArn, SignerArn)
+      ).toThrow(refusal)
+    })
+
+    it.each([
+      ["an admin that is an account root", "arn:aws:iam::111111111111:root", SignerArn],
+      ["a signer that is an account root", AdminArn, "arn:aws:iam::333333333333:root"],
+      ["a signer that is no ARN", AdminArn, "wire-panic-signer"]
+    ])("refuses %s", (_case, adminArn, signerArn) => {
+      expect(() =>
+        KMSClientProvider.delegateKeyPolicy(KeyAccount, adminArn, signerArn)
+      ).toThrow(/is not an IAM role or user ARN/)
+    })
+  })
+
+  describe("isSameKeyPolicy", () => {
+    /** The principal of a parsed policy statement. */
+    interface PolicyPrincipal {
+      AWS: string | string[]
+    }
+
+    /** The members of a parsed policy statement the case rewrites. */
+    interface PolicyStatement {
+      Action: string[]
+      Principal: PolicyPrincipal
+    }
+
+    const policy = KMSClientProvider.delegateKeyPolicy(
+      { partition: "aws", accountId: "111111111111" },
+      "arn:aws:iam::111111111111:role/admin",
+      "arn:aws:iam::333333333333:role/signer"
+    )
+
+    it("ignores statement order, action order and a single value spelled without its array", () => {
+      const document = JSON.parse(policy)
+      document.Statement.reverse()
+      document.Statement.forEach((statement: PolicyStatement) => {
+        statement.Action.reverse()
+        statement.Principal.AWS = [statement.Principal.AWS as string]
+      })
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(document, null, 2), policy)).toBe(true)
+    })
+
+    it("ignores the order of the members inside a statement, which would otherwise move it", () => {
+      const document = JSON.parse(policy)
+      // Rewrite every statement with its members in reverse order, keeping their values.
+      document.Statement = document.Statement.map((statement: Record<string, unknown>) =>
+        Object.fromEntries(Object.entries(statement).reverse())
+      )
+      document.Statement.reverse()
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(document), policy)).toBe(true)
+      expect(
+        KMSClientProvider.isSameKeyPolicy(
+          JSON.stringify(Object.fromEntries(Object.entries(document).reverse())),
+          policy
+        )
+      ).toBe(true)
+    })
+
+    it("tells apart a policy that grants kms:Sign to another principal, or adds a statement", () => {
+      const another = JSON.parse(policy),
+        extra = JSON.parse(policy)
+      another.Statement[2].Principal.AWS = "arn:aws:iam::444444444444:role/someone"
+      extra.Statement.push({
+        Sid: "Everyone",
+        Effect: "Allow",
+        Principal: { AWS: "arn:aws:iam::111111111111:root" },
+        Action: "kms:Sign",
+        Resource: "*"
+      })
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(another), policy)).toBe(false)
+      expect(KMSClientProvider.isSameKeyPolicy(JSON.stringify(extra), policy)).toBe(false)
+    })
+  })
+
+  describe("arnAccountOf", () => {
+    it("reads a key ARN's partition and account", () => {
+      expect(KMSClientProvider.arnAccountOf(MultiRegionKeyArn)).toEqual({
+        partition: MultiRegionKeyArn.split(":")[1],
+        accountId: MultiRegionKeyArn.split(":")[4]
+      })
+    })
+
+    it("reads an IAM role ARN's partition and account", () => {
+      expect(
+        KMSClientProvider.arnAccountOf("arn:aws-us-gov:iam::210987654321:role/wire-admin")
+      ).toEqual({ partition: "aws-us-gov", accountId: "210987654321" })
+    })
+
+    it("refuses a value that is no ARN", () => {
+      expect(() => KMSClientProvider.arnAccountOf("mrk-1234")).toThrow(/is not an ARN/)
+    })
+  })
+
+  describe("relatedKeys", () => {
+    /** A key ARN in `region` with key id `keyId`. */
+    const keyArn = (region: string, keyId: string) =>
+      `arn:aws:kms:${region}:123456789012:key/${keyId}`
+    /** A primary in `Region` and its replica in eu-west-1. */
+    const primary = { Arn: keyArn(Region, "mrk-1"), Region },
+      replica = { Arn: keyArn("eu-west-1", "mrk-1"), Region: "eu-west-1" }
+
+    /** A key as a `MultiRegionConfiguration` names it. */
+    interface KeyReference {
+      Arn: string
+      Region: string
+    }
+
+    /** The `DescribeKey` answer for a multi-Region key. */
+    function described(
+      key: KeyReference,
+      type: string,
+      primaryKey: KeyReference,
+      replicaKeys: KeyReference[],
+      origin = "AWS_KMS"
+    ) {
+      return {
+        KeyMetadata: {
+          Arn: key.Arn,
+          Origin: origin,
+          MultiRegion: true,
+          MultiRegionConfiguration: {
+            MultiRegionKeyType: type,
+            PrimaryKey: primaryKey,
+            ReplicaKeys: replicaKeys
+          }
+        }
+      }
+    }
+
+    it("is the key alone for a single-Region key, with its origin", async () => {
+      mockSend.mockResolvedValueOnce({
+        KeyMetadata: { Arn: keyArn(Region, "1234"), Origin: "EXTERNAL", MultiRegion: false }
+      })
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toEqual([
+        { arn: keyArn(Region, "1234"), region: Region, origin: "EXTERNAL", generatedInKMS: false }
+      ])
+      expect(sentCommands()).toEqual([{ kind: "DescribeKey", input: { KeyId: AliasName } }])
+    })
+
+    it("from a primary, describes each replica it lists and requires each to name it", async () => {
+      mockSend
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [replica]))
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toEqual([
+        { arn: primary.Arn, region: Region, origin: "AWS_KMS", generatedInKMS: true },
+        { arn: replica.Arn, region: "eu-west-1", origin: "AWS_KMS", generatedInKMS: true }
+      ])
+      expect(sentCommands()[1]).toEqual({ kind: "DescribeKey", input: { KeyId: replica.Arn } })
+    })
+
+    it("from a replica, describes its primary and keeps the replica itself in the family", async () => {
+      mockSend
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [replica]))
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
+      await expect(KMSClientProvider.relatedKeys("eu-west-1", AliasName)).resolves.toEqual([
+        { arn: primary.Arn, region: Region, origin: "AWS_KMS", generatedInKMS: true },
+        { arn: replica.Arn, region: "eu-west-1", origin: "AWS_KMS", generatedInKMS: true }
+      ])
+      // The replica's own description is reused, never fetched twice.
+      expect(sentCommands().map(command => command.input.KeyId)).toEqual([AliasName, primary.Arn])
+    })
+
+    it("fails when the primary's description does not list the replica the alias names", async () => {
+      mockSend
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [replica]))
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, []))
+      await expect(KMSClientProvider.relatedKeys("eu-west-1", AliasName)).rejects.toThrow(
+        `replica ${replica.Arn} in eu-west-1 names primary ${primary.Arn} in ${Region}, whose description does not list it among its replicas (none) — the descriptions disagree`
+      )
+    })
+
+    it("fails when a listed replica names another primary", async () => {
+      const other = { Arn: keyArn("ap-south-1", "mrk-9"), Region: "ap-south-1" }
+      mockSend
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica]))
+        .mockResolvedValueOnce(described(replica, "REPLICA", other, [replica]))
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).rejects.toThrow(
+        `lists replica ${replica.Arn} in eu-west-1, which describes itself as a REPLICA key of primary ${other.Arn} — the descriptions disagree`
+      )
+    })
+
+    it.each([
+      ["the alias's own replica", "eu-west-1", true],
+      ["another replica", Region, false]
+    ])("fails when %s lists a sibling its primary does not, in any order", async (_case, aliasRegion, aliasOnReplica) => {
+      const sibling = { Arn: keyArn("ap-south-1", "mrk-1"), Region: "ap-south-1" },
+        replicaDescription = described(replica, "REPLICA", primary, [sibling, replica]),
+        primaryDescription = described(primary, "PRIMARY", primary, [replica])
+      if (aliasOnReplica) {
+        mockSend.mockResolvedValueOnce(replicaDescription).mockResolvedValueOnce(primaryDescription)
+      } else {
+        mockSend.mockResolvedValueOnce(primaryDescription).mockResolvedValueOnce(replicaDescription)
+      }
+      await expect(KMSClientProvider.relatedKeys(aliasRegion, AliasName)).rejects.toThrow(
+        `replica ${replica.Arn} in eu-west-1 lists replicas (${sibling.Arn} in ap-south-1, ${replica.Arn} in eu-west-1), but its primary ${primary.Arn} in ${Region} lists (${replica.Arn} in eu-west-1) — the descriptions disagree`
+      )
+    })
+
+    it("accepts a replica that lists the same replica set in another order", async () => {
+      const sibling = { Arn: keyArn("ap-south-1", "mrk-1"), Region: "ap-south-1" }
+      mockSend
+        .mockResolvedValueOnce(described(primary, "PRIMARY", primary, [replica, sibling]))
+        .mockResolvedValueOnce(described(replica, "REPLICA", primary, [sibling, replica]))
+        .mockResolvedValueOnce(described(sibling, "REPLICA", primary, [replica, sibling]))
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).resolves.toHaveLength(3)
+    })
+
+    it("fails when a multi-Region key is described without its configuration", async () => {
+      mockSend.mockResolvedValueOnce({
+        KeyMetadata: { Arn: primary.Arn, Origin: "AWS_KMS", MultiRegion: true }
+      })
+      await expect(KMSClientProvider.relatedKeys(Region, AliasName)).rejects.toThrow(
+        "is not described as a multi-Region key with its configuration"
+      )
+    })
+  })
+
+  describe("a denied verification read", () => {
+    it.each([
+      ["kms:DescribeKey", () => KMSClientProvider.relatedKeys(Region, MultiRegionKeyArn)],
+      ["kms:GetKeyPolicy", () => KMSClientProvider.getKeyPolicy(Region, MultiRegionKeyArn)],
+      ["kms:ListKeyPolicies", () => KMSClientProvider.listKeyPolicyNames(Region, MultiRegionKeyArn)],
+      ["kms:ListGrants", () => KMSClientProvider.listGrantIds(Region, MultiRegionKeyArn)]
+    ])("names %s, the key and the region, keeping AWS's refusal as the cause", async (action, read) => {
+      const denial = Object.assign(new Error("not authorized to perform this operation"), {
+        name: "AccessDeniedException"
+      })
+      mockSend.mockRejectedValueOnce(denial)
+      const result = read()
+      await expect(result).rejects.toThrow(
+        `${action} on ${MultiRegionKeyArn} in ${Region} was denied`
+      )
+      await expect(result).rejects.toHaveProperty("cause", denial)
+    })
+
+    it("passes any other failure through as it is", async () => {
+      const throttled = Object.assign(new Error("rate exceeded"), { name: "ThrottlingException" })
+      mockSend.mockRejectedValueOnce(throttled)
+      await expect(KMSClientProvider.listGrantIds(Region, MultiRegionKeyArn)).rejects.toBe(throttled)
+    })
+  })
+
+  describe("listKeyPolicyNames / listGrantIds", () => {
+    it("list a key's policy names and grant ids, and whether KMS cut either short", async () => {
+      mockSend
+        .mockResolvedValueOnce({ PolicyNames: ["default"], Truncated: false })
+        .mockResolvedValueOnce({ Grants: [{ GrantId: "g-1" }], Truncated: true })
+      await expect(
+        KMSClientProvider.listKeyPolicyNames(Region, MultiRegionKeyArn)
+      ).resolves.toEqual({ items: ["default"], truncated: false })
+      await expect(
+        KMSClientProvider.listGrantIds(Region, MultiRegionKeyArn)
+      ).resolves.toEqual({ items: ["g-1"], truncated: true })
+      expect(sentCommands()).toEqual([
+        { kind: "ListKeyPolicies", input: { KeyId: MultiRegionKeyArn } },
+        { kind: "ListGrants", input: { KeyId: MultiRegionKeyArn } }
+      ])
+    })
+  })
+
+  describe("getKeyPolicy", () => {
+    it("reads the key's default policy by its ARN", async () => {
+      mockSend.mockResolvedValueOnce({ Policy: "{}" })
+      await expect(KMSClientProvider.getKeyPolicy(Region, MultiRegionKeyArn)).resolves.toBe("{}")
+      expect(sentCommands()).toEqual([
+        { kind: "GetKeyPolicy", input: { KeyId: MultiRegionKeyArn, PolicyName: "default" } }
+      ])
+    })
+  })
+
   describe("createKey", () => {
     /** The console appender's `append`, spied so the orphan line `createKey` logs is observable (and never printed). */
     let consoleAppend: jest.SpyInstance
@@ -687,6 +1042,28 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       ])
       // No `Tags` key at all when none were supplied.
       expect(sentCommands()[0].input).not.toHaveProperty("Tags")
+    })
+
+    it("passes a key policy to CreateKey when given, and none otherwise", async () => {
+      const wallet = ethers.Wallet.createRandom(),
+        policy = KMSClientProvider.delegateKeyPolicy(
+          { partition: "aws", accountId: "123456789012" },
+          "arn:aws:iam::123456789012:role/wire-governance-admin",
+          "arn:aws:iam::123456789012:role/wire-judge-signer"
+        )
+      answerCreation(wallet)
+      await KMSClientProvider.createKey(Region, AliasName, KeyType.K1, "bond.judge owner and active", [], policy)
+      // The caller is deliberately not the key's administrator, so the lockout check is bypassed.
+      expect(sentCommands()[0].input).toMatchObject({
+        Policy: policy,
+        BypassPolicyLockoutSafetyCheck: true
+      })
+      mockSend.mockReset()
+      answerCreation(wallet)
+      await KMSClientProvider.createKey(Region, AliasName, KeyType.K1, "batchop.a K1")
+      const plain = sentCommands().find(command => command.kind === "CreateKey").input
+      expect(plain).not.toHaveProperty("Policy")
+      expect(plain).not.toHaveProperty("BypassPolicyLockoutSafetyCheck")
     })
 
     it("creates an ECC_NIST_EDWARDS25519 SIGN_VERIFY multi-Region key for an ED key and reads back its 32-byte point", async () => {
