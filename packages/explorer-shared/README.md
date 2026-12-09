@@ -299,6 +299,31 @@ network profile rather than a cluster directory.
   `StakingBalanceRecordReason` and a `StakingBalanceRecordOutcome`. The validators and
   operators views run the same pass without snapshots after a successful beacon read,
   logging a failure and going on. `ExplorerRenderer.balances` prints a run.
+- **Flows of funds.** `StakingInspector.flows()` returns `StakingFlows` (`LiqEthFlows`):
+  coming in, the deposit reserve and the keys it can fund now, the stake buffer and the
+  deposits on their way to the beacon chain with their queue places; going out, top-ups
+  (`StakingTopUpState`), exit requests, validators leaving (`StakingExitKind`), ETH
+  received and not yet swept, and the withdrawal requests (`StakingWithdrawalState`) with
+  the ETH that covers them. `ExplorerRenderer.flows` prints them.
+- **Yield rounds.** `StakingInspector.rounds({ last, allEarnings })` returns a
+  `StakingRound.List` (`LiqEthRounds`): each round's reports (disproved ones flagged),
+  winner, yield (V3's `YieldApplied` gain less loss, else the token's index event), index,
+  period and stake, the open round last. `LiqEthRounds.readClock` maps targets to slots
+  from StakingModule's `GENESIS_TIME` / `SECONDS_PER_SLOT` / `SLOTS_PER_EPOCH`. A round's
+  `StakingRound.Earnings` per validator come from the balance store at its two targets
+  (`StakingEarningsBasis.recorded`, or `deposit` for a validator activated in it): change,
+  top-ups, withdrawals (a full exit's balance at its withdrawable epoch included) and
+  earned; `oracle` carries the winning report's change only where it differs, read from
+  V3's `YieldRevealed` or V2's `yieldReveal` call (`readReveal`). `ExplorerRenderer.rounds`
+  prints a rounds table and each listed round's earnings.
+- **Yield.** `StakingInspector.yield()` returns `StakingYield` (`LiqEthYield`): the
+  validators' yield over every finalized round and its average a round, the holders'
+  index, DepositManager's configured subsidy rate (or why it was not read), and one
+  `StakingYield.Window` per `StakingYieldWindow` (the last round, 7 and 30 days, since the
+  start): the rounds in it, their yield, the validators' rate on their stake
+  (`LiqEthYield.annualRate` over stake × period), the holders' rate from their index
+  (`indexAt`), the value shifted to the holders (`ValueShiftedFrom`) and the deposit fees.
+  `ExplorerRenderer.yieldOf` prints it.
 
 ## Development
 

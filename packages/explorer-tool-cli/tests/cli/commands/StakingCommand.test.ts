@@ -6,7 +6,7 @@ import { createFakeInspector, createTestContext } from "../../common/fixtures.js
 describe("StakingCommand", () => {
   it("names each view by itself", () => {
     expect(Object.entries(StakingCommand).every(([key, value]) => key === value)).toBe(true)
-    expect(Object.values(StakingCommand)).toEqual(["validators", "operators", "capture", "record"])
+    expect(Object.values(StakingCommand)).toEqual(["validators", "operators", "flows", "rounds", "yield", "capture", "record"])
   })
 
   it("is the staking group, which requires one of its views", () => {
@@ -29,6 +29,9 @@ describe("StakingCommand", () => {
     expect(registered.map(module => module.command)).toEqual([
       StakingCommand.validators,
       StakingCommand.operators,
+      StakingCommand.flows,
+      StakingCommand.rounds,
+      StakingCommand.yield,
       StakingCommand.capture,
       StakingCommand.record
     ])

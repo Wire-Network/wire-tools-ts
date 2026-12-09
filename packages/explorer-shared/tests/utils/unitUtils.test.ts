@@ -35,4 +35,22 @@ describe("unitUtils", () => {
       expect(() => unitUtils.formatPercent(1n, 0n)).toThrow(RangeError)
     })
   })
+
+  describe("formatFraction", () => {
+    it("prints a fraction as a percentage, rounded half away from zero", () => {
+      expect(unitUtils.formatFraction(0.025099)).toBe("2.51%")
+      expect(unitUtils.formatFraction(0.0261, 1)).toBe("2.6%")
+      expect(unitUtils.formatFraction(-0.00125)).toBe("-0.13%")
+      expect(unitUtils.formatFraction(0)).toBe("0.00%")
+    })
+  })
+
+  describe("formatDecimal", () => {
+    it("prints a fixed-point number rounded to the decimals asked for, at most its own", () => {
+      expect(unitUtils.formatDecimal(1_002_839_973_199_599_462_740_457_358n, 27, 9)).toBe("1.002839973")
+      expect(unitUtils.formatDecimal(1_002_839_973_500_000_000_000_000_000n, 27, 9)).toBe("1.002839974")
+      expect(unitUtils.formatDecimal(-25n, 1, 3)).toBe("-2.5")
+      expect(unitUtils.formatDecimal(5n, 0)).toBe("5")
+    })
+  })
 })

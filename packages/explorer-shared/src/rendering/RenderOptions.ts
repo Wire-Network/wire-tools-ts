@@ -4,8 +4,11 @@ import type {
   DecodedTransaction,
   OppTrace,
   StakingBalanceRecord,
+  StakingFlows,
+  StakingRound,
   StakingOperator,
-  StakingValidator
+  StakingValidator,
+  StakingYield
 } from "../model/index.js"
 import type { LiqEthCapture } from "../staking/index.js"
 import type { OutputFormat } from "./OutputFormat.js"
@@ -92,4 +95,28 @@ export interface ExplorerRendererBackend {
    * @returns The text.
    */
   balances(list: StakingBalanceRecord.List, config: RenderConfig): string
+  /**
+   * Render a pool's flows of funds.
+   *
+   * @param flows - Funds coming in and going out, and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  flows(flows: StakingFlows, config: RenderConfig): string
+  /**
+   * Render a pool's yield rounds.
+   *
+   * @param list - The rounds, and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  rounds(list: StakingRound.List, config: RenderConfig): string
+  /**
+   * Render a pool's yield.
+   *
+   * @param yieldRead - The totals and each window's rates, and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  yield(yieldRead: StakingYield, config: RenderConfig): string
 }

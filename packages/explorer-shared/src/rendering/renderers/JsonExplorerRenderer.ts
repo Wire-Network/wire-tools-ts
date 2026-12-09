@@ -6,6 +6,9 @@ import type {
   DecodedTransaction,
   OppTrace,
   StakingBalanceRecord,
+  StakingFlows,
+  StakingRound,
+  StakingYield,
   StakingOperator,
   StakingValidator
 } from "../../model/index.js"
@@ -72,6 +75,27 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
 
   balances(list: StakingBalanceRecord.List, config: RenderConfig): string {
     return stringify({ ...list, chain: ChainKind[list.chain] }, config)
+  },
+
+  flows(flows: StakingFlows, config: RenderConfig): string {
+    const named = (validators: StakingValidator[]) => validators.map(validator => ({ ...validator, chain: ChainKind[validator.chain] }))
+    return stringify(
+      {
+        ...flows,
+        chain: ChainKind[flows.chain],
+        incoming: { ...flows.incoming, inFlight: named(flows.incoming.inFlight) },
+        outgoing: { ...flows.outgoing, exiting: named(flows.outgoing.exiting) }
+      },
+      config
+    )
+  },
+
+  rounds(list: StakingRound.List, config: RenderConfig): string {
+    return stringify({ ...list, chain: ChainKind[list.chain] }, config)
+  },
+
+  yield(yieldRead: StakingYield, config: RenderConfig): string {
+    return stringify({ ...yieldRead, chain: ChainKind[yieldRead.chain] }, config)
   }
 }
 

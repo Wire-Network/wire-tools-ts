@@ -7,6 +7,9 @@ import type {
   DecodedTransaction,
   OppTrace,
   StakingBalanceRecord,
+  StakingFlows,
+  StakingRound,
+  StakingYield,
   StakingOperator,
   StakingValidator
 } from "../model/index.js"
@@ -133,6 +136,42 @@ export namespace ExplorerRenderer {
    */
   export function balances(format: OutputFormat, list: StakingBalanceRecord.List, options: RenderOptions = {}): string {
     return backendFor(format).balances(list, resolve(options))
+  }
+
+  /**
+   * Render a pool's flows of funds (`wex staking flows`).
+   *
+   * @param format - Text (labelled amounts and tables) or JSON.
+   * @param flows - Funds coming in and going out, and where they were read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered flows.
+   */
+  export function flows(format: OutputFormat, flows: StakingFlows, options: RenderOptions = {}): string {
+    return backendFor(format).flows(flows, resolve(options))
+  }
+
+  /**
+   * Render a pool's yield rounds (`wex staking rounds`).
+   *
+   * @param format - Text (a rounds table, then each listed round's earnings table) or JSON.
+   * @param list - The rounds, and where they were read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered rounds.
+   */
+  export function rounds(format: OutputFormat, list: StakingRound.List, options: RenderOptions = {}): string {
+    return backendFor(format).rounds(list, resolve(options))
+  }
+
+  /**
+   * Render a pool's yield (`wex staking yield`).
+   *
+   * @param format - Text (the totals, then a table of the windows' rates) or JSON.
+   * @param yieldRead - The totals and each window's rates, and where they were read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered yield.
+   */
+  export function yieldOf(format: OutputFormat, yieldRead: StakingYield, options: RenderOptions = {}): string {
+    return backendFor(format).yield(yieldRead, resolve(options))
   }
 
   /** Options over their defaults. */

@@ -10,8 +10,11 @@ import { AddressBook } from "../interfaces/index.js"
 import type {
   ContractReference,
   StakingBalanceRecord,
+  StakingFlows,
   StakingOperator,
+  StakingRound,
   StakingValidator,
+  StakingYield,
   StakingValidatorStage
 } from "../model/index.js"
 import type { ContractRegistry } from "../platform/index.js"
@@ -32,9 +35,18 @@ export interface StakingOperatorsOptions {
   canAddOnly?: boolean
 }
 
+/** Which yield rounds a rounds view lists. */
+export interface StakingRoundsOptions {
+  /** How many of the latest rounds (default {@link LiqEthRounds.DefaultLast}). */
+  last?: number
+  /** Every listed round's earnings, not only the latest finalized one's. */
+  allEarnings?: boolean
+}
+
 /**
- * The staking views of one chain's pool: its validators and its operators, read
- * at one block, and the recording of its validators' balances. One facade over
+ * The staking views of one chain's pool: its validators, its operators, its
+ * flows of funds, its yield rounds and its yield, read at one block, and the recording of its validators'
+ * balances. One facade over
  * a private backend per chain; only Ethereum's (liqETH) exists — Solana's
  * answers that it is not supported yet.
  */
@@ -57,6 +69,33 @@ export interface StakingInspector {
    * @returns The operators, with where they were read.
    */
   operators(options?: StakingOperatorsOptions): Promise<StakingOperator.List>
+
+  /**
+   * Funds coming into the pool and going out of it: what waits to be staked,
+   * deposits on their way to the consensus layer, top-ups, exits, ETH received
+   * back, and the users' withdrawal requests.
+   *
+   * @returns The flows, with where they were read.
+   */
+  flows(): Promise<StakingFlows>
+  /**
+   * The pool's latest yield rounds: the reports submitted, the winner, the
+   * yield applied and the holders' index, and what each validator earned
+   * between the previous round's target and the round's.
+   *
+   * @param options - Which rounds, and whose earnings.
+   * @returns The rounds, with where they were read.
+   */
+  rounds(options?: StakingRoundsOptions): Promise<StakingRound.List>
+  /**
+   * The pool's yield: the validators' yield over every finalized round, and
+   * the annual rates over the last round, 7 days, 30 days and since the
+   * start — the validators' rate on their stake, and the holders' rate from
+   * their index, beside the value shifted to them and the deposit fees.
+   *
+   * @returns The yield, with where it was read.
+   */
+  yield(): Promise<StakingYield>
 
   /**
    * Record the validators' balances beacon nodes still serve, and import the

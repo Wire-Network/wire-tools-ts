@@ -1,6 +1,6 @@
 import type { ChainKind } from "@wireio/opp-typescript-models"
 
-import type { DecodedArgument } from "./DecodedValue.js"
+import type { DecodedArgument, DecodedValue } from "./DecodedValue.js"
 
 /** A contract, program, account or wallet address, with its platform label when known. */
 export interface ContractReference {
@@ -73,6 +73,17 @@ export interface DecodedEvent {
 export namespace DecodedEvent {
   /** The {@link DecodedEvent.name} of an event no known interface decodes. */
   export const UnknownName = "<unknown event>"
+
+  /**
+   * An event's argument by name.
+   *
+   * @param event - The event.
+   * @param name - The argument's name.
+   * @returns Its value; `undefined` when the event has no such argument.
+   */
+  export function argument(event: DecodedEvent, name: string): DecodedValue {
+    return event.arguments.find(entry => entry.name === name)?.value
+  }
 }
 
 /** An error a call reverted / failed with. */

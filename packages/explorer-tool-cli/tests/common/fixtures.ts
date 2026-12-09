@@ -5,6 +5,9 @@ import Path from "node:path"
 import {
   CallKind,
   InterfaceResolver,
+  StakingEarningsBasis,
+  StakingRoundState,
+  StakingYieldWindow,
   StateEntryKind,
   TransactionStatus,
   type ChainInspector,
@@ -16,7 +19,10 @@ import {
   type NetworkProfile,
   type StakingInspector,
   type StakingBalanceRecord,
+  type StakingFlows,
+  type StakingYield,
   type StakingOperator,
+  type StakingRound,
   type StakingValidator
 } from "@wireio/explorer-shared"
 import { ExplorerContext } from "@wireio/explorer-tool-cli"
@@ -122,16 +128,127 @@ export function createStakingSource(): Omit<StakingValidator.List, "validators">
   }
 }
 
-/** A staking inspector answering with `validators`, `operators` and a recording run of `records`. */
+/** An amount of Ether, in wei. */
+function ether(value: bigint) {
+  return { value, symbol: "ETH", decimals: 18 }
+}
+
+/** A pool's flows with 32 ETH in its reserve for one waiting key, and one claimed withdrawal. */
+export function createStakingFlows(): StakingFlows {
+  return {
+    ...createStakingSource(),
+    incoming: {
+      depositReserve: ether(32n * 10n ** 18n),
+      stakeBuffer: ether(0n),
+      depositAmount: ether(32n * 10n ** 18n),
+      pendingKeys: 1,
+      fundableKeys: 1,
+      inFlight: [],
+      inFlightAmount: ether(0n)
+    },
+    outgoing: {
+      topUps: [],
+      exitRequests: [],
+      exiting: [],
+      received: ether(0n),
+      unswept: ether(0n),
+      withdrawals: { requests: [], claimed: 1, covered: ether(0n), needed: ether(0n) }
+    }
+  }
+}
+
+/** The address that wins the fixture yield round (the hoodi deployer). */
+export const RoundWinner = "0x8950f8c02FC146068F05C795B6Bc313A90290800"
+
+/** One finalized round targeting slot 4545470, won by the deployer, with one validator's earnings. */
+export function createStakingRounds(): StakingRound.List {
+  return {
+    ...createStakingSource(),
+    finalized: 13,
+    rounds: [
+      {
+        target: new Date(2026, 11, 8, 12, 4, 0),
+        slot: 4_545_470n,
+        state: StakingRoundState.finalized,
+        submissions: [{ submitter: { address: RoundWinner, label: "deployer" }, time: new Date(2026, 11, 8, 12, 20, 0), transaction: `0x${"d3".repeat(32)}`, disproved: false }],
+        winner: { address: RoundWinner, label: "deployer" },
+        finalizedAt: new Date(2026, 11, 8, 12, 32, 0),
+        transaction: `0x${"d2".repeat(32)}`,
+        yield: ether(176_693_918_000_000_000n),
+        index: 1_002_839_973_199_599_462_740_457_358n,
+        periodSeconds: 2_308_416,
+        stake: ether(96_166_548_000_000_000_000n),
+        earnings: [
+          {
+            validator: { pubkey: `0x${"af".repeat(48)}`, index: 1_657_045n },
+            before: ether(32_039_680_301_000_000_000n),
+            basis: StakingEarningsBasis.recorded,
+            after: ether(32_082_923_579_000_000_000n),
+            change: ether(43_243_278_000_000_000n),
+            topUps: ether(0n),
+            withdrawals: ether(0n),
+            earned: ether(43_243_278_000_000_000n)
+          }
+        ]
+      }
+    ]
+  }
+}
+
+/** 13 rounds' yield (0.198 ETH), with the last round's and 30 days' rates and a 3% configured subsidy. */
+export function createStakingYield(): StakingYield {
+  const to = new Date(2026, 11, 8, 12, 39, 36)
+  return {
+    ...createStakingSource(),
+    rounds: 13,
+    total: ether(198_000_000_000_000_000n),
+    averagePerRound: ether(15_230_769_230_769_230n),
+    index: 1_002_839_973_199_599_462_740_457_358n,
+    subsidyRateBasisPoints: 300,
+    start: new Date(2026, 9, 14, 9, 30, 0),
+    windows: [
+      {
+        window: StakingYieldWindow.lastRound,
+        from: new Date(2026, 10, 11, 20, 53, 0),
+        to: new Date(2026, 11, 8, 12, 32, 0),
+        rounds: 1,
+        validatorYield: ether(176_693_918_000_000_000n),
+        validatorRate: 0.025099,
+        holderRate: 0.01733,
+        shifted: ether(0n),
+        depositFees: ether(0n)
+      },
+      {
+        window: StakingYieldWindow.month,
+        from: new Date(2026, 10, 8, 12, 39, 36),
+        to,
+        rounds: 3,
+        validatorYield: ether(178_091_049_000_000_000n),
+        validatorRate: 0.0251,
+        holderRate: 0.0174,
+        shifted: ether(0n),
+        depositFees: ether(2_000_000_000_000_000n)
+      }
+    ]
+  }
+}
+
+/** A staking inspector answering with `validators`, `operators`, a recording run of `records`, `flows`, `rounds` and `yieldRead`. */
 export function createFakeStakingInspector(
   validators: StakingValidator[] = [],
   operators: StakingOperator[] = [],
-  records: StakingBalanceRecord[] = []
+  records: StakingBalanceRecord[] = [],
+  flows: StakingFlows = createStakingFlows(),
+  rounds: StakingRound.List = createStakingRounds(),
+  yieldRead: StakingYield = createStakingYield()
 ) {
   return {
     chain: ChainKind.EVM,
     validators: jest.fn(async () => ({ ...createStakingSource(), validators })),
     operators: jest.fn(async () => ({ ...createStakingSource(), operators })),
+    flows: jest.fn(async () => flows),
+    rounds: jest.fn(async () => rounds),
+    yield: jest.fn(async () => yieldRead),
     record: jest.fn(async (): Promise<StakingBalanceRecord.List> => ({ ...createStakingSource(), validators: 3, records })),
     close: jest.fn()
   } satisfies StakingInspector

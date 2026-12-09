@@ -220,7 +220,43 @@ describe("wex", () => {
     Assert.equal(help.status, 0)
     Assert.match(help.stdout, /wex staking validators/)
     Assert.match(help.stdout, /wex staking operators/)
+    Assert.match(help.stdout, /wex staking flows/)
+    Assert.match(help.stdout, /wex staking rounds/)
+    Assert.match(help.stdout, /wex staking yield/)
     Assert.match(help.stdout, /wex staking capture/)
+    Assert.equal(bare.status, 2)
+  })
+
+  it("shows the rounds view's flags and examples in its help, and exits 2 without a profile or with a bad --last", async () => {
+    const help = await run(["staking", "rounds", "--help"]),
+      bare = await run(["staking", "rounds"]),
+      badLast = await run(["staking", "rounds", "-n", "stub-net", "--last", "0"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /--last/)
+    Assert.match(help.stdout, /--earnings/)
+    Assert.match(help.stdout, /wex staking rounds -n hoodi-bdj4 --last 3 --earnings/)
+    Assert.equal(bare.status, 2)
+    Assert.equal(badLast.status, 2)
+    Assert.match(badLast.stderr, /--last must be a whole number of at least 1/)
+  })
+
+  it("shows the flows view's flags and examples in its help, and exits 2 without a profile", async () => {
+    const help = await run(["staking", "flows", "--help"]),
+      bare = await run(["staking", "flows"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /--network/)
+    Assert.match(help.stdout, /wex staking flows -n hoodi-bdj5/)
+    Assert.match(help.stdout, /wex staking flows -n mainnet --json/)
+    Assert.equal(bare.status, 2)
+  })
+
+  it("shows the yield view's flags and examples in its help, and exits 2 without a profile", async () => {
+    const help = await run(["staking", "yield", "--help"]),
+      bare = await run(["staking", "yield"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /--network/)
+    Assert.match(help.stdout, /wex staking yield -n hoodi-bdj5/)
+    Assert.match(help.stdout, /wex staking yield -n mainnet --json/)
     Assert.equal(bare.status, 2)
   })
 

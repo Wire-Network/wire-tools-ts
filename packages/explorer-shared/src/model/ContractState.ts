@@ -1,7 +1,7 @@
 import type { ChainKind } from "@wireio/opp-typescript-models"
 
 import type { ContractReference, DecodedError } from "./DecodedTransaction.js"
-import type { DecodedValue } from "./DecodedValue.js"
+import { DecodedValue } from "./DecodedValue.js"
 
 /** What a {@link StateEntry} was read from. */
 export enum StateEntryKind {
@@ -27,6 +27,18 @@ export interface StateEntry {
   label?: string
   /** Why the entry could not be read. */
   error?: DecodedError
+}
+
+export namespace StateEntry {
+  /**
+   * An entry's value as a whole number.
+   *
+   * @param entry - The entry, if one was read.
+   * @returns The value; `undefined` when no entry was read, it failed, or its value is not a number.
+   */
+  export function bigintOf(entry: StateEntry): bigint {
+    return entry == null || entry.error != null ? undefined : DecodedValue.toBigInt(entry.value)
+  }
 }
 
 /** A contract's current readable state, read at one block / slot. */

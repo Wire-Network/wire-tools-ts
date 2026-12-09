@@ -53,8 +53,8 @@ command's flags with worked examples.
 - **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
   cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
   and the three nodes itself.
-- **Staking views** (`staking validators`, `staking operators`, `staking capture`,
-  `staking record`) read a liqETH deployment on a live Ethereum network (mainnet, hoodi) or
+- **Staking views** (`staking validators`, `staking operators`, `staking flows`,
+  `staking rounds`, `staking yield`, `staking capture`, `staking record`) read a liqETH deployment on a live Ethereum network (mainnet, hoodi) or
   a local cluster's anvil. You name a network profile with `-n`.
 
 ## Generic commands
@@ -452,6 +452,143 @@ bond, the bond its keys reserve, any penalties, and the keys its spare bond stil
 | `no: purse short of its bond` | The capacity call reverted because its purse holds less than its bond |
 | `no: never bonded` | It has no bond purse (the contract never initialized it) |
 | `no: capacity unreadable` | The capacity call reverted for another reason, shown in brackets |
+
+### `wex staking flows` — funds coming in and going out
+
+```bash
+# What is waiting to be staked, on its way to the beacon chain, and leaving it
+wex staking flows -n hoodi-bdj5
+
+# The same for mainnet, as JSON
+wex staking flows -n mainnet --json
+```
+
+```
+hoodi-bdj5  block 4174782  2026-12-08 16:43:12.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  funds coming in
+    deposit reserve                 0.0000 ETH · 0 of 0 waiting keys can be deposited now (32.0000 ETH each)
+    stake buffer                    0.0000 ETH · top-ups draw on it
+    on the way to the beacon chain  2 validators · 64.0000 ETH
+      STAGE      INDEX  OPERATOR  PUBKEY             DEPOSITED         QUEUE                                                         BEACON STATUS  BALANCE (ETH)  EFFECTIVE (ETH)
+      deposited      -  deployer  0xae184f6217…a93a  2026-12-08 12:22  beacon 13308/13329 · 2705011 ETH ahead · earliest 2027-01-24  -                          -                -
+      deposited      -  X         0x864dec3c29…5708  2026-12-08 12:22  beacon 13309/13329 · 2705043 ETH ahead · earliest 2027-01-24  -                          -                -
+  funds going out
+    top-ups                                    0 top-ups · 0.0000 ETH
+    exit requests                              0 requests
+    partial exits requested, not yet received  0.0000 ETH
+    leaving the beacon chain                   0 validators
+    received from the beacon chain             0.0000 ETH
+    landed, not yet swept                      0.0000 ETH
+    withdrawal requests                        0 unclaimed · 0 claimed · covered 0.0000 ETH · still needed 0.0000 ETH
+```
+
+**Coming in:**
+- **deposit reserve**: ETH StakingModule holds for operators' keys, and how many waiting
+  keys it can deposit now, at 32 ETH each;
+- **stake buffer**: ETH not yet staked, which top-ups draw on;
+- **on the way to the beacon chain**: keys deposited but not yet active, with their place
+  in the beacon chain's deposit queue (`pending_deposits`) and the earliest activation.
+  The queue columns need a beacon node.
+
+**Going out:**
+- **top-ups**: extra ETH sent to an active validator, queued or applied;
+- **exit requests** and **partial exits requested, not yet received**: from `ExitRequested`;
+- **leaving the beacon chain**: validators exiting, with their withdrawable epoch;
+- **received from the beacon chain** and **landed, not yet swept**: ETH that came back;
+- **withdrawal requests**: the users' requests (unclaimed, claimed), the ETH that covers
+  them, and the ETH still needed.
+
+### `wex staking rounds` — yield rounds and what each validator earned
+
+```bash
+# The last 10 rounds, and each validator's earnings in the latest one
+wex staking rounds -n hoodi-bdj5
+
+# The last 3 rounds, with every listed round's earnings
+wex staking rounds -n hoodi-bdj4 --last 3 --earnings
+
+# The same for mainnet, as JSON
+wex staking rounds -n mainnet --json
+```
+
+```
+hoodi-bdj5  block 4174783  2026-12-08 16:43:24.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  13 rounds finalized · showing 3
+  TARGET               SLOT  STATE      REPORTS          WINNER    YIELD (ETH)  STAKE (ETH)  PERIOD        INDEX  FINALIZED
+  2026-11-11 17:34  4352224  finalized  1                deployer     0.000816    96.165150   4.1 h  1.001728814  2026-11-11 17:53
+  2026-11-11 20:27  4353088  finalized  2 · 1 disproved  deployer     0.000581    96.165966   2.9 h  1.001734871  2026-11-11 20:53
+  2026-12-08 13:44  4545470  finalized  1                deployer     0.176694    96.166548  26.7 d  1.002839973  2026-12-08 14:12
+  earnings in the round of 2026-12-08 13:44 (slot 4545470)
+    VALIDATOR  BEFORE (ETH)  AFTER (ETH)  CHANGE (ETH)  TOP-UPS (ETH)  WITHDRAWALS (ETH)  EARNED (ETH)
+      1657045     32.039680    32.082924      0.043243       0.000000           0.000000      0.043243
+      1657046     32.087209    32.177592      0.090383       0.000000           0.000000      0.090383
+      1657047     32.039658    32.082726      0.043068       0.000000           0.000000      0.043068
+```
+
+| Flag | Meaning |
+|---|---|
+| `--last <n>` | How many finalized rounds to list, newest last (default 10). An open round is listed after them |
+| `--earnings` | List every listed round's earnings, not only the latest finalized round's |
+
+Each round shows its reports (`2 · 1 disproved` is a round where a false report was
+challenged and lost), its winner, the yield the oracle applied, the stake that earned
+it (the round's starting balances; absent for the first round), the period since the
+previous round and the holders' index after it.
+
+A validator's **earnings** come from the balances `wex` recorded at the two round targets
+(see [`wex staking record`](#wex-staking-record--keep-each-rounds-balances)):
+
+- **earned** = change − top-ups + withdrawals in the round;
+- a validator activated during the round starts from its 32 ETH deposit
+  (note `from its 32 ETH deposit`);
+- a validator that left during the round counts its balance at its withdrawable epoch
+  as withdrawn;
+- **ORACLE** appears only when the winning report's balances differ from the ones `wex`
+  recorded;
+- a missing balance is named in the note (`no balance recorded at slot …`): run the
+  recorder through the round to have it.
+
+Known limits: a partial withdrawal is counted at the amount its `ExitRequested` asked for,
+a top-up at the time it was sent, and the beacon chain's automatic sweeps of balance
+above 32 ETH (0x01 credentials) are not seen.
+
+### `wex staking yield` — total and average yield
+
+```bash
+# Validator yield over every round, and the APR over the last round, 7 days, 30 days and since the start
+wex staking yield -n hoodi-bdj5
+
+# The same for mainnet, as JSON
+wex staking yield -n mainnet --json
+```
+
+```
+hoodi-bdj5  block 4174749  2026-12-08 16:36:24.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  validator yield  0.343242 ETH over 13 rounds · average 0.026403 ETH a round
+  holders' index   1.002839973 (since 2026-10-08 23:54)
+  subsidy rate     2.83% a year (configured)
+  PERIOD       FROM              TO                ROUNDS  VALIDATOR YIELD (ETH)  VALIDATOR APR  HOLDER APR  SHIFTED TO HOLDERS (ETH)  DEPOSIT FEES (ETH)
+  last round   2026-11-11 20:53  2026-12-08 14:12       1               0.176694          2.51%       1.51%                  0.000000            0.000000
+  7 days       2026-12-01 16:36  2026-12-08 16:36       1               0.176694          2.51%       5.75%                  0.000000            0.000000
+  30 days      2026-11-08 16:36  2026-12-08 16:36       5               0.309748          2.39%       3.03%                  0.000000            0.000000
+  since start  2026-10-08 23:54  2026-12-08 16:36      13               0.343242          2.33%       1.71%                  0.000000            0.000000
+  APR: an annual rate, simple. Validators: yield over the stake that earned it, times the time staked (rounds with a recorded stake). Holders: the rise of their index (validator yield, deposit fees and value shifted to them).
+```
+
+Two rates sit side by side for each period:
+
+- **VALIDATOR APR**: the validators' yield over the stake that earned it, times the time it
+  was staked, for the rounds in the period that have a recorded stake;
+- **HOLDER APR**: how much the liqETH holders' index rose in the period, annualized. The
+  index rises with validator yield, deposit fees and value shifted to the holders (the
+  subsidy, `distributeYield`), and the pool holds more than the staked ETH, so it differs
+  from the validators' rate.
+
+Both are simple annual rates, not compounded. The index moves only when a round finalizes
+or a fee or shift lands, so a short period that contains a round written up from a long
+gap (bdj5's 7 days above: one round covering 26.7 days) shows a high holder rate. The
+**subsidy rate** line is DepositManager's configured `dailyRateBPS` (annual, despite its
+name); if its read fails the line says `not read` with the reason.
 
 ### Reading options
 

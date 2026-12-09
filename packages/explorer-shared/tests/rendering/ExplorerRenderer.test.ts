@@ -9,6 +9,12 @@ import {
   OutputFormat,
   StakingBalanceRecordOutcome,
   StakingBalanceRecordReason,
+  StakingEarningsBasis,
+  StakingExitKind,
+  StakingRoundState,
+  StakingTopUpState,
+  StakingYieldWindow,
+  StakingWithdrawalState,
   StakingOperatorVerdict,
   StakingValidator,
   StakingValidatorStage,
@@ -20,6 +26,9 @@ import {
   type DecodedTransaction,
   type LiqEthCapture,
   type StakingBalanceRecord,
+  type StakingFlows,
+  type StakingRound,
+  type StakingYield,
   type StakingOperator,
   type StakingSource,
   type OppHop,
@@ -732,6 +741,312 @@ describe("ExplorerRenderer", () => {
           validators: 3,
           snapshots: { files: 13, unreadable: 1 },
           records: [{ slot: 4_545_470, reason: "snapshot", outcome: "stored", time: Records[0].time.toISOString() }, {}, {}, {}]
+        })
+      })
+    })
+
+    describe("flows", () => {
+      const Amount = (wei: bigint) => ({ value: wei, symbol: "ETH", decimals: 18 }),
+        Flows: StakingFlows = {
+          ...Source,
+          incoming: {
+            depositReserve: Amount(32n * Ether),
+            stakeBuffer: Amount(6_003_460_613n * 10n ** 9n),
+            depositAmount: Amount(32n * Ether),
+            pendingKeys: 1,
+            fundableKeys: 1,
+            inFlight: [Validators[0]],
+            inFlightAmount: Amount(32n * Ether)
+          },
+          outgoing: {
+            topUps: [
+              {
+                validator: { pubkey: Validators[2].pubkey, index: 1_657_045n },
+                amount: Amount(Ether),
+                time: new Date(2026, 11, 8, 10, 0),
+                transaction: `0x598612fa2b${"00".repeat(27)}9d5e`,
+                state: StakingTopUpState.landed
+              }
+            ],
+            exitRequests: [
+              {
+                validator: { pubkey: `0xb1e9d64bbf${"00".repeat(41)}50dd` },
+                kind: StakingExitKind.full,
+                time: new Date(2026, 8, 30, 22, 52),
+                transaction: `0x0123456789${"00".repeat(27)}abcd`
+              },
+              {
+                validator: { pubkey: Validators[2].pubkey, index: 1_657_045n },
+                kind: StakingExitKind.partial,
+                amount: Amount(Ether / 2n),
+                time: new Date(2026, 11, 8, 11, 0),
+                transaction: `0x0abcdef012${"00".repeat(27)}ef01`
+              }
+            ],
+            partialRequested: Amount(Ether / 2n),
+            exiting: [],
+            received: Amount(32_003_460_613n * 10n ** 9n),
+            unswept: Amount(0n),
+            withdrawals: {
+              requests: [
+                { id: 2n, owner: { address: Deployer, label: "deployer" }, amount: Amount(Ether), readyAt: new Date(2026, 11, 8, 9, 0), state: StakingWithdrawalState.claimable },
+                { id: 3n, owner: { address: X }, amount: Amount(2n * Ether), readyAt: new Date(2026, 11, 18, 9, 0), state: StakingWithdrawalState.waiting }
+              ],
+              claimed: 1,
+              covered: Amount(Ether),
+              needed: Amount(2n * Ether)
+            }
+          }
+        }
+
+      it("prints the funds coming in and going out, each section's labels aligned, with a table under each list", () => {
+        expect(ExplorerRenderer.flows(OutputFormat.text, Flows).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  funds coming in",
+          "    deposit reserve                 32.0000 ETH · 1 of 1 waiting key can be deposited now (32.0000 ETH each)",
+          "    stake buffer                    6.0035 ETH · top-ups draw on it",
+          "    on the way to the beacon chain  1 validator · 32.0000 ETH",
+          "      STAGE      INDEX  OPERATOR  PUBKEY             DEPOSITED         QUEUE                                                         BEACON STATUS  BALANCE (ETH)  EFFECTIVE (ETH)",
+          "      deposited      -  deployer  0xae184f6217…a93a  2026-12-08 12:22  beacon 13312/13314 · 2713203 ETH ahead · earliest 2027-01-24  -                          -                -",
+          "  funds going out",
+          "    top-ups                                    1 top-up · 1.0000 ETH",
+          "      TIME              VALIDATOR  AMOUNT (ETH)  STATE   TRANSACTION",
+          "      2026-12-08 10:00    1657045        1.0000  landed  0x598612fa2b…9d5e",
+          "    exit requests                              2 requests",
+          "      TIME                      VALIDATOR  KIND       AMOUNT (ETH)  TRANSACTION",
+          "      2026-09-30 22:52  0xb1e9d64bbf…50dd  full exit                0x0123456789…abcd",
+          "      2026-12-08 11:00            1657045  partial          0.5000  0x0abcdef012…ef01",
+          "    partial exits requested, not yet received  0.5000 ETH",
+          "    leaving the beacon chain                   0 validators",
+          "    received from the beacon chain             32.0035 ETH",
+          "    landed, not yet swept                      0.0000 ETH",
+          "    withdrawal requests                        2 unclaimed · 1 claimed · covered 1.0000 ETH · still needed 2.0000 ETH",
+          "      ID  OWNER                                       AMOUNT (ETH)  READY             STATE",
+          "       2  deployer                                          1.0000  2026-12-08 09:00  claimable",
+          "       3  0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8        2.0000  2026-12-18 09:00  waiting"
+        ])
+      })
+
+      it("prints no table for an empty list, and leaves out the partial-exit ETH a deployment does not count", () => {
+        const { partialRequested: _partialRequested, ...outgoing } = Flows.outgoing,
+          text = ExplorerRenderer.flows(OutputFormat.text, {
+            ...Flows,
+            incoming: { ...Flows.incoming, inFlight: [], inFlightAmount: Amount(0n) },
+            outgoing: { ...outgoing, topUps: [], exitRequests: [], withdrawals: { ...Flows.outgoing.withdrawals, requests: [] } }
+          })
+        expect(text.split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  funds coming in",
+          "    deposit reserve                 32.0000 ETH · 1 of 1 waiting key can be deposited now (32.0000 ETH each)",
+          "    stake buffer                    6.0035 ETH · top-ups draw on it",
+          "    on the way to the beacon chain  0 validators · 0.0000 ETH",
+          "  funds going out",
+          "    top-ups                         0 top-ups · 0.0000 ETH",
+          "    exit requests                   0 requests",
+          "    leaving the beacon chain        0 validators",
+          "    received from the beacon chain  32.0035 ETH",
+          "    landed, not yet swept           0.0000 ETH",
+          "    withdrawal requests             0 unclaimed · 1 claimed · covered 1.0000 ETH · still needed 2.0000 ETH"
+        ])
+      })
+
+      it("colours the states on a terminal", () => {
+        const text = ExplorerRenderer.flows(OutputFormat.text, Flows, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+      })
+
+      it("prints the flows as JSON, chains by name and numbers as strings", () => {
+        expect(JSON.parse(ExplorerRenderer.flows(OutputFormat.json, Flows))).toMatchObject({
+          chain: "EVM",
+          incoming: { fundableKeys: 1, inFlight: [{ chain: "EVM", stage: "deposited" }], depositReserve: { value: String(32n * Ether) } },
+          outgoing: { topUps: [{ state: "landed", validator: { index: "1657045" } }], withdrawals: { claimed: 1, requests: [{ id: "2" }, { id: "3" }] } }
+        })
+      })
+    })
+
+    describe("rounds", () => {
+      const Gwei = 10n ** 9n,
+        Amount = (wei: bigint) => ({ value: wei, symbol: "ETH", decimals: 18 }),
+        Rounds: StakingRound.List = {
+          ...Source,
+          finalized: 13,
+          rounds: [
+            {
+              target: new Date(2026, 10, 11, 20, 27, 36),
+              slot: 4_353_088n,
+              state: StakingRoundState.finalized,
+              submissions: [
+                { submitter: { address: Deployer, label: "deployer" }, time: new Date(2026, 10, 11, 20, 40), transaction: "0x01", disproved: false },
+                { submitter: { address: X, label: "X" }, time: new Date(2026, 10, 11, 20, 40), transaction: "0x02", disproved: true }
+              ],
+              winner: { address: Deployer, label: "deployer" },
+              finalizedAt: new Date(2026, 10, 11, 20, 53),
+              transaction: "0x03",
+              yield: Amount(581_420n * Gwei),
+              index: 1_001_734_870_656_250_000_000_000_000n,
+              periodSeconds: 10_368,
+              stake: Amount(96_165_966_163n * Gwei),
+              earnings: [
+                {
+                  validator: { pubkey: Validators[2].pubkey, index: 1_657_045n },
+                  before: Amount(32_039_484_923n * Gwei),
+                  basis: StakingEarningsBasis.recorded,
+                  after: Amount(32_039_680_301n * Gwei),
+                  change: Amount(195_378n * Gwei),
+                  topUps: Amount(0n),
+                  withdrawals: Amount(0n),
+                  earned: Amount(195_378n * Gwei),
+                  oracle: Amount(50_195_378n * Gwei)
+                },
+                {
+                  validator: { pubkey: Validators[0].pubkey, index: 1_700_000n },
+                  before: Amount(32n * Ether),
+                  basis: StakingEarningsBasis.deposit,
+                  after: Amount(32_000_100_000n * Gwei),
+                  change: Amount(100_000n * Gwei),
+                  topUps: Amount(0n),
+                  withdrawals: Amount(0n),
+                  earned: Amount(100_000n * Gwei)
+                },
+                {
+                  validator: { pubkey: Validators[1].pubkey, index: 1_700_001n },
+                  topUps: Amount(0n),
+                  withdrawals: Amount(0n),
+                  missing: "no balance recorded at slot 4352224"
+                }
+              ]
+            },
+            {
+              target: new Date(2026, 11, 8, 12, 4),
+              slot: 4_545_470n,
+              state: StakingRoundState.open,
+              submissions: [{ submitter: { address: Deployer, label: "deployer" }, time: new Date(2026, 11, 8, 12, 20), transaction: "0x04", disproved: false }],
+              periodSeconds: 2_308_584
+            }
+          ]
+        }
+
+      it("prints the count, a rounds table (disproved reports, days for a long period), and the listed rounds' earnings with notes and the differing oracle figure", () => {
+        expect(ExplorerRenderer.rounds(OutputFormat.text, Rounds).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  13 rounds finalized · showing 2 · 1 open",
+          "  TARGET               SLOT  STATE      REPORTS          WINNER    YIELD (ETH)  STAKE (ETH)  PERIOD        INDEX  FINALIZED",
+          "  2026-11-11 20:27  4353088  finalized  2 · 1 disproved  deployer     0.000581    96.165966   2.9 h  1.001734871  2026-11-11 20:53",
+          "  2026-12-08 12:04  4545470  open       1                                                    26.7 d",
+          "  earnings in the round of 2026-11-11 20:27 (slot 4353088)",
+          "    VALIDATOR  BEFORE (ETH)  AFTER (ETH)  CHANGE (ETH)  TOP-UPS (ETH)  WITHDRAWALS (ETH)  EARNED (ETH)  ORACLE (ETH)  NOTE",
+          "      1657045     32.039485    32.039680      0.000195       0.000000           0.000000      0.000195      0.050195",
+          "      1700000     32.000000    32.000100      0.000100       0.000000           0.000000      0.000100                from its 32 ETH deposit",
+          "      1700001                                                0.000000           0.000000                              no balance recorded at slot 4352224"
+        ])
+      })
+
+      it("says when there are no rounds, and prints no earnings section for rounds without them", () => {
+        expect(ExplorerRenderer.rounds(OutputFormat.text, { ...Source, finalized: 0, rounds: [] }).split("\n")[1]).toBe("  no yield rounds")
+        const text = ExplorerRenderer.rounds(OutputFormat.text, { ...Rounds, rounds: [{ ...Rounds.rounds[0], earnings: [] }] })
+        expect(text.split("\n").slice(-2)).toEqual([expect.stringContaining("earnings in the round of"), "    no validators"])
+        expect(ExplorerRenderer.rounds(OutputFormat.text, { ...Rounds, rounds: [Rounds.rounds[1]] })).not.toContain("earnings in the round of")
+      })
+
+      it("colours the states and the earned amounts on a terminal", () => {
+        const text = ExplorerRenderer.rounds(OutputFormat.text, Rounds, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+      })
+
+      it("prints the rounds as JSON, numbers as strings", () => {
+        expect(JSON.parse(ExplorerRenderer.rounds(OutputFormat.json, Rounds))).toMatchObject({
+          chain: "EVM",
+          finalized: 13,
+          rounds: [{ slot: "4353088", state: "finalized", earnings: [{ validator: { index: "1657045" }, basis: "recorded" }, {}, {}] }, { state: "open" }]
+        })
+      })
+    })
+
+    describe("yield", () => {
+      const Amount = (wei: bigint) => ({ value: wei, symbol: "ETH", decimals: 18 }),
+        Window = (window: StakingYieldWindow, from: Date, fields: Partial<StakingYield.Window> = {}): StakingYield.Window => ({
+          window,
+          from,
+          to: new Date(2026, 11, 8, 12, 0),
+          rounds: 1,
+          validatorYield: Amount(176_693_918_000_000_000n),
+          validatorRate: 0.025099,
+          holderRate: 0.01733,
+          shifted: Amount(0n),
+          depositFees: Amount(0n),
+          ...fields
+        }),
+        Yield: StakingYield = {
+          ...Source,
+          rounds: 13,
+          total: Amount(198_000_000_000_000_000n),
+          averagePerRound: Amount(15_230_769_230_769_230n),
+          index: 1_002_839_973_199_599_462_740_457_358n,
+          subsidyRateBasisPoints: 300,
+          start: new Date(2026, 9, 14, 9, 30),
+          windows: [
+            Window(StakingYieldWindow.lastRound, new Date(2026, 10, 11, 20, 53), { to: new Date(2026, 11, 8, 10, 0) }),
+            Window(StakingYieldWindow.week, new Date(2026, 11, 1, 12, 0)),
+            Window(StakingYieldWindow.month, new Date(2026, 10, 8, 12, 0), {
+              rounds: 3,
+              validatorYield: Amount(178_091_049_000_000_000n),
+              depositFees: Amount(2_000_000_000_000_000n)
+            }),
+            Window(StakingYieldWindow.sinceStart, new Date(2026, 9, 14, 9, 30), {
+              rounds: 13,
+              validatorYield: Amount(198_000_000_000_000_000n),
+              validatorRate: undefined,
+              shifted: Amount(10_000_000_000_000_000n)
+            })
+          ]
+        }
+
+      it("prints the totals, the index and the configured rate, then a table of each period's rates", () => {
+        expect(ExplorerRenderer.yieldOf(OutputFormat.text, Yield).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  validator yield  0.198000 ETH over 13 rounds · average 0.015231 ETH a round",
+          "  holders' index   1.002839973 (since 2026-10-14 09:30)",
+          "  subsidy rate     3.00% a year (configured)",
+          "  PERIOD       FROM              TO                ROUNDS  VALIDATOR YIELD (ETH)  VALIDATOR APR  HOLDER APR  SHIFTED TO HOLDERS (ETH)  DEPOSIT FEES (ETH)",
+          "  last round   2026-11-11 20:53  2026-12-08 10:00       1               0.176694          2.51%       1.73%                  0.000000            0.000000",
+          "  7 days       2026-12-01 12:00  2026-12-08 12:00       1               0.176694          2.51%       1.73%                  0.000000            0.000000",
+          "  30 days      2026-11-08 12:00  2026-12-08 12:00       3               0.178091          2.51%       1.73%                  0.000000            0.002000",
+          "  since start  2026-10-14 09:30  2026-12-08 12:00      13               0.198000              -       1.73%                  0.010000            0.000000",
+          "  APR: an annual rate, simple. Validators: yield over the stake that earned it, times the time staked (rounds with a recorded stake). Holders: the rise of their index (validator yield, deposit fees and value shifted to them)."
+        ])
+      })
+
+      it("leaves out the index, the configured rate and the average where there are none", () => {
+        const lines = ExplorerRenderer.yieldOf(OutputFormat.text, {
+          ...Source,
+          rounds: 0,
+          total: Amount(0n),
+          windows: [Window(StakingYieldWindow.week, new Date(2026, 11, 1, 12, 0), { rounds: 0, validatorYield: Amount(0n), validatorRate: undefined, holderRate: undefined })]
+        }).split("\n")
+        expect(lines[1]).toBe("  validator yield  0.000000 ETH over 0 rounds")
+        expect(lines.some(line => line.includes("holders' index") || line.includes("subsidy rate"))).toBe(false)
+        expect(lines[3]).toBe("  7 days  2026-12-01 12:00  2026-12-08 12:00       0               0.000000              -           -                  0.000000            0.000000")
+      })
+
+      it("says the configured rate was not read, and why, when its read failed", () => {
+        const { subsidyRateBasisPoints: _rate, ...withoutRate } = Yield,
+          lines = ExplorerRenderer.yieldOf(OutputFormat.text, { ...withoutRate, subsidyRateError: "SERVER_ERROR: 504 Gateway Timeout" }).split("\n")
+        expect(lines[3]).toBe("  subsidy rate     not read (SERVER_ERROR: 504 Gateway Timeout)")
+      })
+
+      it("colours the headings on a terminal", () => {
+        const text = ExplorerRenderer.yieldOf(OutputFormat.text, Yield, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+      })
+
+      it("prints the yield as JSON, numbers as strings", () => {
+        expect(JSON.parse(ExplorerRenderer.yieldOf(OutputFormat.json, Yield))).toMatchObject({
+          chain: "EVM",
+          rounds: 13,
+          total: { value: "198000000000000000" },
+          index: "1002839973199599462740457358",
+          subsidyRateBasisPoints: 300,
+          windows: [{ window: "lastRound", rounds: 1, validatorRate: 0.025099 }, {}, {}, { window: "sinceStart" }]
         })
       })
     })

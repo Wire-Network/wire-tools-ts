@@ -59,4 +59,44 @@ describe("LiqEthEvents", () => {
       new Set(registry.ofChain(ChainKind.EVM).map(contract => contract.address.toLowerCase()))
     )
   })
+
+  describe("withTimes", () => {
+    /** A located event in `block`. */
+    function located(block: number): LiqEthEvents.Located {
+      return { emitter: { address: ethers.ZeroAddress }, name: "Deposited", arguments: [], block, transactionHash: Hash, logIndex: 0 }
+    }
+
+    it("gives each event its block's time, reading each distinct block once", async () => {
+      const getBlock = jest.fn(async (block: number) => ({ timestamp: 1_000 + block })),
+        provider = { getBlock } as unknown as ethers.Provider,
+        timed = await LiqEthEvents.withTimes(provider, [located(5), located(7), located(5)], 2)
+      expect(timed.map(event => [event.block, event.time.getTime()])).toEqual([
+        [5, 1_005_000],
+        [7, 1_007_000],
+        [5, 1_005_000]
+      ])
+      expect(getBlock).toHaveBeenCalledTimes(2)
+    })
+
+    it("refuses a block the node does not have", async () => {
+      const provider = { getBlock: jest.fn(async () => null) } as unknown as ethers.Provider
+      await expect(LiqEthEvents.withTimes(provider, [located(9)], 1)).rejects.toThrow("the node has no block 9")
+    })
+  })
+
+  describe("named", () => {
+    it("keeps one contract's events with a name, whatever the address's letter case", () => {
+      const emitter = contractAddress(LiqEthContract.StakingModule),
+        event = (name: string, address: string): LiqEthEvents.Located => ({
+          emitter: { address },
+          name,
+          arguments: [],
+          block: 1,
+          transactionHash: Hash,
+          logIndex: 0
+        }),
+        events = [event("Deposited", emitter.toLowerCase()), event("Deposited", ethers.ZeroAddress), event("Swept", emitter)]
+      expect(LiqEthEvents.named(events, emitter, "Deposited")).toEqual([events[0]])
+    })
+  })
 })

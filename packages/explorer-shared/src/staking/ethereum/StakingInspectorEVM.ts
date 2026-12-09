@@ -10,22 +10,33 @@ import {
   DecodedValue,
   StakingBalanceRecordOutcome,
   type StakingBalanceRecord,
+  type StakingFlows,
   type StakingOperator,
+  type StakingRound,
+  type StakingYield,
   type StakingSource,
   type StakingValidator
 } from "../../model/index.js"
 import { NetworkEndpoint } from "../../profiles/index.js"
-import { StakingInspector, type StakingOperatorsOptions, type StakingValidatorsOptions } from "../StakingInspector.js"
+import {
+  StakingInspector,
+  type StakingOperatorsOptions,
+  type StakingRoundsOptions,
+  type StakingValidatorsOptions
+} from "../StakingInspector.js"
 import { LiqEthBalanceRecorder } from "./LiqEthBalanceRecorder.js"
 import { LiqEthContract } from "./LiqEthContract.js"
 import { LiqEthDeployment } from "./LiqEthDeployment.js"
 import { LiqEthDiscovery } from "./LiqEthDiscovery.js"
 import { LiqEthEvents } from "./LiqEthEvents.js"
+import { LiqEthFlows } from "./LiqEthFlows.js"
 import { LiqEthKeyStatus } from "./LiqEthKeyStatus.js"
 import { LiqEthOperators } from "./LiqEthOperators.js"
 import { LiqEthPendingKeys } from "./LiqEthPendingKeys.js"
 import { LiqEthReader } from "./LiqEthReader.js"
+import { LiqEthRounds } from "./LiqEthRounds.js"
 import { LiqEthValidators } from "./LiqEthValidators.js"
+import { LiqEthYield } from "./LiqEthYield.js"
 import { LiqEthYieldRounds } from "./LiqEthYieldRounds.js"
 import { LiqEthYieldSnapshots } from "./LiqEthYieldSnapshots.js"
 
@@ -98,6 +109,33 @@ export class StakingInspectorEVM implements StakingInspector {
         tokenSymbol: typeof symbol === "string" ? symbol : LiqEthOperators.DefaultTokenSymbol
       })
     return { ...read.source, operators: StakingInspector.selectOperators(built, options) }
+  }
+
+  /** {@inheritDoc StakingInspector.flows} */
+  async flows(): Promise<StakingFlows> {
+    const { source, reader, events, validators } = await this.readValidators(),
+      inputs = await LiqEthFlows.read(
+        reader,
+        this.inspector,
+        events.decoded,
+        validators,
+        source.time,
+        this.context.registry.interfaces.addressBook
+      )
+    return { ...source, ...LiqEthFlows.build(inputs) }
+  }
+
+  /** {@inheritDoc StakingInspector.rounds} */
+  async rounds(options: StakingRoundsOptions = {}): Promise<StakingRound.List> {
+    const { read, rounds } = await this.readRounds(options)
+    return { ...read.source, ...rounds }
+  }
+
+  /** {@inheritDoc StakingInspector.yield} */
+  async yield(): Promise<StakingYield> {
+    const { read, rounds } = await this.readRounds({ last: Number.MAX_SAFE_INTEGER }),
+      inputs = await LiqEthYield.read(read.reader, this.inspector, read.events.decoded, rounds.rounds, read.source.time)
+    return { ...read.source, ...LiqEthYield.build(inputs) }
   }
 
   /** {@inheritDoc StakingInspector.record} */
@@ -182,6 +220,25 @@ export class StakingInspectorEVM implements StakingInspector {
     } catch (error) {
       log.warn(`[explorer] recording validator balances failed: ${(error as Error).message}`)
     }
+  }
+
+  /** The yield rounds the options select, with the validators' read they were built on. */
+  private async readRounds(options: StakingRoundsOptions): Promise<StakingInspectorEVM.RoundsRead> {
+    const read = await this.readValidators()
+    Assert.ok(
+      read.reader.deployment.has(LiqEthContract.YieldOracle),
+      `${this.context.network.name} has no ${LiqEthContract.YieldOracle} with a known interface`
+    )
+    const inputs = await LiqEthRounds.read(
+      read.reader,
+      this.inspector,
+      read.events.decoded,
+      read.validators,
+      this.context.balances,
+      this.context.registry.interfaces.addressBook,
+      options
+    )
+    return { read, rounds: LiqEthRounds.build(inputs) }
   }
 
   /** Every validator, with what it was read from (the operators view reuses the reader and events). */
@@ -327,6 +384,14 @@ export namespace StakingInspectorEVM {
     events: LiqEthEvents.Read
     /** Every validator. */
     validators: StakingValidator[]
+  }
+
+  /** The yield rounds, and the validators' read they were built on. */
+  export interface RoundsRead {
+    /** The validators and what they were read from. */
+    read: ValidatorsRead
+    /** The rounds selected, and how many were finalized. */
+    rounds: Omit<StakingRound.List, keyof StakingSource>
   }
 
   /** What the beacon read gave. */

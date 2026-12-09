@@ -98,6 +98,9 @@ export const LiveAbis: Partial<Record<LiqEthContract, string[]>> = {
     "function activationAt(uint256) view returns (uint64)",
     "function getExitIndexes(uint256,uint256) view returns (uint64[])",
     "function valIndexByPubkeyHash(bytes32) view returns (uint64)",
+    "function GENESIS_TIME() view returns (uint64)",
+    "function SECONDS_PER_SLOT() view returns (uint64)",
+    "function SLOTS_PER_EPOCH() view returns (uint64)",
     "event Deposited(uint256 id)"
   ],
   [LiqEthContract.KeyBondManager]: [

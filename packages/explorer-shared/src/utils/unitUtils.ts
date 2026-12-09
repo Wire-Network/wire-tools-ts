@@ -65,9 +65,21 @@ export namespace unitUtils {
    * @returns The text (`32.0045 ETH`).
    */
   export function formatAmount(amount: NativeAmount, fractionDigits = DefaultFractionDigits, withSymbol = true): string {
-    const digits = Math.min(fractionDigits, amount.decimals),
-      text = formatScaled(amount.value, amount.decimals, digits)
+    const text = formatDecimal(amount.value, amount.decimals, fractionDigits)
     return withSymbol ? `${text} ${amount.symbol}` : text
+  }
+
+  /**
+   * A fixed-point number rounded half away from zero to a fixed number of
+   * decimals, every decimal printed (`1.002839973` for an index scaled by 10^27).
+   *
+   * @param value - The number, scaled by 10^`decimals`.
+   * @param decimals - Its decimal places.
+   * @param fractionDigits - The decimals to print (at most `decimals`).
+   * @returns The text.
+   */
+  export function formatDecimal(value: bigint, decimals: number, fractionDigits = DefaultFractionDigits): string {
+    return formatScaled(value, decimals, Math.min(fractionDigits, decimals))
   }
 
   /**
@@ -83,6 +95,19 @@ export namespace unitUtils {
     const scale = 10n ** BigInt(fractionDigits),
       scaled = divideRounded(numerator * PercentPerWhole * scale, denominator)
     return `${formatScaled(scaled, fractionDigits, fractionDigits)}${PercentSign}`
+  }
+
+  /**
+   * A fraction as a percentage, rounded half away from zero (`0.0261` → `2.61%`).
+   *
+   * @param fraction - The fraction.
+   * @param fractionDigits - The percentage's decimals to print.
+   * @returns The text, with the percent sign.
+   */
+  export function formatFraction(fraction: number, fractionDigits = DefaultPercentDigits): string {
+    const scale = 10 ** fractionDigits,
+      scaled = Math.sign(fraction) * Math.round(Math.abs(fraction) * Number(PercentPerWhole) * scale)
+    return `${formatScaled(BigInt(scaled), fractionDigits, fractionDigits)}${PercentSign}`
   }
 
   /** A value with `decimals` decimal places, rounded to `digits` of them, every one printed. */

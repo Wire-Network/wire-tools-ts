@@ -3,6 +3,7 @@ import Os from "node:os"
 import Path from "node:path"
 
 import {
+  BeaconBalanceSource,
   BeaconBalanceStore,
   BeaconClient,
   BeaconUnavailableError,
@@ -16,9 +17,12 @@ import {
   LiqEthYieldRounds,
   StakingBalanceRecordOutcome,
   StakingBalanceRecordReason,
+  StakingEarningsBasis,
   StakingInspector,
   StakingInspectorEVM,
   StakingOperatorVerdict,
+  StakingRoundState,
+  StakingYieldWindow,
   StakingValidator,
   StakingValidatorStage,
   type DecodedEvent,
@@ -139,7 +143,10 @@ function answer(_contract: LiqEthContract, name: string, [first]: DecodedValue[]
     ops: () => ({ bondShares: 1n, penalties: 0n, depositFees: 0n, purse: first === Deployer ? Purse : ethers.ZeroAddress }),
     bondTokensOf: () => (first === Deployer ? 64n * Ether : 32n * Ether),
     excessKeyBondedCapacity: () => (first === Deployer ? 0n : { revert: "LIQETH_OperatorNotInitialized" }),
-    reservedBond: () => 64n * Ether
+    reservedBond: () => 64n * Ether,
+    GENESIS_TIME: () => BigInt(Genesis.genesis_time),
+    SECONDS_PER_SLOT: () => BigInt(Spec.SECONDS_PER_SLOT),
+    SLOTS_PER_EPOCH: () => BigInt(Spec.SLOTS_PER_EPOCH)
   }
   return answers[name]?.()
 }
@@ -198,6 +205,7 @@ describe("StakingInspectorEVM", () => {
           timestamp: BlockTimestamp
         })),
         getStorage: jest.fn(async (_address: string, slot: bigint) => storage.get(BigInt(slot)) ?? word(0n)),
+        getBalance: jest.fn(async (address: string) => (address === contractAddress(LiqEthContract.StakingModule) ? 5n * Ether : 0n)),
         send: jest.fn(async (method: string, [filter]: [GetLogsFilter]) =>
           method === EthereumLogScanner.GetLogsMethod && Number(filter.fromBlock) <= LogBlock
             ? [
@@ -357,6 +365,66 @@ describe("StakingInspectorEVM", () => {
 
     it("keeps only the operators that can add a key when asked", async () => {
       expect((await new StakingInspectorEVM(context).operators({ canAddOnly: true })).operators).toEqual([])
+    })
+  })
+
+  describe("flows", () => {
+    it("reads the funds coming in and going out at the pinned block, with the deposits on their way", async () => {
+      const flows = await new StakingInspectorEVM(context).flows()
+      expect(flows).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, beacon: { read: true } })
+      expect(flows.incoming.inFlight.map(validator => validator.pubkey)).toEqual([DepositedPubkey])
+      expect(flows.incoming.inFlightAmount.value).toBe(32n * Ether)
+      expect(flows.incoming.stakeBuffer.value).toBe(5n * Ether)
+      expect(flows.outgoing.withdrawals).toMatchObject({ requests: [], claimed: 0 })
+      expect(jest.mocked(fake.provider.getBalance).mock.calls.every(([, block]) => block === Latest - LiqEthReader.PinDepth)).toBe(true)
+    })
+  })
+
+  describe("rounds", () => {
+    it("lists the oracle's finalized round with the winner, and the earnings from the balances stored at its target", async () => {
+      await context.balances.store({
+        slot: Bdj5Snapshot.slot,
+        source: BeaconBalanceSource.snapshot,
+        from: "snapshot",
+        storedAt: new Date().toISOString(),
+        balances: { [String(ValidatorIndex)]: "32082923579" }
+      })
+      const list = await new StakingInspectorEVM(context).rounds({ allEarnings: true })
+      expect(list).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, finalized: 1 })
+      expect(list.rounds).toHaveLength(1)
+      const [round] = list.rounds
+      expect(round).toMatchObject({
+        slot: BigInt(Bdj5Snapshot.slot),
+        state: StakingRoundState.finalized,
+        winner: { address: Deployer, label: "deployer" },
+        transaction: FinalizeHash
+      })
+      expect(round.earnings.map(entry => [entry.validator.index, entry.basis, entry.earned?.value])).toEqual([
+        [ValidatorIndex, StakingEarningsBasis.deposit, 82_923_579n * 10n ** 9n]
+      ])
+    })
+
+    it("totals every finalized round's yield and rates it over each period, from the same read", async () => {
+      const read = await new StakingInspectorEVM(context).yield()
+      expect(read).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, rounds: 1 })
+      expect(read.windows.map(window => window.window)).toEqual([
+        StakingYieldWindow.lastRound,
+        StakingYieldWindow.week,
+        StakingYieldWindow.month,
+        StakingYieldWindow.sinceStart
+      ])
+      expect(read.windows[0].rounds).toBe(1)
+      expect(read).not.toHaveProperty("subsidyRateBasisPoints")
+    })
+
+    it("refuses a deployment without a yield oracle it can read", async () => {
+      const abis = { ...LiveAbis }
+      delete abis[LiqEthContract.YieldOracle]
+      const without = createDeployment(abis)
+      without.contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = writeKeyBondManagerArtifact(directory)
+      const inspector = new StakingInspectorEVM({ ...context, registry: without.registry })
+      await expect(inspector.rounds()).rejects.toThrow(`hoodi-test has no ${LiqEthContract.YieldOracle} with a known interface`)
+      await expect(inspector.yield()).rejects.toThrow(`hoodi-test has no ${LiqEthContract.YieldOracle} with a known interface`)
     })
   })
 
