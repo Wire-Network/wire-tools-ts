@@ -116,6 +116,24 @@ describe("NetworkContractRegistry", () => {
       await expect(NetworkContractRegistry.readChainId(KeyedRpc)).resolves.toBe(ChainId)
     })
 
+    it("asks again after a transient HTTP failure", async () => {
+      const fetchSpy = stubChainId(ChainId)
+        .mockResolvedValueOnce(new Response("", { status: 504, statusText: "Gateway Timeout" }))
+        .mockResolvedValueOnce(new Response("", { status: 429, statusText: "Too Many Requests" }))
+      await expect(NetworkContractRegistry.readChainId(KeyedRpc, { transientDelayMs: 0 })).resolves.toBe(ChainId)
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+    })
+
+    it("fails after its tries, and at once when the node cannot be reached", async () => {
+      const fetchSpy = jest.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 504, statusText: "Gateway Timeout" })),
+        retries = { transientAttempts: 2, transientDelayMs: 0 }
+      await expect(NetworkContractRegistry.readChainId(KeyedRpc, retries)).rejects.toThrow("HTTP 504 Gateway Timeout")
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+      fetchSpy.mockRejectedValue(new TypeError("fetch failed"))
+      await expect(NetworkContractRegistry.readChainId(KeyedRpc, retries)).rejects.toThrow("fetch failed")
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+    })
+
     it("fails on an HTTP error and on a JSON-RPC error", async () => {
       jest.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status: 403, statusText: "Forbidden" }))
       await expect(NetworkContractRegistry.readChainId(KeyedRpc)).rejects.toThrow("HTTP 403 Forbidden")

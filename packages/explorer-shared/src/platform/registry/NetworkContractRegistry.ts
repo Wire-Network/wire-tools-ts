@@ -1,11 +1,14 @@
 import Fs from "node:fs"
 
+import { retry } from "@wireio/cluster-tool"
 import { JsonRPCProtocol, JsonRPCResponseEnvelopeSchemaCodec } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
+import { negate } from "lodash"
 import { match, P } from "ts-pattern"
 
+import { EthereumProvider, HttpError, type EthereumRetryOptions } from "../../clients/index.js"
 import { InterfaceResolver } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
@@ -121,20 +124,34 @@ export namespace NetworkContractRegistry {
   }
 
   /**
-   * A node's chain id, from one `eth_chainId` request.
+   * A node's chain id, from one `eth_chainId` request, sent again after a
+   * transient HTTP failure (a gateway timeout, a rate limit). A node that
+   * cannot be reached at all fails at once.
    *
    * @param endpoint - The node's RPC URL.
+   * @param options - The retries (as many as {@link EthereumProvider} makes, by default).
    * @returns The chain id.
    * @throws When the request fails, times out, or returns an error.
    */
-  export async function readChainId(endpoint: string): Promise<number> {
+  export function readChainId(endpoint: string, options: EthereumRetryOptions = {}): Promise<number> {
+    const { transientAttempts = EthereumProvider.DefaultTransientAttempts, transientDelayMs = EthereumProvider.DefaultTransientDelayMs } = options
+    return retry(() => requestChainId(endpoint), {
+      maxAttempts: transientAttempts,
+      delayMs: transientDelayMs,
+      label: `[explorer] ${ChainIdMethod} on ${NetworkEndpoint.describeUrl(endpoint)}`,
+      checkResult: negate(HttpError.isTransient)
+    })
+  }
+
+  /** One `eth_chainId` request. */
+  async function requestChainId(endpoint: string): Promise<number> {
     const response = await fetch(endpoint, {
       method: JsonRPCProtocol.HttpMethod,
       headers: JsonRPCProtocol.RequestHeaders,
       body: JSON.stringify({ jsonrpc: JsonRPCProtocol.Version, id: ChainIdRequestId, method: ChainIdMethod, params: [] }),
       signal: AbortSignal.timeout(ChainIdTimeoutMs)
     })
-    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
+    if (!response.ok) throw new HttpError(response.status, response.statusText)
     const { result, error } = JsonRPCResponseEnvelopeSchemaCodec.deserialize(await response.text())
     if (error != null) throw new NestedError(`${ChainIdMethod} failed`, { context: { code: error.code, error: error.message } })
     return match(result)

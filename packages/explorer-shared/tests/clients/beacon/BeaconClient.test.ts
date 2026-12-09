@@ -2,7 +2,8 @@ import {
   BeaconClient,
   BeaconUnavailableError,
   BeaconValidatorStatus,
-  createBeaconClientDefaultOptions
+  createBeaconClientDefaultOptions,
+  HttpError
 } from "@wireio/explorer-shared"
 import { identity } from "lodash"
 
@@ -146,9 +147,9 @@ describe("BeaconClient", () => {
   describe("helpers", () => {
     it("treats network errors, 429 and 5xx as transient, other statuses not", () => {
       expect(BeaconClient.isTransient(new Error("timeout"))).toBe(true)
-      expect(BeaconClient.isTransient(new BeaconClient.HttpError(429, "Too Many Requests"))).toBe(true)
-      expect(BeaconClient.isTransient(new BeaconClient.HttpError(502, "Bad Gateway"))).toBe(true)
-      expect(BeaconClient.isTransient(new BeaconClient.HttpError(404, "Not Found"))).toBe(false)
+      expect(BeaconClient.isTransient(new HttpError(429, "Too Many Requests"))).toBe(true)
+      expect(BeaconClient.isTransient(new HttpError(502, "Bad Gateway"))).toBe(true)
+      expect(BeaconClient.isTransient(new HttpError(404, "Not Found"))).toBe(false)
     })
 
     it("builds state paths and drops a query from a path", () => {

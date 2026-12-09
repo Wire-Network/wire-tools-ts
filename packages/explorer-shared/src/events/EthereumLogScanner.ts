@@ -1,9 +1,8 @@
-import { retry } from "@wireio/cluster-tool"
 import { NestedError, getLogger } from "@wireio/shared"
 import { ethers } from "ethers"
-import { chunk, negate } from "lodash"
-import { match, P } from "ts-pattern"
+import { chunk } from "lodash"
 
+import { EthereumProvider } from "../clients/index.js"
 import { EthereumLog } from "./EthereumLog.js"
 
 const log = getLogger(__filename)
@@ -16,14 +15,6 @@ export interface EthereumLogScannerOptions {
   maxBlockRange?: number
   /** The narrowest range a refused request is split down to before the scan fails. */
   minBlockRange?: number
-  /**
-   * How many times a request is tried when the node fails transiently (a 5xx or
-   * 429 answer, a timeout, a dropped connection) before the scan fails. A
-   * transient failure never narrows the range.
-   */
-  transientAttempts?: number
-  /** The wait between those tries. */
-  transientDelayMs?: number
 }
 
 /** The resolved {@link EthereumLogScannerOptions}. */
@@ -38,9 +29,7 @@ export function createEthereumLogScannerDefaultOptions(): EthereumLogScannerOpti
   return {
     maxAddresses: EthereumLogScanner.DefaultMaxAddresses,
     maxBlockRange: EthereumLogScanner.DefaultMaxBlockRange,
-    minBlockRange: EthereumLogScanner.DefaultMinBlockRange,
-    transientAttempts: EthereumLogScanner.DefaultTransientAttempts,
-    transientDelayMs: EthereumLogScanner.DefaultTransientDelayMs
+    minBlockRange: EthereumLogScanner.DefaultMinBlockRange
   }
 }
 
@@ -49,8 +38,10 @@ export function createEthereumLogScannerDefaultOptions(): EthereumLogScannerOpti
  * public node accepts: addresses in groups, and ranges no wider than the
  * scanner's limit, which halves the refused span each time the node refuses
  * one (too many results, too wide). A scanner learns its node's limit once, so
- * later windows, later groups and later scans ask within it. A transient
- * failure ({@link EthereumLogScanner.isTransient}) is tried again as it was.
+ * later windows, later groups and later scans ask within it. A request the
+ * node did not answer ({@link EthereumProvider.isTransient}, which an
+ * {@link EthereumProvider} has already sent again) fails the scan without
+ * narrowing anything.
  */
 export class EthereumLogScanner {
   /** The resolved options. */
@@ -124,13 +115,13 @@ export class EthereumLogScanner {
 
   /**
    * Learn from a refused request: halve its span as the limit, or fail when it
-   * was already the narrowest, or when the node kept failing transiently.
+   * was already the narrowest, or when the node did not answer it.
    */
   private refused(addresses: string[], from: number, to: number, error: unknown): undefined {
     const span = to - from + 1,
-      { minBlockRange, transientAttempts } = this.config
-    if (EthereumLogScanner.isTransient(error)) {
-      throw new NestedError(`eth_getLogs ${from}-${to} failed ${transientAttempts} times`, { cause: error, context: { addresses } })
+      { minBlockRange } = this.config
+    if (EthereumProvider.isTransient(error)) {
+      throw new NestedError(`eth_getLogs ${from}-${to} was not answered`, { cause: error, context: { addresses } })
     }
     if (span <= minBlockRange) {
       throw new NestedError(`eth_getLogs refused blocks ${from}-${to} even at ${span} blocks`, { cause: error, context: { addresses } })
@@ -140,21 +131,11 @@ export class EthereumLogScanner {
     return undefined
   }
 
-  /** One `eth_getLogs` request, tried again while the node fails transiently. */
+  /** One `eth_getLogs` request. */
   private request(addresses: string[], from: number, to: number): Promise<EthereumLog[]> {
-    const { transientAttempts, transientDelayMs } = this.config
-    return retry(
-      () =>
-        this.provider.send(EthereumLogScanner.GetLogsMethod, [
-          { address: addresses, fromBlock: EthereumLogScanner.toQuantity(from), toBlock: EthereumLogScanner.toQuantity(to) }
-        ]) as Promise<EthereumLog[]>,
-      {
-        maxAttempts: transientAttempts,
-        delayMs: transientDelayMs,
-        label: `${EthereumLogScanner.GetLogsMethod} ${from}-${to}`,
-        checkResult: negate(EthereumLogScanner.isTransient)
-      }
-    )
+    return this.provider.send(EthereumLogScanner.GetLogsMethod, [
+      { address: addresses, fromBlock: EthereumLogScanner.toQuantity(from), toBlock: EthereumLogScanner.toQuantity(to) }
+    ])
   }
 }
 
@@ -179,48 +160,6 @@ export namespace EthereumLogScanner {
   export const DefaultMaxBlockRange = 50_000
   /** The narrowest range by default. */
   export const DefaultMinBlockRange = 500
-  /** Tries per request while the node fails transiently, by default. */
-  export const DefaultTransientAttempts = 5
-  /** The wait between those tries by default. */
-  export const DefaultTransientDelayMs = 2_000
-  /** The lowest HTTP status of a server-side failure. */
-  export const ServerFailureStatus = 500
-  /** The HTTP status of a rate limit. */
-  export const TooManyRequestsStatus = 429
-
-  /** The socket failures that mean the connection dropped, not that the node refused. */
-  export enum ConnectionFailure {
-    ECONNRESET = "ECONNRESET",
-    ECONNREFUSED = "ECONNREFUSED",
-    ETIMEDOUT = "ETIMEDOUT",
-    EAI_AGAIN = "EAI_AGAIN",
-    EPIPE = "EPIPE"
-  }
-
-  /**
-   * Whether a request failed for a reason another try may not meet: a 5xx or
-   * 429 answer (a gateway timeout, a rate limit), a timeout, or a dropped
-   * connection. Anything else — a JSON-RPC error, a 4xx — is the node refusing
-   * the request.
-   *
-   * @param error - The failure.
-   * @returns `true` when it is transient.
-   */
-  export function isTransient(error: unknown): boolean {
-    return match(error)
-      .when(
-        candidate => ethers.isError(candidate, "SERVER_ERROR"),
-        candidate => isTransientStatus(Number.parseInt(String((candidate as ethers.ServerError).info?.responseStatus)))
-      )
-      .when(candidate => ethers.isError(candidate, "TIMEOUT"), () => true)
-      .with({ code: P.string }, ({ code }) => Object.values<string>(ConnectionFailure).includes(code))
-      .otherwise(() => false)
-  }
-
-  /** Whether an HTTP status is a server failure or a rate limit. */
-  function isTransientStatus(status: number): boolean {
-    return status >= ServerFailureStatus || status === TooManyRequestsStatus
-  }
 
   /**
    * A block number as a JSON-RPC quantity.

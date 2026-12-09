@@ -7,6 +7,7 @@ import { getLogger, NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
 import { match, P } from "ts-pattern"
 
+import { EthereumProvider } from "../../clients/index.js"
 import {
   AddressBook,
   type ContractInterfaceEVM,
@@ -60,9 +61,7 @@ export class ChainInspectorEVM implements ChainInspector {
    */
   constructor(context: ChainInspector.Context) {
     this.interfaces = context.interfaces
-    this.provider = new ethers.JsonRpcProvider(context.endpoint, undefined, {
-      staticNetwork: true
-    })
+    this.provider = new EthereumProvider(context.endpoint)
     Object.entries(ChainInspectorEVM.Precompiles).forEach(([address, name]) =>
       this.interfaces.addressBook.setDefault(ChainKind.EVM, address, ChainInspectorEVM.precompileLabel(name))
     )
@@ -114,7 +113,8 @@ export class ChainInspectorEVM implements ChainInspector {
    * @param callArguments - The arguments, as ethers encodes them (numbers as bigints or decimal strings).
    * @param block - The block to read at.
    * @returns The entry: the value, or the decoded revert.
-   * @throws When no interface is bound to the address, or it has no function of that name taking that many arguments.
+   * @throws When no interface is bound to the address, it has no function of that name taking that many arguments,
+   *   or the node did not answer (never shown as a revert).
    */
   async readFunction(target: string, name: string, callArguments: unknown[], block: number): Promise<StateEntry> {
     const contractInterface = this.interfaces.forAddress(ChainKind.EVM, target)
@@ -557,7 +557,11 @@ export class ChainInspectorEVM implements ChainInspector {
         }
   }
 
-  /** One view function read at `block`, as a state entry. */
+  /**
+   * One view function read at `block`, as a state entry: its value, or the
+   * revert it answered with. A read the node never answered is neither, so it
+   * fails rather than passing for a revert.
+   */
   private async readView(
     contractInterface: ContractInterfaceEVM,
     target: string,
@@ -583,6 +587,9 @@ export class ChainInspectorEVM implements ChainInspector {
         }
       })
       .catch(error => {
+        if (EthereumProvider.isTransient(error)) {
+          throw new NestedError(`${fragment.name}() on ${target} was not answered`, { cause: error })
+        }
         log.debug(`[explorer] ${fragment.name}() on ${target} failed: ${error}`)
         return {
           kind: StateEntryKind.view,

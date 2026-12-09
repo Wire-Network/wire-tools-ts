@@ -3,6 +3,7 @@ import { chunk } from "lodash"
 import { match, P } from "ts-pattern"
 
 import { NetworkEndpoint } from "../../profiles/index.js"
+import { HttpError } from "../http/index.js"
 import { BeaconUnavailableError } from "./BeaconUnavailableError.js"
 import type { BeaconValidatorStatus } from "./BeaconValidatorStatus.js"
 
@@ -175,7 +176,7 @@ export class BeaconClient {
           headers: { accept: BeaconClient.JsonContentType },
           signal: AbortSignal.timeout(this.config.timeoutMs)
         })
-        if (!response.ok) throw new BeaconClient.HttpError(response.status, response.statusText)
+        if (!response.ok) throw new HttpError(response.status, response.statusText)
         return (await response.json()) as T
       } catch (error) {
         if (attempt >= this.config.retries || !BeaconClient.isTransient(error)) throw error
@@ -210,10 +211,6 @@ export namespace BeaconClient {
   export const JsonContentType = "application/json"
   /** Removed from a node URL before a path is appended. */
   export const TrailingSlash = /\/+$/
-  /** HTTP statuses worth a retry: too many requests, and server errors from here up. */
-  export const TooManyRequestsStatus = 429
-  /** The first server-error status. */
-  export const ServerErrorStatus = 500
 
   /** A state or block named by the API's keyword. */
   export enum NamedState {
@@ -347,20 +344,6 @@ export namespace BeaconClient {
     slot: string
   }
 
-  /** A beacon node's non-success HTTP status. */
-  export class HttpError extends Error {
-    /**
-     * @param status - The HTTP status.
-     * @param statusText - Its text.
-     */
-    constructor(
-      readonly status: number,
-      statusText: string
-    ) {
-      super(`HTTP ${status} ${statusText}`)
-    }
-  }
-
   /**
    * Whether a failure may pass on retry: a network error or timeout, HTTP 429
    * or a server error — not a refusal such as 404 (an old state the node no
@@ -371,7 +354,7 @@ export namespace BeaconClient {
    */
   export function isTransient(error: unknown): boolean {
     return match(error)
-      .with(P.instanceOf(HttpError), ({ status }) => status === TooManyRequestsStatus || status >= ServerErrorStatus)
+      .with(P.instanceOf(HttpError), ({ status }) => HttpError.isTransientStatus(status))
       .otherwise(() => true)
   }
 

@@ -393,8 +393,19 @@ describe("wex staking record", () => {
     IndexesAnswer = `0x${"20".padStart(64, "0")}${"1".padStart(64, "0")}${(1_657_045).toString(16).padStart(64, "0")}`,
     ZeroWord = `0x${"00".repeat(32)}`,
     CacheHome = Path.join(Sandbox, "record-cache"),
-    NetworksFile = Path.join(Sandbox, "record-networks.json")
+    NetworksFile = Path.join(Sandbox, "record-networks.json"),
+    /** The access key in the profile's RPC URL, which nothing may print. */
+    RpcKey = "0123456789abcdef"
   let ethereumServer, beaconServer, balanceReads = 0
+  /** How many of the next HTTP requests naming a method the Ethereum node answers with a 504, by method. */
+  const gatewayTimeouts = new Map()
+
+  /** Whether an HTTP request to the Ethereum node is to meet a 504, counting it when it is. */
+  function meetsGatewayTimeout(body) {
+    const method = [body].flat().map(request => request.method).find(name => gatewayTimeouts.get(name) > 0)
+    if (method != null) gatewayTimeouts.set(method, gatewayTimeouts.get(method) - 1)
+    return method != null
+  }
 
   /** A JSON-RPC quantity. */
   function quantity(value) {
@@ -459,10 +470,11 @@ describe("wex staking record", () => {
   }
 
   before(async () => {
-    const ethereum = await listen(BindConfigProvider.DefaultAnvil, (_url, body) => [
-        200,
-        Array.isArray(body) ? body.map(ethereumAnswer) : ethereumAnswer(body)
-      ]),
+    const ethereum = await listen(BindConfigProvider.DefaultAnvil, (_url, body) =>
+        meetsGatewayTimeout(body)
+          ? [504, { message: "gateway timeout" }]
+          : [200, Array.isArray(body) ? body.map(ethereumAnswer) : ethereumAnswer(body)]
+      ),
       beacon = await listen(BindConfigProvider.DefaultBiosHttp, url => {
         const data = beaconAnswer(url)
         return data == null ? [404, { code: 404, message: `no ${url}` }] : [200, { data }]
@@ -484,7 +496,7 @@ describe("wex staking record", () => {
           "stub-pool": {
             ethereum: {
               chainId: ProfileChainId,
-              rpc: { url: ethereum.url },
+              rpc: { url: `${ethereum.url}/v1/rpc/${RpcKey}` },
               beacon: [{ url: beacon.url }],
               addressBook: "./pool-book.json",
               deployBlock: 0,
@@ -544,5 +556,19 @@ describe("wex staking record", () => {
     Assert.equal(status, 0)
     Assert.match(stdout, /1 validator · 0 balance\(s\) stored/)
     Assert.match(stdout, /4545470 {2}\S+ \S+ {2}finalized block {2}already stored/)
+  })
+
+  it("reads past a node's gateway timeouts, naming the node by its host only", async () => {
+    gatewayTimeouts.set("eth_chainId", 1).set("eth_getCode", 1).set("eth_call", 1)
+    const { status, stdout, stderr } = await run(["staking", "record", "-n", "stub-pool", "--networks-file", NetworksFile, "--json"], {
+      ...RunEnvironment,
+      XDG_CACHE_HOME: Path.join(Sandbox, "retry-cache")
+    })
+    Assert.equal(status, 0, stderr)
+    Assert.deepEqual([...gatewayTimeouts.values()], [0, 0, 0])
+    Assert.equal(JSON.parse(stdout).validators, 1)
+    Assert.match(stderr, /eth_chainId on 127\.0\.0\.1:\d+ attempt 1\/5 failed: HTTP 504/)
+    Assert.match(stderr, /eth_call\S* on 127\.0\.0\.1:\d+ attempt 1\/5 failed: server response 504/)
+    Assert.ok(!`${stdout}${stderr}`.includes(RpcKey), stderr)
   })
 })

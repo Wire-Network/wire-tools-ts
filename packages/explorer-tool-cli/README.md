@@ -738,9 +738,12 @@ The capture reads at one block, by default 3 below the latest, and writes:
   `deployBlock`. The cache is saved after each answered request, so an interrupted first
   scan continues where it stopped. The scanner halves its block range when the node
   refuses one and keeps that limit for the rest of the run, so a node that accepts 10,000
-  blocks per request is asked at most that many after its first refusals. A transient
-  failure (a 5xx or 429 answer, a timeout, a dropped connection) is tried again up to 5
-  times, 2 seconds apart, without narrowing the range.
+  blocks per request is asked at most that many after its first refusals.
+- **Retries.** A read the Ethereum node does not answer (a 5xx or 429 answer such as `504
+  Gateway Timeout`, a timeout, a dropped connection) is tried up to 5 times, 2 seconds
+  apart, with a warning each time. A read that still has no answer fails the command, or,
+  where the command can go on without it, leaves that part out with a warning. It is never
+  shown as a contract's revert.
 - **Versions.** Each proxy is matched to its implementation's artifact by bytecode, so a
   deployment on older versions is read with its own ABIs. Calls a version does not have
   are listed in the manifest as skipped.
@@ -879,9 +882,9 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
   event (such as `KeyBondManager.registerKey`) is not in `transactions/`; its effect is in
   the calls. Public beacon nodes keep only recent states, so a capture holds head and
   finalized balances, not past ones.
-- **A staking view reads every contract in one run.** A public node that answers one
-  read with a transient error (such as a `504 Gateway Timeout`) fails the view; the event
-  scan retries such errors, contract reads do not. Run the view again.
+- **A failure inside a normal reply is not retried.** Some Ethereum nodes report a rate
+  limit or an internal error as a JSON-RPC error in an HTTP 200 reply. For a contract read
+  that looks the same as a revert, so it is shown as one and not tried again.
 - **`trace --follow` reaches only what the cluster recorded.** An attestation is followed
   through the envelope the OPP store holds for it, and a delivery is found only while its
   chain still keeps the transaction.

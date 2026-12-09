@@ -35,9 +35,7 @@ describe("EthereumLogScanner", () => {
     expect(createEthereumLogScannerDefaultOptions()).toEqual({
       maxAddresses: 10,
       maxBlockRange: 50_000,
-      minBlockRange: 500,
-      transientAttempts: 5,
-      transientDelayMs: 2_000
+      minBlockRange: 500
     })
   })
 
@@ -139,32 +137,16 @@ describe("EthereumLogScanner", () => {
     })
   })
 
-  it("tries a request again while the node fails transiently, without narrowing the range", async () => {
-    let failures = 2
-    const { provider, requests } = createNode(() => {
-        if (failures-- > 0) throw gatewayTimeout()
-        return []
-      }),
-      scanner = new EthereumLogScanner(provider, { maxBlockRange: 100, transientDelayMs: 0 })
-    await scanner.scan([createAddress(1)], 1, 100)
-    expect(requests.map(({ from, to }) => [from, to])).toEqual([
-      [1, 100],
-      [1, 100],
-      [1, 100]
-    ])
-    expect(scanner.blockRangeLimit).toBe(100)
-  })
-
-  it("fails after its transient tries, naming the blocks and keeping the last failure, its limit unchanged", async () => {
+  it("fails when the node does not answer, naming the blocks and keeping the failure, its limit unchanged", async () => {
     const { provider, requests } = createNode(() => {
         throw gatewayTimeout()
       }),
-      scanner = new EthereumLogScanner(provider, { maxBlockRange: 100, minBlockRange: 50, transientAttempts: 3, transientDelayMs: 0 })
+      scanner = new EthereumLogScanner(provider, { maxBlockRange: 100, minBlockRange: 50 })
     await expect(scanner.scan([createAddress(1)], 1, 100)).rejects.toMatchObject({
-      message: expect.stringContaining("eth_getLogs 1-100 failed 3 times"),
+      message: expect.stringContaining("eth_getLogs 1-100 was not answered"),
       cause: expect.objectContaining({ code: "SERVER_ERROR" })
     })
-    expect(requests).toHaveLength(3)
+    expect(requests).toHaveLength(1)
     expect(scanner.blockRangeLimit).toBe(100)
   })
 
@@ -172,24 +154,6 @@ describe("EthereumLogScanner", () => {
     const { provider, requests } = createNode(() => [])
     await expect(new EthereumLogScanner(provider).scan([createAddress(1)], 10, 9)).resolves.toEqual([])
     expect(requests).toEqual([])
-  })
-
-  describe("isTransient", () => {
-    it("is true for a server failure, a rate limit, a timeout and a dropped connection", () => {
-      expect(EthereumLogScanner.isTransient(gatewayTimeout())).toBe(true)
-      expect(EthereumLogScanner.isTransient(serverError("429 Too Many Requests"))).toBe(true)
-      expect(EthereumLogScanner.isTransient(ethers.makeError("request timeout", "TIMEOUT"))).toBe(true)
-      expect(EthereumLogScanner.isTransient(Object.assign(new Error("socket hang up"), { code: EthereumLogScanner.ConnectionFailure.ECONNRESET }))).toBe(
-        true
-      )
-    })
-
-    it("is false for the node refusing the request", () => {
-      expect(EthereumLogScanner.isTransient(serverError("413 Payload Too Large"))).toBe(false)
-      expect(EthereumLogScanner.isTransient(ethers.makeError("query exceeds max block range 10000", "UNKNOWN_ERROR"))).toBe(false)
-      expect(EthereumLogScanner.isTransient(new Error("query returned more than 10000 results"))).toBe(false)
-      expect(EthereumLogScanner.isTransient(undefined)).toBe(false)
-    })
   })
 
   it("spells block numbers as JSON-RPC quantities", () => {
@@ -204,10 +168,8 @@ function EthereumLogScannerBlock(entry: EthereumLog): number {
 
 /** The failure an HTTP gateway timeout gives through ethers. */
 function gatewayTimeout(): ethers.ServerError {
-  return serverError("504 Gateway Timeout")
-}
-
-/** The failure an HTTP answer with `responseStatus` gives through ethers. */
-function serverError(responseStatus: string): ethers.ServerError {
-  return ethers.makeError("server response", "SERVER_ERROR", { request: new ethers.FetchRequest("https://rpc.example"), info: { responseStatus } })
+  return ethers.makeError("server response", "SERVER_ERROR", {
+    request: "rpc.example",
+    info: { responseStatus: "504 Gateway Timeout" }
+  })
 }

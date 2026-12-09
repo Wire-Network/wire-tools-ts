@@ -50,6 +50,16 @@ describe("LiqEthReader", () => {
     await expect(reader.callUntilError(LiqEthContract.StakingModule, "absent")).resolves.toEqual([])
   })
 
+  it("fails rather than ending an array at a read the node did not answer", async () => {
+    const { inspector } = createFakeInspector(() => 1n),
+      original = inspector.readFunction,
+      reader = new LiqEthReader(inspector, deployment, Block)
+    inspector.readFunction = jest.fn((...args: Parameters<typeof original>) =>
+      args[2][0] === 2n ? Promise.reject(new Error("allValIndexes() was not answered")) : original(...args)
+    )
+    await expect(reader.callUntilError(LiqEthContract.StakingModule, "allValIndexes")).rejects.toThrow("was not answered")
+  })
+
   it("stops reading an array at the cap", async () => {
     const { inspector } = createFakeInspector(() => 1n),
       reader = new LiqEthReader(inspector, deployment, Block)

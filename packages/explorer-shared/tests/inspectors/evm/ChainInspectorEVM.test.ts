@@ -41,6 +41,14 @@ function createResolver(): InterfaceResolver {
   )
 }
 
+/** The failure an HTTP gateway timeout gives through the provider. */
+function gatewayTimeout(): ethers.ServerError {
+  return ethers.makeError("server response 504 Gateway Timeout", "SERVER_ERROR", {
+    request: "rpc.example",
+    info: { responseStatus: "504 Gateway Timeout" }
+  })
+}
+
 /** What differs between the mined transactions the tests serve. */
 interface MinedFields {
   to?: string
@@ -420,6 +428,11 @@ describe("ChainInspectorEVM", () => {
       await expect(inspector.state(Recipient)).rejects.toThrow(/no ABI for/)
     })
 
+    it("fails when the node does not answer one of the reads", async () => {
+      stubCalls({ epoch: [9n], owner: [Sender] }).mockRejectedValueOnce(gatewayTimeout())
+      await expect(inspector.state(Pool)).rejects.toThrow("was not answered")
+    })
+
     it("reads at the block it is given, without asking for the latest", async () => {
       const call = stubCalls({ epoch: [9n], owner: [Sender] }),
         state = await inspector.state(Pool, { block: 33 })
@@ -449,6 +462,14 @@ describe("ChainInspectorEVM", () => {
         .spyOn(ethers.JsonRpcProvider.prototype, "call")
         .mockRejectedValue(Object.assign(new Error("execution reverted"), { data: pool.encodeErrorResult("InsufficientBalance", [0n, 1n]) }))
       expect((await inspector.readFunction(Pool, "balanceOf", [Sender], 21)).error).toMatchObject({ name: "InsufficientBalance" })
+    })
+
+    it("fails on a read the node did not answer, never taking it for a revert", async () => {
+      jest.spyOn(ethers.JsonRpcProvider.prototype, "call").mockRejectedValue(gatewayTimeout())
+      await expect(inspector.readFunction(Pool, "owner", [], 21)).rejects.toMatchObject({
+        message: expect.stringContaining(`owner() on ${Pool} was not answered`),
+        cause: expect.objectContaining({ code: "SERVER_ERROR" })
+      })
     })
 
     it("refuses a function the interface lacks, and an address without an ABI", async () => {

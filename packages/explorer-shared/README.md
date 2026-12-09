@@ -243,15 +243,21 @@ network profile rather than a cluster directory.
   `~/.config/wex/networks.json`); `.assert(name)` returns one profile with its paths made
   absolute. A `NetworkEndpoint` is `{ url }` or `{ env }`; `NetworkEndpoint.describe`
   names it by host or variable, never by its URL's path.
+- **`EthereumProvider`** is the JSON-RPC provider of every Ethereum read
+  (`ChainInspectorEVM.provider` and contract discovery). It sends a request, or a batch,
+  again after a transient failure (`EthereumProvider.isTransient`: a 5xx or 429 answer, a
+  timeout, a dropped connection), and names the node by its host in any failure, where
+  ethers would print the whole URL. A read still unanswered after its tries fails:
+  `ChainInspectorEVM` records a view's *revert* as its entry's error, never a read the
+  node did not answer, which would otherwise end an array early or drop a figure.
 - **`NetworkContractRegistry.create(network)`** checks the node's chain id against the
   profile, then reads the address book through the same discovery as a cluster: each
   proxy matched to its implementation artifact by bytecode, labels and interfaces
   registered.
 - **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
   ranges no wider than its learned limit (`blockRangeLimit`), which halves the span of
-  each request the node refuses and holds for the scanner's life; a transient failure
-  (`EthereumLogScanner.isTransient`: a 5xx or 429 answer, a timeout, a dropped
-  connection) is retried through cluster-tool's `retry` instead. `windows(…)` yields each
+  each request the node refuses and holds for the scanner's life; a request the node did
+  not answer fails the scan without narrowing anything. `windows(…)` yields each
   answered request as it arrives; `scan(…)` collects them. `EthereumLogCache` keeps
   decoded-ready logs per address up to the finalized block, one JSON Lines file each,
   saving after every window, and scans only the blocks after them.

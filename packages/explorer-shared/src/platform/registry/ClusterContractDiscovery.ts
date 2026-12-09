@@ -20,6 +20,7 @@ import { ethers } from "ethers"
 import { groupBy, snakeCase, sortBy, uniq } from "lodash"
 import { match } from "ts-pattern"
 
+import { EthereumProvider } from "../../clients/index.js"
 import { AddressBook, ContractInterface, type AddressBookEntry } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
 import { EthereumArtifactIndex } from "./EthereumArtifactIndex.js"
@@ -152,9 +153,7 @@ export namespace ClusterContractDiscovery {
       byAddress = groupBy(named, ([, address]) => address.toLowerCase()),
       artifacts = EthereumArtifactIndex.load(ethereumPath),
       provider = nodeAnswers
-        ? new ethers.JsonRpcProvider(endpoint, undefined, {
-            staticNetwork: chainId == null ? true : ethers.Network.from(chainId)
-          })
+        ? new EthereumProvider(endpoint, { chainId })
         : undefined
     try {
       const contracts = await Promise.all(
