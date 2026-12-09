@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util"
 
 import {
+  BeaconBalanceSource,
   CallKind,
   createRenderDefaultOptions,
   ExplorerRenderer,
@@ -28,6 +29,8 @@ import {
   type StakingBalanceRecord,
   type StakingFlows,
   type StakingRound,
+  type StakingSummary,
+  type StakingValidatorDetail,
   type StakingYield,
   type StakingOperator,
   type StakingSource,
@@ -1047,6 +1050,262 @@ describe("ExplorerRenderer", () => {
           index: "1002839973199599462740457358",
           subsidyRateBasisPoints: 300,
           windows: [{ window: "lastRound", rounds: 1, validatorRate: 0.025099 }, {}, {}, { window: "sinceStart" }]
+        })
+      })
+    })
+
+    describe("validator", () => {
+      const gwei = (value: bigint) => ({ value: value * 10n ** 9n, symbol: "ETH", decimals: 18 }),
+        Active = Validators[2],
+        StakingModule = { address: "0x00000000000000000000000000000000000000a3", label: "StakingModule" },
+        Detail: StakingValidatorDetail = {
+          ...Source,
+          validator: { ...Active, id: `0x${"3c".repeat(32)}`, activationEpoch: 141_950n },
+          epochTimes: { activation: new Date(2026, 11, 8, 3, 30) },
+          lifecycle: [
+            {
+              emitter: StakingModule,
+              name: "Deposited",
+              arguments: [{ name: "id", type: "bytes32", value: `0x${"3c".repeat(32)}` }],
+              time: new Date(2026, 9, 12, 17, 11),
+              block: 1_300_000,
+              transaction: `0x${"02".repeat(32)}`,
+              naming: ["id"]
+            },
+            {
+              emitter: StakingModule,
+              name: "ActivationEpochRecorded",
+              arguments: [
+                { name: "valIndex", type: "uint64", value: 1_657_045n },
+                { name: "activationEpoch", type: "uint64", value: 141_950n }
+              ],
+              time: new Date(2026, 9, 13, 9, 2),
+              block: 1_300_500,
+              transaction: `0x${"05".repeat(32)}`,
+              naming: ["valIndex"]
+            }
+          ],
+          balances: {
+            readings: [
+              { slot: 4_545_470n, time: new Date(2026, 11, 8, 13, 44), balance: gwei(32_082_800_000n), source: BeaconBalanceSource.snapshot },
+              { slot: 4_560_000n, time: new Date(2026, 11, 10, 14, 10), balance: gwei(32_083_100_500n), source: BeaconBalanceSource.beacon }
+            ],
+            stored: 14,
+            first: { slot: 4_400_000n, time: new Date(2026, 10, 18, 8, 50), balance: gwei(32_000_000_000n), source: BeaconBalanceSource.snapshot }
+          },
+          rounds: [
+            {
+              target: new Date(2026, 10, 10, 19, 4),
+              slot: 4_345_470n,
+              finalizedAt: new Date(2026, 10, 10, 19, 24),
+              earnings: {
+                validator: { pubkey: Active.pubkey, index: 1_657_045n },
+                before: gwei(32_020_000_000n),
+                after: gwei(32_023_410_000n),
+                change: gwei(3_410_000n),
+                topUps: gwei(0n),
+                withdrawals: gwei(0n),
+                earned: gwei(3_410_000n)
+              }
+            },
+            {
+              target: new Date(2026, 11, 8, 13, 44),
+              slot: 4_545_470n,
+              earnings: {
+                validator: { pubkey: Active.pubkey, index: 1_657_045n },
+                topUps: gwei(0n),
+                withdrawals: gwei(0n),
+                missing: "no balance stored at the previous target"
+              }
+            }
+          ]
+        }
+
+      it("prints its facts, its events with what does not name it, its latest stored balances and its earnings in each round", () => {
+        expect(ExplorerRenderer.validator(OutputFormat.text, Detail).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  validator 1657045  active",
+          `    public key  ${Active.pubkey}`,
+          `    key id      0x${"3c".repeat(32)}`,
+          "    index       1657045 · recorded by the pool",
+          "    operator    deployer 0x8950f8c02FC146068F05C795B6Bc313A90290800",
+          "    deposited   2026-10-12 17:11",
+          "    activation  epoch 141950 · 2026-12-08 03:30",
+          "    beacon      active_ongoing · balance 32.082800000 ETH · effective 32.0000 ETH",
+          "  2 events",
+          "    TIME              EVENT                    CONTRACT       DETAIL                  TRANSACTION",
+          "    2026-10-12 17:11  Deposited                StakingModule                          0x0202020202…0202",
+          "    2026-10-13 09:02  ActivationEpochRecorded  StakingModule  activationEpoch 141950  0x0505050505…0505",
+          "    (KeyBondManager V2 and later emit no event when a key is registered)",
+          "  stored balances: showing 2 of 14 · first slot 4400000 · 2026-11-18 08:50",
+          "       SLOT  TIME              BALANCE (ETH)  SOURCE",
+          "    4545470  2026-12-08 13:44   32.082800000  crank snapshot",
+          "    4560000  2026-12-10 14:10   32.083100500  beacon node",
+          "  earnings in 2 rounds · 0.003410 ETH earned in all · 1 without a figure",
+          "    TARGET               SLOT  BEFORE (ETH)  AFTER (ETH)  CHANGE (ETH)  TOP-UPS (ETH)  WITHDRAWALS (ETH)  EARNED (ETH)  NOTE",
+          "    2026-11-10 19:04  4345470     32.020000    32.023410      0.003410       0.000000           0.000000      0.003410",
+          "    2026-12-08 13:44  4545470                                                0.000000           0.000000                no balance stored at the previous target"
+        ])
+      })
+
+      it("says when no event names it, nothing is stored and no round includes it, and leaves out facts it lacks", () => {
+        const text = ExplorerRenderer.validator(OutputFormat.text, {
+          ...Detail,
+          validator: Validators[1],
+          epochTimes: {},
+          lifecycle: [],
+          balances: { readings: [], stored: 0 },
+          rounds: []
+        })
+        expect(text.split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  validator 0xa31da8351d…9183  deposited",
+          `    public key  ${Validators[1].pubkey}`,
+          "    key id      0x02",
+          "    operator    0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8",
+          "  0 events",
+          "    no event names it",
+          "    (KeyBondManager V2 and later emit no event when a key is registered)",
+          "  stored balances: none stored",
+          "  earnings in 0 rounds",
+          "    no finalized round includes it"
+        ])
+      })
+
+      it("prints the epochs of an exited validator, the beacon chain's index, a slashing and full transaction hashes", () => {
+        const text = ExplorerRenderer.validator(
+          OutputFormat.text,
+          {
+            ...Detail,
+            validator: {
+              ...Detail.validator,
+              stage: StakingValidatorStage.slashed,
+              indexRecorded: false,
+              exitEpoch: 150_000n,
+              withdrawableEpoch: 150_256n,
+              beacon: { ...Active.beacon, slashed: true }
+            },
+            epochTimes: { ...Detail.epochTimes, exit: new Date(2026, 11, 20, 1, 0), withdrawable: new Date(2026, 11, 21, 4, 0) }
+          },
+          { fullValues: true }
+        )
+        expect(text).toContain("    index         1657045 · the beacon chain's; the pool has not recorded it")
+        expect(text).toContain("    exit          epoch 150000 · 2026-12-20 01:00")
+        expect(text).toContain("    withdrawable  epoch 150256 · 2026-12-21 04:00")
+        expect(text).toContain("effective 32.0000 ETH · slashed")
+        expect(text).toContain(`0x${"02".repeat(32)}`)
+      })
+
+      it("colours the stage and the headings on a terminal", () => {
+        const text = ExplorerRenderer.validator(OutputFormat.text, Detail, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+        expect(stripVTControlCharacters(text)).toBe(ExplorerRenderer.validator(OutputFormat.text, Detail))
+      })
+
+      it("prints the detail as JSON, chains by name and numbers as strings", () => {
+        expect(JSON.parse(ExplorerRenderer.validator(OutputFormat.json, Detail))).toMatchObject({
+          chain: "EVM",
+          network: "hoodi-bdj5",
+          validator: { chain: "EVM", index: "1657045", activationEpoch: "141950" },
+          lifecycle: [{ name: "Deposited", block: 1_300_000, naming: ["id"] }, { name: "ActivationEpochRecorded" }],
+          balances: { stored: 14, readings: [{ slot: "4545470", source: "snapshot" }, { source: "beacon" }] },
+          rounds: [{ slot: "4345470", earnings: { earned: { value: "3410000000000000" } } }, { earnings: { missing: "no balance stored at the previous target" } }]
+        })
+      })
+    })
+
+    describe("summary", () => {
+      const ether = (value: bigint) => ({ value: value * Ether, symbol: "ETH", decimals: 18 }),
+        Summary: StakingSummary = {
+          ...Source,
+          validators: {
+            total: 5,
+            stages: { [StakingValidatorStage.deposited]: 2, [StakingValidatorStage.active]: 3 },
+            onBeacon: 3,
+            beaconBalance: { value: 96_248_400_000n * 10n ** 9n, symbol: "ETH", decimals: 18 }
+          },
+          operators: { total: 2, canAddKey: 1, spareKeys: 2 },
+          flows: {
+            depositReserve: ether(32n),
+            pendingKeys: 1,
+            fundableKeys: 1,
+            inFlight: 2,
+            inFlightAmount: ether(64n),
+            topUps: 1,
+            exitRequests: 1,
+            exiting: 1,
+            received: ether(33n),
+            unswept: ether(1n),
+            withdrawalRequests: 2,
+            withdrawalsNeeded: ether(3n)
+          },
+          yield: {
+            rounds: 13,
+            total: { value: 343_242_000_000_000_000n, symbol: "ETH", decimals: 18 },
+            index: 1_002_839_973_199_599_462_740_457_358n,
+            subsidyRateBasisPoints: 283,
+            rates: [
+              { window: StakingYieldWindow.lastRound, validatorRate: 0.0251, holderRate: 0.0151 },
+              { window: StakingYieldWindow.week, holderRate: 0.0575 },
+              { window: StakingYieldWindow.month },
+              { window: StakingYieldWindow.sinceStart, validatorRate: 0.0233, holderRate: 0.0171 }
+            ]
+          }
+        }
+
+      it("prints the validators, operators, each flow and the yield with its rates over each period", () => {
+        expect(ExplorerRenderer.summary(OutputFormat.text, Summary).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-08 12:39:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
+          "  validators           5 · 2 deposited · 3 active",
+          "  on the beacon chain  96.2484 ETH · 3 validators",
+          "  operators            2 · 1 can add a key · 2 spare keys",
+          "  funds coming in",
+          "    deposit reserve                 32.0000 ETH · 1 of 1 waiting key can be deposited now",
+          "    on the way to the beacon chain  2 validators · 64.0000 ETH",
+          "  funds going out",
+          "    top-ups                         1",
+          "    exit requests                   1",
+          "    leaving the beacon chain        1 validator",
+          "    received from the beacon chain  33.0000 ETH",
+          "    landed, not yet swept           1.0000 ETH",
+          "    withdrawal requests             2 unclaimed · still needed 3.0000 ETH",
+          "  yield",
+          "    validator yield  0.343242 ETH over 13 rounds",
+          "    validator APR    last round 2.51% · 7 days - · 30 days - · since start 2.33%",
+          "    holder APR       last round 1.51% · 7 days 5.75% · 30 days - · since start 1.71%",
+          "    holders' index   1.002839973",
+          "    subsidy rate     2.83% a year (configured)"
+        ])
+      })
+
+      it("says when the pool has no yield oracle, why the subsidy rate was not read, and leaves out an absent beacon total", () => {
+        const { onBeacon, beaconBalance, ...validators } = Summary.validators,
+          without = ExplorerRenderer.summary(OutputFormat.text, { ...Summary, validators, yield: undefined }).split("\n")
+        expect(onBeacon).toBe(3)
+        expect(beaconBalance).toBeDefined()
+        expect(without.slice(-2)).toEqual(["  yield", "    no yield oracle"])
+        expect(without.some(line => line.includes("on the beacon chain  "))).toBe(false)
+        const failed = ExplorerRenderer.summary(OutputFormat.text, {
+          ...Summary,
+          yield: { ...Summary.yield, subsidyRateBasisPoints: undefined, subsidyRateError: "504 Gateway Timeout", index: undefined }
+        })
+        expect(failed).toContain("    subsidy rate     not read (504 Gateway Timeout)")
+        expect(failed).not.toContain("holders' index")
+      })
+
+      it("colours the headings on a terminal", () => {
+        const text = ExplorerRenderer.summary(OutputFormat.text, Summary, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+      })
+
+      it("prints the summary as JSON, chains by name and numbers as strings", () => {
+        expect(JSON.parse(ExplorerRenderer.summary(OutputFormat.json, Summary))).toMatchObject({
+          chain: "EVM",
+          network: "hoodi-bdj5",
+          validators: { total: 5, stages: { deposited: 2, active: 3 }, beaconBalance: { value: "96248400000000000000" } },
+          operators: { canAddKey: 1 },
+          flows: { inFlight: 2, depositReserve: { value: "32000000000000000000" } },
+          yield: { rounds: 13, index: "1002839973199599462740457358", rates: [{ window: "lastRound", validatorRate: 0.0251 }, {}, {}, {}] }
         })
       })
     })

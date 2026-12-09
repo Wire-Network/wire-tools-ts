@@ -75,4 +75,26 @@ describe("BeaconBalanceStore", () => {
     expect(store.balancesAt(500).get("1")).toBe(10n)
     expect(store.balancesAt(501).get("1")).toBe(12n)
   })
+
+  describe("history", () => {
+    it("gives one validator's balances across every file, oldest slot first, with where each came from", async () => {
+      await store.store(reading(4_545_760, { "1657045": "32083000000", "1657046": "32178000000" }))
+      await store.store({ ...reading(4_545_470, { "1657045": "32082923579" }, "snapshot_1796759040.json"), source: BeaconBalanceSource.snapshot })
+      await store.store(reading(4_353_088, { "1657045": "32040000000" }))
+      expect(store.history("1657045")).toEqual([
+        { slot: 4_353_088, gwei: 32_040_000_000n, source: BeaconBalanceSource.beacon, from: "beacon.example" },
+        { slot: 4_545_470, gwei: 32_082_923_579n, source: BeaconBalanceSource.snapshot, from: "snapshot_1796759040.json" },
+        { slot: 4_545_760, gwei: 32_083_000_000n, source: BeaconBalanceSource.beacon, from: "beacon.example" }
+      ])
+      expect(store.history("1657046").map(entry => entry.slot)).toEqual([4_545_760])
+    })
+
+    it("keeps a slot's first stored balance, and gives nothing for a validator it never stored or an empty store", async () => {
+      expect(store.history("1")).toEqual([])
+      await store.store(reading(500, { "1": "10" }))
+      await store.store(reading(500, { "1": "11", "2": "20" }))
+      expect(store.history("1")).toEqual([{ slot: 500, gwei: 10n, source: BeaconBalanceSource.beacon, from: "beacon.example" }])
+      expect(store.history("3")).toEqual([])
+    })
+  })
 })

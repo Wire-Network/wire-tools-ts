@@ -254,7 +254,7 @@ export namespace LiqEthCapture {
         views,
         events: events.decoded,
         pendingKeyHashes: pending?.pubkeyHashes ?? [],
-        uploadedPubkeys: await LiqEthDiscovery.readUploadedPubkeys(inspector, events.decoded, config.concurrency),
+        uploadedPubkeys: (await LiqEthDiscovery.readUploads(inspector, events.decoded, config.concurrency)).map(upload => upload.pubkey),
         knownWallets: Object.keys(network.profile.ethereum.labels),
         contractAddresses: registry.ofChain(ChainKind.EVM).map(contract => contract.address)
       })

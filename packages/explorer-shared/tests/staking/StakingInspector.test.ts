@@ -90,4 +90,25 @@ describe("StakingInspector", () => {
       expect(StakingInspector.selectOperators(operators, { canAddOnly: true })).toEqual([operators[1]])
     })
   })
+
+  describe("findValidator", () => {
+    const pubkey = `0x${"ab".repeat(48)}`,
+      digest = `0x${"cd".repeat(32)}`,
+      validators: StakingValidator[] = [
+        { ...validator(StakingValidatorStage.registered, Deployer), id: `0x${"01".repeat(32)}` },
+        { ...validator(StakingValidatorStage.active, X), id: digest, pubkey, index: 1_657_046n, indexRecorded: true }
+      ]
+
+    it("finds a validator by its index, its public key or its key's id, in any letter case", () => {
+      expect(StakingInspector.findValidator(validators, "1657046")).toBe(validators[1])
+      expect(StakingInspector.findValidator(validators, ` ${pubkey.toUpperCase().replace("0X", "0x")} `)).toBe(validators[1])
+      expect(StakingInspector.findValidator(validators, digest.toUpperCase().replace("0X", "0x"))).toBe(validators[1])
+    })
+
+    it("finds nothing for an index no validator has, or an id that matches no key", () => {
+      expect(StakingInspector.findValidator(validators, "1657047")).toBeUndefined()
+      expect(StakingInspector.findValidator(validators, "0x99")).toBeUndefined()
+      expect(StakingInspector.findValidator([], "1")).toBeUndefined()
+    })
+  })
 })

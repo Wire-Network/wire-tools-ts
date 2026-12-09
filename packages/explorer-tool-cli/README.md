@@ -53,9 +53,11 @@ command's flags with worked examples.
 - **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
   cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
   and the three nodes itself.
-- **Staking views** (`staking validators`, `staking operators`, `staking flows`,
-  `staking rounds`, `staking yield`, `staking capture`, `staking record`) read a liqETH deployment on a live Ethereum network (mainnet, hoodi) or
-  a local cluster's anvil. You name a network profile with `-n`.
+- **Staking views** (`staking summary`, the default, `staking validators`,
+  `staking validator`, `staking operators`, `staking flows`, `staking rounds`,
+  `staking yield`, `staking capture`, `staking record`) read a liqETH deployment on a
+  live Ethereum network (mainnet, hoodi) or a local cluster's anvil. You name a network
+  profile with `-n`.
 
 ## Generic commands
 
@@ -368,6 +370,49 @@ directory. **Keep keyed URLs out of the document:** a URL that carries an access
 (such as a blockpi beacon URL) goes in an environment variable named with `env`. `wex`
 prints only an endpoint's host, or the variable's name, never its path or query.
 
+### `wex staking summary` — the pool in brief
+
+```bash
+# The bdj5 pool's validators, operators, flows and yield, from one read
+wex staking summary -n hoodi-bdj5
+
+# The same: the summary is the staking group's default view
+wex staking -n hoodi-bdj5
+
+# The same for mainnet, as JSON
+wex staking summary -n mainnet --json
+```
+
+```
+hoodi-bdj5  block 4176451  2026-12-08 22:50:12.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  validators           5 · 2 deposited · 3 active
+  on the beacon chain  96.3451 ETH · 3 validators
+  operators            2 · 0 can add a key · 0 spare keys
+  funds coming in
+    deposit reserve                 0.0000 ETH · 0 of 0 waiting keys can be deposited now
+    on the way to the beacon chain  2 validators · 64.0000 ETH
+  funds going out
+    top-ups                         0
+    exit requests                   0
+    leaving the beacon chain        0 validators
+    received from the beacon chain  0.0000 ETH
+    landed, not yet swept           0.0000 ETH
+    withdrawal requests             0 unclaimed · still needed 0.0000 ETH
+  yield
+    validator yield  0.343242 ETH over 13 rounds
+    validator APR    last round 2.51% · 7 days 2.51% · 30 days 2.39% · since start 2.33%
+    holder APR       last round 1.51% · 7 days 5.75% · 30 days 3.03% · since start 1.70%
+    holders' index   1.002839973
+    subsidy rate     2.83% a year (configured)
+```
+
+Each line is the headline of one view, from the same read: the validators by stage and
+what the beacon chain holds of them (`staking validators`), the operators that can add a
+key and the keys their bonds cover beyond the reserved ones (`staking operators`), the
+flows (`staking flows`), and the yield with both rates over each period (`staking
+yield`). A pool without a yield oracle prints `no yield oracle` under `yield`. Run the
+view itself for the rows behind a line.
+
 ### `wex staking validators` — every key and its stage
 
 ```bash
@@ -420,6 +465,66 @@ Each key is in one **stage**, which `--state` selects (several may be named):
   number). Each contract's earlier versions are registered too, so their events still
   decode after an upgrade.
 - **`--operator`** takes an address in any case, or a label from the profile.
+
+### `wex staking validator` — one validator in depth
+
+```bash
+# Validator 1657046 of the bdj5 pool, by its index
+wex staking validator 1657046 -n hoodi-bdj5
+
+# A key with no index yet, by its public key (its key's id works too)
+wex staking validator 0x864dec3c2970af1a380a516fe6f5734a1f38ece7911c78a303337fb6349ef5165e95271a0a3832c72e26826a9f8d5708 -n hoodi-bdj5
+
+# The same validator, listing its last 30 stored balances, as JSON
+wex staking validator 1657046 -n hoodi-bdj5 --readings 30 --json
+```
+
+```
+hoodi-bdj5  block 4176452  2026-12-08 22:50:24.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
+  validator 1657046  active
+    public key  0xaaeb123785cd543e0a9708002cf5b7c81a5b560cb2b11f03dee200cf48ba714fd093401e553981ee9c6edb4593143b7e
+    key id      0xb7b1c9246ddd60f8462128d7e07c7cc69131a41770db104f4a030ceb940a23de
+    index       1657046 · recorded by the pool
+    operator    deployer 0x8950f8c02FC146068F05C795B6Bc313A90290800
+    deposited   2026-10-12 17:11
+    activation  epoch 129333 · 2026-10-13 02:41
+    beacon      active_ongoing · balance 32.178213373 ETH · effective 32.0000 ETH
+  3 events
+    TIME              EVENT                    CONTRACT       DETAIL              TRANSACTION
+    2026-10-12 17:11  Deposited                StakingModule                      0xdd127a4887…c56f
+    2026-10-13 14:28  ActivationEpochRecorded  StakingModule  epoch 129333        0x8670fe6281…d6e0
+    2026-10-13 14:28  ActivationProofVerified  StakingModule  proofTs 1791908388  0x8670fe6281…d6e0
+    (KeyBondManager V2 and later emit no event when a key is registered)
+  stored balances: showing 10 of 82 · first slot 4154592 · 2026-10-15 07:48
+       SLOT  TIME              BALANCE (ETH)  SOURCE
+    4547840  2026-12-08 21:38   32.178140381  beacon node
+    …
+    4548128  2026-12-08 22:35   32.178198588  beacon node
+  earnings in 13 rounds · 0.177592 ETH earned in all
+    TARGET               SLOT  BEFORE (ETH)  AFTER (ETH)  CHANGE (ETH)  TOP-UPS (ETH)  WITHDRAWALS (ETH)  EARNED (ETH)  NOTE
+    2026-10-15 07:48  4154592     32.000000    32.003427      0.003427       0.000000           0.000000      0.003427  from its 32 ETH deposit
+    …
+    2026-12-08 13:44  4545470     32.087209    32.177592      0.090383       0.000000           0.000000      0.090383
+```
+
+- **The id** is a decimal validator index, a public key (`0x` + 96 hex digits) or the
+  key's id (its digest, `0x` + 64 hex digits), in any letter case.
+- **Facts.** Its key, key id, index (or the beacon chain's, when the pool has not recorded
+  it), operator, deposit time, queue place, and when its activation, exit and
+  withdrawable epochs fall, from StakingModule's record of the beacon chain's clock.
+- **Events.** Every event the pool emitted about it, in order, each with the arguments
+  that do not merely name it (`DETAIL`) and its transaction: the upload (version 1),
+  deposit, index updates, activation records and proofs, deferrals and swaps, top-ups,
+  exit requests, forced exits, withdrawal records and proofs, removal and invalidation.
+  A key uploaded under version 1 is named in its events by the sequence number its upload
+  took, which `wex` finds through the upload's transaction. KeyBondManager V2 and later
+  emit no event when a key is registered, so such a key's events start at its deposit.
+- **Stored balances.** The latest `--readings` (default 10) balances `wex staking record`
+  stored for it, from a beacon node or a confirmed crank snapshot, with how many are
+  stored and the first one. A validator without an index has none.
+- **Earnings.** Its row of each finalized yield round, as `wex staking rounds --earnings`
+  prints it, and the total earned. A pool whose StakingModule records no clock leaves out
+  the times and the rounds, with a warning.
 
 ### `wex staking operators` — who can add a key
 
@@ -774,6 +879,9 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
   event (such as `KeyBondManager.registerKey`) is not in `transactions/`; its effect is in
   the calls. Public beacon nodes keep only recent states, so a capture holds head and
   finalized balances, not past ones.
+- **A staking view reads every contract in one run.** A public node that answers one
+  read with a transient error (such as a `504 Gateway Timeout`) fails the view; the event
+  scan retries such errors, contract reads do not. Run the view again.
 - **`trace --follow` reaches only what the cluster recorded.** An attestation is followed
   through the envelope the OPP store holds for it, and a delivery is found only while its
   chain still keeps the transaction.

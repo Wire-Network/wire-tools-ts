@@ -3,9 +3,9 @@ import Path from "node:path"
 
 import { withFileLock } from "@wireio/cluster-tool"
 import { getLogger } from "@wireio/shared"
-import { pickBy } from "lodash"
+import { pickBy, sortBy, uniqBy } from "lodash"
 
-import { type BeaconBalanceReading, BeaconBalanceReadingCodec } from "./BeaconBalanceReading.js"
+import { type BeaconBalanceReading, BeaconBalanceReadingCodec, type BeaconBalanceSource } from "./BeaconBalanceReading.js"
 
 const log = getLogger(__filename)
 
@@ -37,6 +37,26 @@ export class BeaconBalanceStore {
         .forEach(([index, gwei]) => balances.set(index, BigInt(gwei)))
       return balances
     }, new Map<string, bigint>())
+  }
+
+  /**
+   * One validator's stored balances across every slot, oldest first: at each
+   * slot its first stored balance (as {@link balancesAt} keeps it).
+   *
+   * @param index - The validator index, in decimal.
+   * @returns Its entries; none when the store holds no balance of it.
+   */
+  history(index: string): BeaconBalanceStore.Entry[] {
+    const files = Fs.existsSync(this.path)
+        ? Fs.readdirSync(this.path)
+            .filter(name => name.endsWith(BeaconBalanceStore.ShardExtension))
+            .map(name => Path.join(this.path, name))
+        : [],
+      entries = files
+        .flatMap(file => this.readingsIn(file))
+        .filter(reading => reading.balances[index] != null)
+        .map(reading => ({ slot: reading.slot, gwei: BigInt(reading.balances[index]), source: reading.source, from: reading.from }))
+    return uniqBy(sortBy(entries, entry => entry.slot), entry => entry.slot)
   }
 
   /**
@@ -85,13 +105,16 @@ export class BeaconBalanceStore {
 
   /** The readings stored at a slot, in the order they were stored. */
   private readingsAt(slot: number): BeaconBalanceReading[] {
-    const file = this.shardFile(slot)
+    return this.readingsIn(this.shardFile(slot)).filter(reading => reading.slot === slot)
+  }
+
+  /** Every reading a shard file holds, in the order they were stored; none when the file does not exist. */
+  private readingsIn(file: string): BeaconBalanceReading[] {
     return Fs.existsSync(file)
       ? Fs.readFileSync(file, "utf8")
           .split("\n")
           .filter(line => line.length > 0)
           .map(line => BeaconBalanceReadingCodec.deserialize(line))
-          .filter(reading => reading.slot === slot)
       : []
   }
 
@@ -113,6 +136,18 @@ export namespace BeaconBalanceStore {
   export const ShardExtension = ".jsonl"
   /** The name whose `.lock` sibling guards every write. */
   export const LockName = "store"
+
+  /** One validator's balance at one slot, as {@link BeaconBalanceStore.history} gives it. */
+  export interface Entry {
+    /** The slot. */
+    slot: number
+    /** The balance, in gwei. */
+    gwei: bigint
+    /** Where it came from. */
+    source: BeaconBalanceSource
+    /** The beacon nodes asked, or the snapshot file that gave it. */
+    from: string
+  }
 
   /**
    * The first slot of the file holding a slot's readings.

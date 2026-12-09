@@ -11,7 +11,9 @@ import type {
   StakingRound,
   StakingYield,
   StakingOperator,
-  StakingValidator
+  StakingSummary,
+  StakingValidator,
+  StakingValidatorDetail
 } from "../model/index.js"
 import type { LiqEthCapture } from "../staking/index.js"
 import { OutputFormat } from "./OutputFormat.js"
@@ -115,6 +117,18 @@ export namespace ExplorerRenderer {
   }
 
   /**
+   * Render one validator in depth (`wex staking validator`).
+   *
+   * @param format - Text (its facts, then tables of its events, stored balances and earnings) or JSON.
+   * @param detail - The validator, its events, its stored balances and its earnings, and where they were read.
+   * @param options - Colour and full values (text), indentation (JSON).
+   * @returns The rendered validator.
+   */
+  export function validator(format: OutputFormat, detail: StakingValidatorDetail, options: RenderOptions = {}): string {
+    return backendFor(format).validator(detail, resolve(options))
+  }
+
+  /**
    * Render a pool's operators (`wex staking operators`).
    *
    * @param format - Text (a table) or JSON.
@@ -172,6 +186,18 @@ export namespace ExplorerRenderer {
    */
   export function yieldOf(format: OutputFormat, yieldRead: StakingYield, options: RenderOptions = {}): string {
     return backendFor(format).yield(yieldRead, resolve(options))
+  }
+
+  /**
+   * Render a pool's headline figures (`wex staking summary`).
+   *
+   * @param format - Text (labelled figures by topic) or JSON.
+   * @param summary - The validators, operators, flows and yield in brief, and where they were read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered summary.
+   */
+  export function summary(format: OutputFormat, summary: StakingSummary, options: RenderOptions = {}): string {
+    return backendFor(format).summary(summary, resolve(options))
   }
 
   /** Options over their defaults. */

@@ -26,12 +26,14 @@ export namespace LiqEthDiscovery {
   export const IdMember = "id"
   /** The smallest value read as a key digest rather than a small number (an `id` that is a request id, not a hash). */
   export const DigestThreshold = 2n ** 64n
+  /** The bytes of a 32-byte word ({@link toWord}): a key digest's size, whether a contract gives it as `bytes32` or `uint256`. */
+  export const WordBytes = 32
   /** The ABI type of an address argument. */
   export const AddressType = "address"
   /**
    * StakingModule's event for each key it took. V1 names the key by a sequence
    * number (below {@link DigestThreshold}), which V2's migration dropped: such a
-   * key is found from the call that took it ({@link readUploadedPubkeys}).
+   * key is found from the call that took it ({@link readUploads}).
    */
   export const KeyUploadedEvent = "KeyUploaded"
   /** V1 StakingModule's function that took a key. */
@@ -51,7 +53,7 @@ export namespace LiqEthDiscovery {
     keyMetas: StateEntry[]
     /** Every event the deployment emitted. */
     events: DecodedEvent[]
-    /** The public keys V1 took ({@link readUploadedPubkeys}), which no event names by digest. */
+    /** The public keys V1 took ({@link readUploads}), which no event names by digest. */
     uploadedPubkeys?: string[]
   }
 
@@ -126,8 +128,16 @@ export namespace LiqEthDiscovery {
     return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode([PubkeyType], [pubkey]))
   }
 
+  /** A key V1 took, and the transaction whose `uploadKey` call took it. */
+  export interface Upload {
+    /** The public key. */
+    pubkey: string
+    /** The transaction. */
+    transactionHash: string
+  }
+
   /**
-   * The public keys V1 took, read from the calls of the transactions its
+   * The keys V1 took, read from the calls of the transactions its
    * `KeyUploaded` events name ({@link uploadTransactions}). A transaction whose
    * call is not `uploadKey` (a key taken through another contract) is skipped
    * with a warning.
@@ -135,26 +145,23 @@ export namespace LiqEthDiscovery {
    * @param inspector - Reads and decodes each transaction's call.
    * @param events - The deployment's events, located.
    * @param concurrency - Reads in flight at once.
-   * @returns The public keys, in the events' order.
+   * @returns Each key with its transaction, in the events' order.
    * @throws {@link NestedError} when a transaction cannot be read.
    */
-  export async function readUploadedPubkeys(
-    inspector: ChainInspectorEVM,
-    events: LiqEthEvents.Located[],
-    concurrency: number
-  ): Promise<string[]> {
-    const pubkeys = await mapConcurrent(uploadTransactions(events), concurrency, async hash => {
-      const call = await inspector.transactionCall(hash).catch(error => {
+  export async function readUploads(inspector: ChainInspectorEVM, events: LiqEthEvents.Located[], concurrency: number): Promise<Upload[]> {
+    const uploads = await mapConcurrent(uploadTransactions(events), concurrency, async (transactionHash): Promise<Upload> => {
+      const call = await inspector.transactionCall(transactionHash).catch(error => {
           throw new NestedError("LiqEthDiscovery: the transaction of a V1 key upload is not readable", {
             cause: error,
-            context: { hash }
+            context: { hash: transactionHash }
           })
         }),
         pubkey = uploadedPubkey(call)
-      if (pubkey == null) log.warn(`[explorer] ${hash} took a key with ${call.function}, not ${UploadKeyFunction}: its key is not listed`)
-      return pubkey
+      if (pubkey == null)
+        log.warn(`[explorer] ${transactionHash} took a key with ${call.function}, not ${UploadKeyFunction}: its key is not listed`)
+      return pubkey == null ? undefined : { pubkey, transactionHash }
     })
-    return pubkeys.filter(pubkey => pubkey != null)
+    return uploads.filter(upload => upload != null)
   }
 
   /**
@@ -179,9 +186,9 @@ export namespace LiqEthDiscovery {
   export function toWord(value: DecodedValue): string {
     // Matched as `unknown`: narrowing the recursive DecodedValue union is too deep for tsc.
     return match(value as unknown)
-      .with(P.bigint, big => ethers.toBeHex(big, 32))
-      .with(P.number, number => ethers.toBeHex(number, 32))
-      .otherwise(text => ethers.zeroPadValue(String(text), 32).toLowerCase())
+      .with(P.bigint, big => ethers.toBeHex(big, WordBytes))
+      .with(P.number, number => ethers.toBeHex(number, WordBytes))
+      .otherwise(text => ethers.zeroPadValue(String(text), WordBytes).toLowerCase())
   }
 
   /**

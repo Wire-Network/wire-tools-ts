@@ -40,8 +40,11 @@ import {
   type StakingFlows,
   type StakingOperator,
   type StakingSource,
+  type StakingSummary,
+  type StakingValidatorDetail,
   type StateEntry
 } from "../../model/index.js"
+import { BeaconBalanceSource } from "../../balances/index.js"
 import type { LiqEthCapture } from "../../staking/index.js"
 import { TimeWindow } from "../../time/index.js"
 import { unitUtils } from "../../utils/index.js"
@@ -197,6 +200,36 @@ const Labels = {
   subsidyRate: "subsidy rate",
   aYearConfigured: "a year (configured)",
   notRead: "not read",
+  publicKey: "public key",
+  keyId: "key id",
+  index: "index",
+  recordedByPool: "recorded by the pool",
+  beaconIndex: "the beacon chain's; the pool has not recorded it",
+  depositedAt: "deposited",
+  queue: "queue",
+  activation: "activation",
+  exit: "exit",
+  withdrawable: "withdrawable",
+  balanceWord: "balance",
+  effectiveWord: "effective",
+  slashedWord: "slashed",
+  eventWord: "event",
+  noEvents: "no event names it",
+  registrationNote: "(KeyBondManager V2 and later emit no event when a key is registered)",
+  storedBalances: "stored balances",
+  noStoredBalances: "none stored",
+  firstStored: "first",
+  earningsAcross: "earnings in",
+  roundWord: "round",
+  earnedInAll: "earned in all",
+  withoutFigure: "without a figure",
+  noRoundEarnings: "no finalized round includes it",
+  onBeacon: "on the beacon chain",
+  spareKey: "spare key",
+  validatorApr: "validator APR",
+  holderApr: "holder APR",
+  yieldHeading: "yield",
+  noYieldOracle: "no yield oracle",
   rateNote:
     "APR: an annual rate, simple. Validators: yield over the stake that earned it, times the time staked (rounds with a recorded stake). Holders: the rise of their index (validator yield, deposit fees and value shifted to them)."
 } as const
@@ -252,6 +285,44 @@ const EarningsColumns = {
   oracle: "ORACLE (ETH)",
   note: "NOTE"
 } as const
+
+/** The headings of a validator's events table. */
+const LifecycleColumns = {
+  time: "TIME",
+  event: "EVENT",
+  contract: "CONTRACT",
+  detail: "DETAIL",
+  transaction: "TRANSACTION"
+} as const
+
+/** The headings of a validator's stored balances table. */
+const ReadingColumns = {
+  slot: "SLOT",
+  time: "TIME",
+  balance: "BALANCE (ETH)",
+  source: "SOURCE"
+} as const
+
+/** Where a stored balance came from, as the balances table prints it. */
+const BalanceSourceNames: Record<BeaconBalanceSource, string> = {
+  [BeaconBalanceSource.beacon]: "beacon node",
+  [BeaconBalanceSource.snapshot]: "crank snapshot"
+}
+
+/** Decimals a stored balance shows: gwei, the beacon chain's unit, so a change between readings shows. */
+const ReadingDigits = 9
+
+/** The columns of a validator's earnings in a round, after the ones naming the row ({@link earningsCells} fills them). */
+const EarningsAmountColumns: readonly TextTableColumn[] = [
+  { header: EarningsColumns.before, align: TextTableAlign.right },
+  { header: EarningsColumns.after, align: TextTableAlign.right },
+  { header: EarningsColumns.change, align: TextTableAlign.right },
+  { header: EarningsColumns.topUps, align: TextTableAlign.right },
+  { header: EarningsColumns.withdrawals, align: TextTableAlign.right },
+  { header: EarningsColumns.earned, align: TextTableAlign.right },
+  { header: EarningsColumns.oracle, align: TextTableAlign.right, omitEmpty: true },
+  { header: EarningsColumns.note, omitEmpty: true }
+]
 
 /** How each round state reads. */
 const RoundStateNames: Record<StakingRoundState, string> = {
@@ -613,6 +684,51 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
     ].join("\n")
   },
 
+  validator(detail: StakingValidatorDetail, config: RenderConfig): string {
+    const { validator, balances, rounds } = detail,
+      facts = validatorFacts(config, detail),
+      earned = rounds.filter(round => round.earnings.earned != null),
+      unknown = rounds.length - earned.length
+    return [
+      sourceLine(config, detail),
+      ...indented(1, [
+        [
+          paint(config, Styles.heading, `${Labels.validator} ${validator.index ?? shortHex(validator.pubkey)}`),
+          stageText(config, validator.stage)
+        ].join(ColumnGap),
+        ...indented(1, factLines(facts, labelWidth(facts.map(([label]) => label)))),
+        paint(config, Styles.heading, counted(detail.lifecycle.length, Labels.eventWord)),
+        ...indented(1, [
+          ...(detail.lifecycle.length === 0 ? [Labels.noEvents] : lifecycleTable(config, detail.lifecycle)),
+          paint(config, Styles.muted, Labels.registrationNote)
+        ]),
+        paint(
+          config,
+          Styles.heading,
+          balances.stored === 0
+            ? `${Labels.storedBalances}: ${Labels.noStoredBalances}`
+            : [
+                `${Labels.storedBalances}: ${Labels.showing} ${balances.readings.length} ${Labels.ofWord} ${balances.stored}`,
+                ...(balances.first != null ? [`${Labels.firstStored} ${Labels.slot} ${balances.first.slot}${timeSuffix(balances.first.time)}`] : [])
+              ].join(DetailSeparator)
+        ),
+        ...indented(1, readingTable(config, balances.readings)),
+        paint(
+          config,
+          Styles.heading,
+          [
+            `${Labels.earningsAcross} ${counted(rounds.length, Labels.roundWord)}`,
+            ...(earned.length > 0
+              ? [`${unitUtils.formatAmount(unitUtils.ether(earned.reduce((total, round) => total + round.earnings.earned.value, 0n)), RoundDigits)} ${Labels.earnedInAll}`]
+              : []),
+            ...(unknown > 0 ? [`${unknown} ${Labels.withoutFigure}`] : [])
+          ].join(DetailSeparator)
+        ),
+        ...indented(1, rounds.length === 0 ? [Labels.noRoundEarnings] : roundEarningsTable(config, rounds))
+      ])
+    ].join("\n")
+  },
+
   operators(list: StakingOperator.List, config: RenderConfig): string {
     const symbol = list.operators[0]?.bond.symbol ?? "",
       columns: TextTableColumn[] = [
@@ -799,7 +915,185 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
             ]
       )
     ].join("\n")
+  },
+
+  summary(summary: StakingSummary, config: RenderConfig): string {
+    const { validators, operators, flows } = summary,
+      ether = (value: NativeAmount) => unitUtils.formatAmount(value, FlowDigits),
+      heading = (text: string) => paint(config, Styles.heading, text),
+      stages = StakingValidator.StageOrder.filter(stage => validators.stages[stage] != null).map(
+        stage => `${validators.stages[stage]} ${StageNames[stage]}`
+      ),
+      poolFacts: [string, string][] = [
+        [Labels.validators, [String(validators.total), ...stages].join(DetailSeparator)],
+        ...(validators.beaconBalance != null
+          ? [[Labels.onBeacon, `${ether(validators.beaconBalance)}${DetailSeparator}${counted(validators.onBeacon, Labels.validator)}`] as [string, string]]
+          : []),
+        [
+          Labels.operators,
+          [String(operators.total), `${operators.canAddKey} ${Labels.canAddCount}`, counted(operators.spareKeys, Labels.spareKey)].join(DetailSeparator)
+        ]
+      ],
+      inFacts: [string, string][] = [
+        [
+          Labels.depositReserve,
+          `${ether(flows.depositReserve)}${DetailSeparator}${flows.fundableKeys} ${Labels.ofWord} ${counted(flows.pendingKeys, Labels.waitingKey)} ${Labels.fundableNow}`
+        ],
+        [Labels.inFlight, `${counted(flows.inFlight, Labels.validator)}${DetailSeparator}${ether(flows.inFlightAmount)}`]
+      ],
+      outFacts: [string, string][] = [
+        [Labels.topUps, String(flows.topUps)],
+        [Labels.exitRequests, String(flows.exitRequests)],
+        [Labels.exiting, counted(flows.exiting, Labels.validator)],
+        [Labels.received, ether(flows.received)],
+        [Labels.unswept, ether(flows.unswept)],
+        [
+          Labels.withdrawals,
+          [`${flows.withdrawalRequests} ${Labels.unclaimed}`, `${Labels.stillNeeded} ${ether(flows.withdrawalsNeeded)}`].join(DetailSeparator)
+        ]
+      ],
+      yieldFacts = summary.yield == null ? [] : summaryYieldFacts(config, summary.yield)
+    return [
+      sourceLine(config, summary),
+      ...indented(1, [
+        ...factLines(poolFacts, labelWidth(poolFacts.map(([label]) => label))),
+        heading(Labels.fundsIn),
+        ...indented(1, factLines(inFacts, labelWidth(inFacts.map(([label]) => label)))),
+        heading(Labels.fundsOut),
+        ...indented(1, factLines(outFacts, labelWidth(outFacts.map(([label]) => label)))),
+        heading(Labels.yieldHeading),
+        ...indented(1, summary.yield == null ? [Labels.noYieldOracle] : factLines(yieldFacts, labelWidth(yieldFacts.map(([label]) => label))))
+      ])
+    ].join("\n")
   }
+}
+
+/** A validator's facts: its key, index, operator, deposit, queue place, epochs and beacon record, those it has. */
+function validatorFacts(config: RenderConfig, detail: StakingValidatorDetail): [string, string][] {
+  const { validator, epochTimes } = detail,
+    epoch = (label: string, value: bigint, time: Date): [string, string][] =>
+      value == null ? [] : [[label, `${Labels.epoch} ${value}${timeSuffix(time)}`]]
+  return [
+    [Labels.publicKey, validator.pubkey],
+    [Labels.keyId, validator.id],
+    ...(validator.index != null
+      ? [[Labels.index, `${validator.index}${DetailSeparator}${validator.indexRecorded ? Labels.recordedByPool : Labels.beaconIndex}`] as [string, string]]
+      : []),
+    [Labels.operator, reference(config, validator.operator)],
+    ...(validator.depositedAt != null ? [[Labels.depositedAt, localTime(validator.depositedAt).slice(0, MinuteLength)] as [string, string]] : []),
+    ...(validator.queue != null ? [[Labels.queue, queueText(validator.queue)] as [string, string]] : []),
+    ...epoch(Labels.activation, validator.activationEpoch, epochTimes.activation),
+    ...epoch(Labels.exit, validator.exitEpoch, epochTimes.exit),
+    ...epoch(Labels.withdrawable, validator.withdrawableEpoch, epochTimes.withdrawable),
+    ...(validator.beacon != null
+      ? [
+          [
+            Labels.beacon,
+            [
+              validator.beacon.status,
+              `${Labels.balanceWord} ${unitUtils.formatAmount(validator.beacon.balance, ReadingDigits)}`,
+              `${Labels.effectiveWord} ${unitUtils.formatAmount(validator.beacon.effectiveBalance, BalanceDigits)}`,
+              ...(validator.beacon.slashed ? [paint(config, Styles.failure, Labels.slashedWord)] : [])
+            ].join(DetailSeparator)
+          ] as [string, string]
+        ]
+      : [])
+  ]
+}
+
+/** ` · <local time to the minute>`, or nothing without a time. */
+function timeSuffix(time: Date): string {
+  return time == null ? "" : `${DetailSeparator}${localTime(time).slice(0, MinuteLength)}`
+}
+
+/** A validator's events table: each event's time, name, contract, the arguments that do not name the validator, and its transaction. */
+function lifecycleTable(config: RenderConfig, events: StakingValidatorDetail.LifecycleEvent[]): string[] {
+  const columns: TextTableColumn[] = [
+    { header: LifecycleColumns.time },
+    { header: LifecycleColumns.event },
+    { header: LifecycleColumns.contract },
+    { header: LifecycleColumns.detail, omitEmpty: true },
+    { header: LifecycleColumns.transaction }
+  ]
+  return TextTable.render(
+    columns,
+    events.map(event => [
+      event.time == null ? Labels.none : localTime(event.time).slice(0, MinuteLength),
+      paint(config, Styles.event, event.name),
+      event.emitter.label ?? event.emitter.address,
+      event.arguments
+        .filter(argument => !event.naming.includes(argument.name))
+        .map(argument => `${argument.name} ${labelledValue(config, argument.value, argument.label)}`)
+        .join(DetailSeparator),
+      config.fullValues ? event.transaction : shortHex(event.transaction)
+    ]),
+    { header: text => paint(config, Styles.heading, text) }
+  )
+}
+
+/** A validator's stored balances table (none: no lines). */
+function readingTable(config: RenderConfig, readings: StakingValidatorDetail.Reading[]): string[] {
+  if (readings.length === 0) return []
+  const columns: TextTableColumn[] = [
+    { header: ReadingColumns.slot, align: TextTableAlign.right },
+    { header: ReadingColumns.time, omitEmpty: true },
+    { header: ReadingColumns.balance, align: TextTableAlign.right },
+    { header: ReadingColumns.source }
+  ]
+  return TextTable.render(
+    columns,
+    readings.map(reading => [
+      String(reading.slot),
+      reading.time == null ? "" : localTime(reading.time).slice(0, MinuteLength),
+      unitUtils.formatAmount(reading.balance, ReadingDigits, false),
+      BalanceSourceNames[reading.source]
+    ]),
+    { header: text => paint(config, Styles.heading, text) }
+  )
+}
+
+/** A validator's earnings in each round it took part in: one row per round. */
+function roundEarningsTable(config: RenderConfig, rounds: StakingValidatorDetail.RoundEarnings[]): string[] {
+  return TextTable.render(
+    [{ header: RoundColumns.target }, { header: RoundColumns.slot, align: TextTableAlign.right }, ...EarningsAmountColumns],
+    rounds.map(round => [localTime(round.target).slice(0, MinuteLength), String(round.slot), ...earningsCells(config, round.earnings)]),
+    { header: text => paint(config, Styles.heading, text) }
+  )
+}
+
+/** A summary's yield: the total, each rate over each period, the holders' index and the subsidy rate. */
+function summaryYieldFacts(config: RenderConfig, yieldRead: StakingSummary.Yield): [string, string][] {
+  const rates = (rate: (entry: StakingSummary.Rates) => number) =>
+    yieldRead.rates.map(entry => `${YieldWindowNames[entry.window]} ${rateText(rate(entry))}`).join(DetailSeparator)
+  return [
+    [Labels.validatorYield, `${unitUtils.formatAmount(yieldRead.total, RoundDigits)} ${Labels.overRounds} ${counted(yieldRead.rounds, Labels.roundWord)}`],
+    [Labels.validatorApr, rates(entry => entry.validatorRate)],
+    [Labels.holderApr, rates(entry => entry.holderRate)],
+    ...(yieldRead.index != null
+      ? [[Labels.holdersIndex, unitUtils.formatDecimal(yieldRead.index, StakingRound.IndexDecimals, IndexDigits)] as [string, string]]
+      : []),
+    ...(yieldRead.subsidyRateBasisPoints != null
+      ? [
+          [
+            Labels.subsidyRate,
+            `${unitUtils.formatPercent(BigInt(yieldRead.subsidyRateBasisPoints), BigInt(StakingYield.BasisPointsPerWhole))} ${Labels.aYearConfigured}`
+          ] as [string, string]
+        ]
+      : []),
+    ...(yieldRead.subsidyRateError != null
+      ? [[Labels.subsidyRate, paint(config, Styles.failure, `${Labels.notRead} (${yieldRead.subsidyRateError})`)] as [string, string]]
+      : [])
+  ]
+}
+
+/** A stage, in its style. */
+function stageText(config: RenderConfig, stage: StakingValidatorStage): string {
+  const style = match(stage)
+    .with(StakingValidatorStage.active, () => Styles.success)
+    .with(P.union(StakingValidatorStage.slashed, StakingValidatorStage.invalid), () => Styles.failure)
+    .with(P.union(StakingValidatorStage.withdrawn, StakingValidatorStage.unregistered), () => Styles.muted)
+    .otherwise(() => Styles.label)
+  return paint(config, style, StageNames[stage])
 }
 
 /** A round's period: hours, or days from {@link PeriodDaysFromHours} hours. */
@@ -889,33 +1183,26 @@ function yieldTable(config: RenderConfig, windows: StakingYield.Window[]): strin
 
 /** A round's earnings table: one row per validator, the oracle's figure only where it differs. */
 function earningsTable(config: RenderConfig, earnings: StakingRound.Earnings[]): string[] {
-  const amount = (value: NativeAmount) => (value == null ? "" : unitUtils.formatAmount(value, RoundDigits, false)),
-    columns: TextTableColumn[] = [
-      { header: EarningsColumns.validator, align: TextTableAlign.right },
-      { header: EarningsColumns.before, align: TextTableAlign.right },
-      { header: EarningsColumns.after, align: TextTableAlign.right },
-      { header: EarningsColumns.change, align: TextTableAlign.right },
-      { header: EarningsColumns.topUps, align: TextTableAlign.right },
-      { header: EarningsColumns.withdrawals, align: TextTableAlign.right },
-      { header: EarningsColumns.earned, align: TextTableAlign.right },
-      { header: EarningsColumns.oracle, align: TextTableAlign.right, omitEmpty: true },
-      { header: EarningsColumns.note, omitEmpty: true }
-    ]
   return TextTable.render(
-    columns,
-    earnings.map(entry => [
-      validatorName(config, entry.validator),
-      amount(entry.before),
-      amount(entry.after),
-      amount(entry.change),
-      amount(entry.topUps),
-      amount(entry.withdrawals),
-      entry.earned == null ? "" : paint(config, entry.earned.value < 0n ? Styles.failure : Styles.success, amount(entry.earned)),
-      entry.oracle == null ? "" : paint(config, Styles.failure, amount(entry.oracle)),
-      entry.missing != null ? paint(config, Styles.failure, entry.missing) : entry.basis != null ? EarningsBasisNotes[entry.basis] : ""
-    ]),
+    [{ header: EarningsColumns.validator, align: TextTableAlign.right }, ...EarningsAmountColumns],
+    earnings.map(entry => [validatorName(config, entry.validator), ...earningsCells(config, entry)]),
     { header: text => paint(config, Styles.heading, text) }
   )
+}
+
+/** One validator's earnings in one round, as the cells under {@link EarningsAmountColumns}. */
+function earningsCells(config: RenderConfig, entry: StakingRound.Earnings): string[] {
+  const amount = (value: NativeAmount) => (value == null ? "" : unitUtils.formatAmount(value, RoundDigits, false))
+  return [
+    amount(entry.before),
+    amount(entry.after),
+    amount(entry.change),
+    amount(entry.topUps),
+    amount(entry.withdrawals),
+    entry.earned == null ? "" : paint(config, entry.earned.value < 0n ? Styles.failure : Styles.success, amount(entry.earned)),
+    entry.oracle == null ? "" : paint(config, Styles.failure, amount(entry.oracle)),
+    entry.missing != null ? paint(config, Styles.failure, entry.missing) : entry.basis != null ? EarningsBasisNotes[entry.basis] : ""
+  ]
 }
 
 /** A validators table: stage, index, operator, key, deposit time, queue place and, when the beacon was read, its record. */
@@ -1059,14 +1346,8 @@ function sourceLine(config: RenderConfig, source: StakingSource): string {
 
 /** One validator's cells. */
 function validatorRow(config: RenderConfig, validator: StakingValidator, withBeacon: boolean): string[] {
-  const stage = StageNames[validator.stage],
-    style = match(validator.stage)
-      .with(StakingValidatorStage.active, () => Styles.success)
-      .with(P.union(StakingValidatorStage.slashed, StakingValidatorStage.invalid), () => Styles.failure)
-      .with(P.union(StakingValidatorStage.withdrawn, StakingValidatorStage.unregistered), () => Styles.muted)
-      .otherwise(() => Styles.label)
   return [
-    paint(config, style, stage),
+    stageText(config, validator.stage),
     validator.index == null ? Labels.none : String(validator.index),
     validator.operator.label ?? validator.operator.address,
     config.fullValues ? validator.pubkey : shortHex(validator.pubkey),

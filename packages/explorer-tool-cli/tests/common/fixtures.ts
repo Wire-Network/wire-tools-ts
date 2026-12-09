@@ -3,10 +3,12 @@ import Os from "node:os"
 import Path from "node:path"
 
 import {
+  BeaconBalanceSource,
   CallKind,
   InterfaceResolver,
   StakingEarningsBasis,
   StakingRoundState,
+  StakingValidatorStage,
   StakingYieldWindow,
   StateEntryKind,
   TransactionStatus,
@@ -23,7 +25,10 @@ import {
   type StakingYield,
   type StakingOperator,
   type StakingRound,
-  type StakingValidator
+  type StakingSummary,
+  type StakingValidator,
+  type StakingValidatorDetail,
+  type StakingValidatorDetailOptions
 } from "@wireio/explorer-shared"
 import { ExplorerContext } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
@@ -195,6 +200,75 @@ export function createStakingRounds(): StakingRound.List {
   }
 }
 
+/** Validator 1657045 in depth: one deposit event, one stored balance and its earnings in one round. */
+export function createStakingValidatorDetail(): StakingValidatorDetail {
+  const pubkey = `0xaf74b7b6a6${"00".repeat(41)}50e2`
+  return {
+    ...createStakingSource(),
+    validator: {
+      chain: ChainKind.EVM,
+      stage: StakingValidatorStage.active,
+      id: `0x${"3c".repeat(32)}`,
+      pubkey,
+      operator: { address: "0x8950f8c02FC146068F05C795B6Bc313A90290800", label: "deployer" },
+      index: 1_657_045n,
+      indexRecorded: true
+    },
+    epochTimes: {},
+    lifecycle: [
+      {
+        emitter: { address: "0x00000000000000000000000000000000000000a3", label: "StakingModule" },
+        name: "Deposited",
+        arguments: [{ name: "id", type: "bytes32", value: `0x${"3c".repeat(32)}` }],
+        time: new Date(2026, 9, 12, 17, 11),
+        block: 1_300_000,
+        transaction: `0x${"02".repeat(32)}`,
+        naming: ["id"]
+      }
+    ],
+    balances: {
+      readings: [{ slot: 4_545_470n, time: new Date(2026, 11, 8, 13, 44), balance: ether(32_082_800_000_000_000_000n), source: BeaconBalanceSource.snapshot }],
+      stored: 1
+    },
+    rounds: [
+      {
+        target: new Date(2026, 11, 8, 13, 44),
+        slot: 4_545_470n,
+        earnings: { validator: { pubkey, index: 1_657_045n }, topUps: ether(0n), withdrawals: ether(0n), earned: ether(82_800_000_000_000_000n) }
+      }
+    ]
+  }
+}
+
+/** A summary of a pool with five validators, two operators and thirteen rounds. */
+export function createStakingSummary(): StakingSummary {
+  return {
+    ...createStakingSource(),
+    validators: { total: 5, stages: { [StakingValidatorStage.deposited]: 2, [StakingValidatorStage.active]: 3 } },
+    operators: { total: 2, canAddKey: 1, spareKeys: 2 },
+    flows: {
+      depositReserve: ether(0n),
+      pendingKeys: 0,
+      fundableKeys: 0,
+      inFlight: 2,
+      inFlightAmount: ether(64_000_000_000_000_000_000n),
+      topUps: 0,
+      exitRequests: 0,
+      exiting: 0,
+      received: ether(0n),
+      unswept: ether(0n),
+      withdrawalRequests: 0,
+      withdrawalsNeeded: ether(0n)
+    },
+    yield: {
+      rounds: 13,
+      total: ether(198_000_000_000_000_000n),
+      subsidyRateBasisPoints: 300,
+      rates: [{ window: StakingYieldWindow.lastRound, validatorRate: 0.025099, holderRate: 0.01733 }]
+    }
+  }
+}
+
 /** 13 rounds' yield (0.198 ETH), with the last round's and 30 days' rates and a 3% configured subsidy. */
 export function createStakingYield(): StakingYield {
   const to = new Date(2026, 11, 8, 12, 39, 36)
@@ -240,15 +314,19 @@ export function createFakeStakingInspector(
   records: StakingBalanceRecord[] = [],
   flows: StakingFlows = createStakingFlows(),
   rounds: StakingRound.List = createStakingRounds(),
-  yieldRead: StakingYield = createStakingYield()
+  yieldRead: StakingYield = createStakingYield(),
+  detail: StakingValidatorDetail = createStakingValidatorDetail(),
+  summary: StakingSummary = createStakingSummary()
 ) {
   return {
     chain: ChainKind.EVM,
     validators: jest.fn(async () => ({ ...createStakingSource(), validators })),
+    validator: jest.fn(async (_id: string, _options?: StakingValidatorDetailOptions) => detail),
     operators: jest.fn(async () => ({ ...createStakingSource(), operators })),
     flows: jest.fn(async () => flows),
     rounds: jest.fn(async () => rounds),
     yield: jest.fn(async () => yieldRead),
+    summary: jest.fn(async () => summary),
     record: jest.fn(async (): Promise<StakingBalanceRecord.List> => ({ ...createStakingSource(), validators: 3, records })),
     close: jest.fn()
   } satisfies StakingInspector

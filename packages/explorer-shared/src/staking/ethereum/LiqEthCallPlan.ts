@@ -109,7 +109,7 @@ export namespace LiqEthCallPlan {
     events: DecodedEvent[]
     /** The pending-key queue's digests. */
     pendingKeyHashes: string[]
-    /** The public keys V1 took (`LiqEthDiscovery.readUploadedPubkeys`). */
+    /** The public keys V1 took (`LiqEthDiscovery.readUploads`). */
     uploadedPubkeys: string[]
     /** Wallets to read as operators, submitters and holders whatever the events say (the profile's named wallets). */
     knownWallets: string[]

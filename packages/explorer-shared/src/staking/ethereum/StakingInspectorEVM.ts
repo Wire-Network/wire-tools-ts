@@ -9,19 +9,22 @@ import type { ChainInspector } from "../../inspectors/index.js"
 import {
   DecodedValue,
   StakingBalanceRecordOutcome,
+  StakingSummary,
   type StakingBalanceRecord,
   type StakingFlows,
   type StakingOperator,
   type StakingRound,
   type StakingYield,
   type StakingSource,
-  type StakingValidator
+  type StakingValidator,
+  type StakingValidatorDetail
 } from "../../model/index.js"
 import { NetworkEndpoint } from "../../profiles/index.js"
 import {
   StakingInspector,
   type StakingOperatorsOptions,
   type StakingRoundsOptions,
+  type StakingValidatorDetailOptions,
   type StakingValidatorsOptions
 } from "../StakingInspector.js"
 import { LiqEthBalanceRecorder } from "./LiqEthBalanceRecorder.js"
@@ -35,6 +38,7 @@ import { LiqEthOperators } from "./LiqEthOperators.js"
 import { LiqEthPendingKeys } from "./LiqEthPendingKeys.js"
 import { LiqEthReader } from "./LiqEthReader.js"
 import { LiqEthRounds } from "./LiqEthRounds.js"
+import { LiqEthValidatorDetail } from "./LiqEthValidatorDetail.js"
 import { LiqEthValidators } from "./LiqEthValidators.js"
 import { LiqEthYield } from "./LiqEthYield.js"
 import { LiqEthYieldRounds } from "./LiqEthYieldRounds.js"
@@ -75,67 +79,59 @@ export class StakingInspectorEVM implements StakingInspector {
     return { ...source, validators: StakingInspector.selectValidators(validators, options) }
   }
 
+  /** {@inheritDoc StakingInspector.validator} */
+  async validator(id: string, options: StakingValidatorDetailOptions = {}): Promise<StakingValidatorDetail> {
+    const read = await this.readValidators(),
+      validator = StakingInspector.findValidator(read.validators, id)
+    Assert.ok(validator != null, `${this.context.network.name} has no validator ${id} (an index, a public key, or a key's id)`)
+    const inputs = await LiqEthValidatorDetail.read(
+      read.reader,
+      this.inspector,
+      read.events.decoded,
+      read.validators,
+      validator,
+      read.uploads,
+      this.context.balances,
+      this.context.registry.interfaces.addressBook,
+      options
+    )
+    return { ...read.source, ...LiqEthValidatorDetail.build(inputs) }
+  }
+
   /** {@inheritDoc StakingInspector.operators} */
   async operators(options: StakingOperatorsOptions = {}): Promise<StakingOperator.List> {
-    const read = await this.readValidators(),
-      { reader, events, validators } = read,
-      operators = LiqEthDiscovery.operators(
-        events.decoded,
-        validators.map(validator => validator.operator.address)
-      ),
-      perOperator = operators.map(operator => [operator]),
-      [records, bondTokens, spare] = [
-        await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.OperatorFunction, perOperator),
-        await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.BondTokensFunction, perOperator),
-        await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.SpareFunction, perOperator)
-      ],
-      bonded = operators.filter((_operator, position) => LiqEthOperators.hasPurse(records[position])),
-      reserved = new Map(
-        (await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.ReservedFunction, bonded.map(operator => [operator]))).map(
-          (entry, position) => [bonded[position], entry]
-        )
-      ),
-      symbol = (await reader.call(LiqEthContract.LiqEthToken, StakingInspectorEVM.SymbolView))?.value,
-      built = LiqEthOperators.build({
-        operators: operators.map((address, position) => ({
-          address,
-          record: records[position],
-          bondTokens: bondTokens[position],
-          reserved: reserved.get(address),
-          spare: spare[position]
-        })),
-        validators,
-        addressBook: this.context.registry.interfaces.addressBook,
-        tokenSymbol: typeof symbol === "string" ? symbol : LiqEthOperators.DefaultTokenSymbol
-      })
-    return { ...read.source, operators: StakingInspector.selectOperators(built, options) }
+    const read = await this.readValidators()
+    return { ...read.source, operators: StakingInspector.selectOperators(await this.operatorsOf(read), options) }
   }
 
   /** {@inheritDoc StakingInspector.flows} */
   async flows(): Promise<StakingFlows> {
-    const { source, reader, events, validators } = await this.readValidators(),
-      inputs = await LiqEthFlows.read(
-        reader,
-        this.inspector,
-        events.decoded,
-        validators,
-        source.time,
-        this.context.registry.interfaces.addressBook
-      )
-    return { ...source, ...LiqEthFlows.build(inputs) }
+    const read = await this.readValidators()
+    return { ...read.source, ...(await this.flowsOf(read)) }
   }
 
   /** {@inheritDoc StakingInspector.rounds} */
   async rounds(options: StakingRoundsOptions = {}): Promise<StakingRound.List> {
-    const { read, rounds } = await this.readRounds(options)
-    return { ...read.source, ...rounds }
+    const read = await this.readValidators()
+    return { ...read.source, ...(await this.roundsOf(read, options)) }
   }
 
   /** {@inheritDoc StakingInspector.yield} */
   async yield(): Promise<StakingYield> {
-    const { read, rounds } = await this.readRounds({ last: Number.MAX_SAFE_INTEGER }),
-      inputs = await LiqEthYield.read(read.reader, this.inspector, read.events.decoded, rounds.rounds, read.source.time)
-    return { ...read.source, ...LiqEthYield.build(inputs) }
+    const read = await this.readValidators()
+    return { ...read.source, ...(await this.yieldOf(read)) }
+  }
+
+  /** {@inheritDoc StakingInspector.summary} */
+  async summary(): Promise<StakingSummary> {
+    const read = await this.readValidators(),
+      operators = await this.operatorsOf(read),
+      flows = await this.flowsOf(read),
+      yieldRead = read.reader.deployment.has(LiqEthContract.YieldOracle) ? await this.yieldOf(read) : undefined
+    return {
+      ...read.source,
+      ...StakingSummary.create({ validators: read.validators, operators, flows, ...(yieldRead != null && { yield: yieldRead }) })
+    }
   }
 
   /** {@inheritDoc StakingInspector.record} */
@@ -222,9 +218,67 @@ export class StakingInspectorEVM implements StakingInspector {
     }
   }
 
-  /** The yield rounds the options select, with the validators' read they were built on. */
-  private async readRounds(options: StakingRoundsOptions): Promise<StakingInspectorEVM.RoundsRead> {
-    const read = await this.readValidators()
+  /** Every operator, with its bond, reservation and verdict, from a validators' read. */
+  private async operatorsOf(read: StakingInspectorEVM.ValidatorsRead): Promise<StakingOperator[]> {
+    const { reader, events, validators } = read,
+      operators = LiqEthDiscovery.operators(
+        events.decoded,
+        validators.map(validator => validator.operator.address)
+      ),
+      perOperator = operators.map(operator => [operator]),
+      [records, bondTokens, spare] = [
+        await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.OperatorFunction, perOperator),
+        await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.BondTokensFunction, perOperator),
+        await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.SpareFunction, perOperator)
+      ],
+      bonded = operators.filter((_operator, position) => LiqEthOperators.hasPurse(records[position])),
+      reserved = new Map(
+        (await reader.callEach(LiqEthContract.KeyBondManager, LiqEthOperators.ReservedFunction, bonded.map(operator => [operator]))).map(
+          (entry, position) => [bonded[position], entry]
+        )
+      ),
+      symbol = (await reader.call(LiqEthContract.LiqEthToken, StakingInspectorEVM.SymbolView))?.value,
+      built = LiqEthOperators.build({
+        operators: operators.map((address, position) => ({
+          address,
+          record: records[position],
+          bondTokens: bondTokens[position],
+          reserved: reserved.get(address),
+          spare: spare[position]
+        })),
+        validators,
+        addressBook: this.context.registry.interfaces.addressBook,
+        tokenSymbol: typeof symbol === "string" ? symbol : LiqEthOperators.DefaultTokenSymbol
+      })
+    return built
+  }
+
+  /** The funds coming in and going out, from a validators' read. */
+  private async flowsOf(read: StakingInspectorEVM.ValidatorsRead): Promise<Omit<StakingFlows, keyof StakingSource>> {
+    const { source, reader, events, validators } = read,
+      inputs = await LiqEthFlows.read(
+        reader,
+        this.inspector,
+        events.decoded,
+        validators,
+        source.time,
+        this.context.registry.interfaces.addressBook
+      )
+    return LiqEthFlows.build(inputs)
+  }
+
+  /** The pool's yield over every finalized round, from a validators' read. */
+  private async yieldOf(read: StakingInspectorEVM.ValidatorsRead): Promise<Omit<StakingYield, keyof StakingSource>> {
+    const rounds = await this.roundsOf(read, { last: Number.MAX_SAFE_INTEGER }),
+      inputs = await LiqEthYield.read(read.reader, this.inspector, read.events.decoded, rounds.rounds, read.source.time)
+    return LiqEthYield.build(inputs)
+  }
+
+  /** The yield rounds the options select, from a validators' read. */
+  private async roundsOf(
+    read: StakingInspectorEVM.ValidatorsRead,
+    options: StakingRoundsOptions
+  ): Promise<Omit<StakingRound.List, keyof StakingSource>> {
     Assert.ok(
       read.reader.deployment.has(LiqEthContract.YieldOracle),
       `${this.context.network.name} has no ${LiqEthContract.YieldOracle} with a known interface`
@@ -238,10 +292,10 @@ export class StakingInspectorEVM implements StakingInspector {
       this.context.registry.interfaces.addressBook,
       options
     )
-    return { read, rounds: LiqEthRounds.build(inputs) }
+    return LiqEthRounds.build(inputs)
   }
 
-  /** Every validator, with what it was read from (the operators view reuses the reader and events). */
+  /** Every validator, with what it was read from (the other views continue with its reader, events and uploads). */
   private async readValidators(): Promise<StakingInspectorEVM.ValidatorsRead> {
     const { provider } = this.inspector,
       block = await this.pinnedBlock(),
@@ -255,7 +309,8 @@ export class StakingInspectorEVM implements StakingInspector {
     const events = await LiqEthEvents.read(this.context, this.inspector, block, finalized.number),
       pending = await LiqEthPendingKeys.readDeployment(provider, deployment, block),
       reader = new LiqEthReader(this.inspector, deployment, block, concurrency),
-      keys = await this.readKeys(reader, events, pending?.snapshot),
+      uploads = await LiqEthDiscovery.readUploads(this.inspector, events.decoded, concurrency),
+      keys = await this.readKeys(reader, events, pending?.snapshot, uploads),
       blockTime = BeaconTime.toDate(BigInt(pinned.timestamp)),
       beacon = await this.readBeacon(keys)
     if (beacon.read.read) await this.recordMissing(reader)
@@ -277,6 +332,7 @@ export class StakingInspectorEVM implements StakingInspector {
       },
       reader,
       events,
+      uploads,
       validators
     }
   }
@@ -285,7 +341,8 @@ export class StakingInspectorEVM implements StakingInspector {
   private async readKeys(
     reader: LiqEthReader,
     events: LiqEthEvents.Read,
-    pending: LiqEthPendingKeys.Snapshot
+    pending: LiqEthPendingKeys.Snapshot,
+    uploads: LiqEthDiscovery.Upload[]
   ): Promise<LiqEthValidators.KeyRead[]> {
     const indexes = LiqEthValidators.indexesOf(await reader.call(LiqEthContract.StakingModule, LiqEthValidators.IndexesView)).map(
         index => [index]
@@ -295,7 +352,7 @@ export class StakingInspectorEVM implements StakingInspector {
         pendingKeyHashes: pending?.pubkeyHashes ?? [],
         keyMetas: metas,
         events: events.decoded,
-        uploadedPubkeys: await LiqEthDiscovery.readUploadedPubkeys(this.inspector, events.decoded, reader.concurrency)
+        uploadedPubkeys: uploads.map(upload => upload.pubkey)
       }),
       perDigest = digests.map(digest => [digest]),
       keys = await reader.callEach(LiqEthContract.KeyBondManager, LiqEthValidators.KeyFunction, perDigest),
@@ -378,20 +435,14 @@ export namespace StakingInspectorEVM {
   export interface ValidatorsRead {
     /** Where they were read. */
     source: StakingSource
-    /** The reader every call went through (the operators view continues with it). */
+    /** The reader every call went through (the other views continue with it). */
     reader: LiqEthReader
     /** The deployment's events. */
     events: LiqEthEvents.Read
+    /** The keys V1 took, with their transactions. */
+    uploads: LiqEthDiscovery.Upload[]
     /** Every validator. */
     validators: StakingValidator[]
-  }
-
-  /** The yield rounds, and the validators' read they were built on. */
-  export interface RoundsRead {
-    /** The validators and what they were read from. */
-    read: ValidatorsRead
-    /** The rounds selected, and how many were finalized. */
-    rounds: Omit<StakingRound.List, keyof StakingSource>
   }
 
   /** What the beacon read gave. */

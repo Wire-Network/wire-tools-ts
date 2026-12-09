@@ -13,7 +13,9 @@ import type {
   StakingFlows,
   StakingOperator,
   StakingRound,
+  StakingSummary,
   StakingValidator,
+  StakingValidatorDetail,
   StakingYield,
   StakingValidatorStage
 } from "../model/index.js"
@@ -43,9 +45,16 @@ export interface StakingRoundsOptions {
   allEarnings?: boolean
 }
 
+/** What a validator detail lists. */
+export interface StakingValidatorDetailOptions {
+  /** How many of its latest stored balances (default {@link StakingValidatorDetail.DefaultReadings}). */
+  readings?: number
+}
+
 /**
- * The staking views of one chain's pool: its validators, its operators, its
- * flows of funds, its yield rounds and its yield, read at one block, and the recording of its validators'
+ * The staking views of one chain's pool: its validators, one validator in
+ * depth, its operators, its flows of funds, its yield rounds, its yield and a
+ * summary of them, read at one block, and the recording of its validators'
  * balances. One facade over
  * a private backend per chain; only Ethereum's (liqETH) exists — Solana's
  * answers that it is not supported yet.
@@ -61,6 +70,18 @@ export interface StakingInspector {
    * @returns The validators, with where they were read.
    */
   validators(options?: StakingValidatorsOptions): Promise<StakingValidator.List>
+
+  /**
+   * One validator in depth: its key, operator and stage, when its epochs
+   * fall, every event the pool emitted about it, its stored balances, and what
+   * it earned in each yield round.
+   *
+   * @param id - The validator: its index, its public key, or its key's id.
+   * @param options - How many stored balances to list.
+   * @returns The validator in depth, with where it was read.
+   * @throws When the pool has no such validator.
+   */
+  validator(id: string, options?: StakingValidatorDetailOptions): Promise<StakingValidatorDetail>
 
   /**
    * Every operator of the pool, with its bond and whether it can add a key.
@@ -98,6 +119,14 @@ export interface StakingInspector {
   yield(): Promise<StakingYield>
 
   /**
+   * The pool's headline figures from one read: its validators by stage, its
+   * operators, its flows of funds, and its yield and rates.
+   *
+   * @returns The summary, with where it was read.
+   */
+  summary(): Promise<StakingSummary>
+
+  /**
    * Record the validators' balances beacon nodes still serve, and import the
    * yield crank's snapshots the chain confirms, into the profile's balance
    * store (the validators and operators views also record what is missing,
@@ -114,6 +143,8 @@ export interface StakingInspector {
 export namespace StakingInspector {
   /** The message for a chain whose staking views are not built yet. */
   export const SolanaNotSupported = "Solana staking is not supported yet"
+  /** A validator id that names an index: decimal digits. */
+  export const IndexPattern = /^\d+$/
 
   /** What a staking inspector reads from. */
   export interface Context {
@@ -184,6 +215,23 @@ export namespace StakingInspector {
         (stages.length === 0 || stages.includes(validator.stage)) &&
         (operators.length === 0 || operators.some(operator => names(validator.chain, operator, validator.operator)))
     )
+  }
+
+  /**
+   * The validator an id names: a decimal number names its index; anything else
+   * its public key or its key's id, in any letter case.
+   *
+   * @param validators - Every validator.
+   * @param id - The id.
+   * @returns The validator; `undefined` when none matches.
+   */
+  export function findValidator(validators: StakingValidator[], id: string): StakingValidator {
+    const wanted = id.trim()
+    return IndexPattern.test(wanted)
+      ? validators.find(validator => validator.index != null && validator.index === BigInt(wanted))
+      : validators.find(
+          validator => validator.pubkey.toLowerCase() === wanted.toLowerCase() || validator.id.toLowerCase() === wanted.toLowerCase()
+        )
   }
 
   /**

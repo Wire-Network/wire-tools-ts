@@ -428,6 +428,66 @@ describe("StakingInspectorEVM", () => {
     })
   })
 
+  describe("validator", () => {
+    it("reads a version-1 key in depth: its upload by sequence number, its epochs' times, its stored balances and its round earnings", async () => {
+      await context.balances.store({
+        slot: Bdj5Snapshot.slot,
+        source: BeaconBalanceSource.snapshot,
+        from: "snapshot",
+        storedAt: new Date().toISOString(),
+        balances: { [String(ValidatorIndex)]: "32082923579" }
+      })
+      const detail = await new StakingInspectorEVM(context).validator(String(ValidatorIndex), { readings: 1 })
+      expect(detail).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, validator: { pubkey: ActivePubkey, index: ValidatorIndex } })
+      expect(detail.lifecycle.map(event => [event.name, event.naming, event.transaction, event.time])).toEqual([
+        [LiqEthDiscovery.KeyUploadedEvent, ["id"], UploadHash, new Date(BlockTimestamp * 1_000)]
+      ])
+      expect(detail.epochTimes.activation).toEqual(new Date((Number(Genesis.genesis_time) + 90 * 32 * 12) * 1_000))
+      expect(detail.balances.stored).toBeGreaterThanOrEqual(1)
+      expect(detail.balances.readings).toHaveLength(1)
+      expect(detail.rounds.map(round => [round.slot, round.transaction, round.earnings.earned?.value])).toEqual([
+        [BigInt(Bdj5Snapshot.slot), FinalizeHash, 82_923_579n * 10n ** 9n]
+      ])
+    })
+
+    it("finds a deposited key by its public key, its events by its digest, with no balances before it has an index", async () => {
+      const detail = await new StakingInspectorEVM(context).validator(DepositedPubkey)
+      expect(detail.validator.stage).toBe(StakingValidatorStage.deposited)
+      expect(detail.lifecycle.map(event => [event.name, event.transaction])).toEqual([[LiqEthDiscovery.DepositedEvent, DepositHash]])
+      expect(detail.balances).toEqual({ readings: [], stored: 0 })
+      expect(detail.rounds).toEqual([])
+    })
+
+    it("refuses an id no validator of the pool has", async () => {
+      await expect(new StakingInspectorEVM(context).validator("0x99")).rejects.toThrow("hoodi-test has no validator 0x99")
+    })
+  })
+
+  describe("summary", () => {
+    it("gives the validators by stage, the operators, the flows and the yield from one read", async () => {
+      const summary = await new StakingInspectorEVM(context).summary()
+      expect(summary).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, beacon: { read: true } })
+      expect(summary.validators).toMatchObject({
+        total: 3,
+        stages: { [StakingValidatorStage.registered]: 1, [StakingValidatorStage.deposited]: 1, [StakingValidatorStage.active]: 1 },
+        onBeacon: 1
+      })
+      expect(summary.operators).toEqual({ total: 2, canAddKey: 0, spareKeys: 0 })
+      expect(summary.flows).toMatchObject({ inFlight: 1, inFlightAmount: { value: 32n * Ether }, depositReserve: { value: 0n } })
+      expect(summary.yield).toMatchObject({ rounds: 1 })
+      expect(jest.mocked(context.createInspector)).toHaveBeenCalledTimes(1)
+      expect(jest.mocked(fake.transactionCall).mock.calls.filter(([hash]) => hash === UploadHash)).toHaveLength(1)
+    })
+
+    it("has no yield without a yield oracle", async () => {
+      const abis = { ...LiveAbis }
+      delete abis[LiqEthContract.YieldOracle]
+      const without = createDeployment(abis)
+      without.contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = writeKeyBondManagerArtifact(directory)
+      expect(await new StakingInspectorEVM({ ...context, registry: without.registry }).summary()).not.toHaveProperty("yield")
+    })
+  })
+
   describe("record", () => {
     it("stores the finalized slot's balances and imports the snapshot whose root the round's winner committed", async () => {
       const snapshotsPath = Path.join(directory, "snapshots")

@@ -269,10 +269,10 @@ network profile rather than a cluster directory.
   and returns its `Manifest`; `ExplorerRenderer.capture(format, manifest)` prints the
   manifest. `wex staking capture` is its command line.
 - **Keys.** `LiqEthDiscovery` finds every key digest: KeyBondManager's pending queue,
-  its key records, the deposit events, and `readUploadedPubkeys` for keys uploaded before
+  its key records, the deposit events, and `readUploads` for keys uploaded before
   version 2, whose `KeyUploaded` events carry only a sequence number: it reads each
-  upload's `uploadKey` call (`ChainInspectorEVM.transactionCall`) and hashes its pubkey
-  (`pubkeyDigest`). A registry also registers each Ethereum contract's earlier artifact
+  upload's `uploadKey` call (`ChainInspectorEVM.transactionCall`), returning each key
+  with its upload's transaction, and hashes its pubkey (`pubkeyDigest`). A registry also registers each Ethereum contract's earlier artifact
   versions, unbound and searched after the bound one, so events an earlier version emitted
   still decode.
 - **Staking views.** `StakingInspector.create(chain, context, options)` is the one entry
@@ -324,6 +324,27 @@ network profile rather than a cluster directory.
   (`LiqEthYield.annualRate` over stake × period), the holders' rate from their index
   (`indexAt`), the value shifted to the holders (`ValueShiftedFrom`) and the deposit fees.
   `ExplorerRenderer.yieldOf` prints it.
+- **One validator.** `StakingInspector.validator(id, { readings })` returns a
+  `StakingValidatorDetail` (`LiqEthValidatorDetail`); `findValidator` takes a decimal
+  index, a public key or a key's id, in any letter case. The detail holds the validator,
+  when its activation, exit and withdrawable epochs fall (from StakingModule's clock), and
+  every event the pool emitted about it: `LifecycleRules` lists each liqETH event about one
+  validator with the arguments that can name it (`Naming`: the key's id, a list of ids,
+  the public key, or the index), and `identityOf` gives the ids a key goes by: its digest,
+  and under version 1 the sequence number its upload took (the `KeyUploaded` event in its
+  `uploadKey` transaction). KeyBondManager V2 and later emit no event when a key is
+  registered, so such a key's events start at its deposit. Its balances are the latest
+  `readings` (default `StakingValidatorDetail.DefaultReadings`) the profile's
+  `BeaconBalanceStore` holds (`history(index)`, oldest first, the first stored kept), and
+  its earnings are its row of each finalized round, as `rounds` gives them; without a
+  clock, times and rounds are left out with a warning. `ExplorerRenderer.validator` prints
+  it as facts, then tables of its events, balances and earnings.
+- **Summary.** `StakingInspector.summary()` returns a `StakingSummary`
+  (`StakingSummary.create`) from one read: the validators by stage, how many the beacon
+  chain reports and their balance, the operators that can add a key and their spare keys,
+  each flow as a count or amount, and, when the pool has a yield oracle, the yield, index,
+  subsidy rate and each window's validator and holder rates. `ExplorerRenderer.summary`
+  prints it.
 
 ## Development
 

@@ -10,7 +10,9 @@ import type {
   StakingRound,
   StakingYield,
   StakingOperator,
-  StakingValidator
+  StakingSummary,
+  StakingValidator,
+  StakingValidatorDetail
 } from "../../model/index.js"
 import type { LiqEthCapture } from "../../staking/index.js"
 import { jsonUtils } from "../../utils/index.js"
@@ -66,6 +68,10 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
     )
   },
 
+  validator(detail: StakingValidatorDetail, config: RenderConfig): string {
+    return stringify({ ...detail, chain: ChainKind[detail.chain], validator: { ...detail.validator, chain: ChainKind[detail.validator.chain] } }, config)
+  },
+
   operators(list: StakingOperator.List, config: RenderConfig): string {
     return stringify(
       { ...list, chain: ChainKind[list.chain], operators: list.operators.map(operator => ({ ...operator, chain: ChainKind[operator.chain] })) },
@@ -96,6 +102,10 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
 
   yield(yieldRead: StakingYield, config: RenderConfig): string {
     return stringify({ ...yieldRead, chain: ChainKind[yieldRead.chain] }, config)
+  },
+
+  summary(summary: StakingSummary, config: RenderConfig): string {
+    return stringify({ ...summary, chain: ChainKind[summary.chain] }, config)
   }
 }
 

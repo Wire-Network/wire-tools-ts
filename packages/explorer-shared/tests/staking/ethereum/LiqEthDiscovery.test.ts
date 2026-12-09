@@ -124,23 +124,26 @@ describe("LiqEthDiscovery", () => {
     })
   })
 
-  describe("readUploadedPubkeys", () => {
-    it("reads each V1 upload's call and keeps the keys uploadKey took, in the events' order", async () => {
+  describe("readUploads", () => {
+    it("reads each V1 upload's call and keeps the keys uploadKey took with their transactions, in the events' order", async () => {
       const inspector = createCallInspector(
           new Map([
             [UploadHash, uploadKeyCall(Pubkey)],
             [OtherUploadHash, uploadKeyCall(`0x${"bb".repeat(48)}`)]
           ])
         ),
-        pubkeys = await LiqEthDiscovery.readUploadedPubkeys(inspector, [uploaded(1n, UploadHash), uploaded(2n, OtherUploadHash)], 2)
-      expect(pubkeys).toEqual([Pubkey, `0x${"bb".repeat(48)}`])
+        uploads = await LiqEthDiscovery.readUploads(inspector, [uploaded(1n, UploadHash), uploaded(2n, OtherUploadHash)], 2)
+      expect(uploads).toEqual([
+        { pubkey: Pubkey, transactionHash: UploadHash },
+        { pubkey: `0x${"bb".repeat(48)}`, transactionHash: OtherUploadHash }
+      ])
       expect(inspector.transactionCall).toHaveBeenCalledTimes(2)
     })
 
     it("skips an upload made through another call, with a warning naming the transaction", async () => {
       const record = jest.spyOn(Logger.prototype, "log"),
         inspector = createCallInspector(new Map([[UploadHash, { ...uploadKeyCall(Pubkey), function: "execute" }]]))
-      expect(await LiqEthDiscovery.readUploadedPubkeys(inspector, [uploaded(1n, UploadHash)], 1)).toEqual([])
+      expect(await LiqEthDiscovery.readUploads(inspector, [uploaded(1n, UploadHash)], 1)).toEqual([])
       expect(
         record.mock.calls.filter(([level, message]) => level === "warn" && String(message).includes(`${UploadHash} took a key with execute`))
       ).toHaveLength(1)
@@ -148,12 +151,12 @@ describe("LiqEthDiscovery", () => {
 
     it("reads nothing when no event names a V1 upload", async () => {
       const inspector = createCallInspector(new Map())
-      expect(await LiqEthDiscovery.readUploadedPubkeys(inspector, [], 4)).toEqual([])
+      expect(await LiqEthDiscovery.readUploads(inspector, [], 4)).toEqual([])
       expect(inspector.transactionCall).not.toHaveBeenCalled()
     })
 
     it("fails with the transaction and the node's error when a transaction cannot be read", async () => {
-      const failure = (await LiqEthDiscovery.readUploadedPubkeys(createCallInspector(new Map()), [uploaded(1n, UploadHash)], 1).catch(
+      const failure = (await LiqEthDiscovery.readUploads(createCallInspector(new Map()), [uploaded(1n, UploadHash)], 1).catch(
         identity<NestedError>
       )) as NestedError
       expect(failure).toBeInstanceOf(NestedError)
@@ -183,6 +186,8 @@ describe("LiqEthDiscovery", () => {
       expect(LiqEthDiscovery.toWord(5)).toBe(`0x${"0".repeat(63)}5`)
       expect(LiqEthDiscovery.toWord(`0x${"AB".repeat(32)}`)).toBe(`0x${"ab".repeat(32)}`)
       expect(LiqEthDiscovery.toWord("0x05")).toBe(`0x${"0".repeat(63)}5`)
+      expect(ethers.dataLength(LiqEthDiscovery.toWord(5n))).toBe(LiqEthDiscovery.WordBytes)
+      expect(() => LiqEthDiscovery.toWord(`0x${"ab".repeat(LiqEthDiscovery.WordBytes + 1)}`)).toThrow()
     })
 
     it("reads the arguments of each event with a name", () => {

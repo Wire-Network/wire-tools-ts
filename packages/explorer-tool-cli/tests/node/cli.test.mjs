@@ -214,10 +214,12 @@ describe("wex", () => {
     Assert.match(noHops.stderr, /--hops must be a whole number of at least 1, got 0/)
   })
 
-  it("lists the staking views, and exits 2 when none is named", async () => {
+  it("lists the staking views with the summary as the default, which a bare staking runs (exiting 2 without a profile)", async () => {
     const help = await run(["staking", "--help"]),
       bare = await run(["staking"])
     Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /wex staking summary .*\[default\]/)
+    Assert.match(help.stdout, /wex staking validator <id>/)
     Assert.match(help.stdout, /wex staking validators/)
     Assert.match(help.stdout, /wex staking operators/)
     Assert.match(help.stdout, /wex staking flows/)
@@ -225,6 +227,29 @@ describe("wex", () => {
     Assert.match(help.stdout, /wex staking yield/)
     Assert.match(help.stdout, /wex staking capture/)
     Assert.equal(bare.status, 2)
+    Assert.match(bare.stderr, /name the network profile with -n <profile>/)
+  })
+
+  it("shows the validator view's id and --readings in its help, and exits 2 without an id, without a profile or with a bad --readings", async () => {
+    const help = await run(["staking", "validator", "--help"]),
+      noId = await run(["staking", "validator"]),
+      noProfile = await run(["staking", "validator", "1657046"]),
+      badReadings = await run(["staking", "validator", "1657046", "-n", "stub-net", "--readings", "-1"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /--readings/)
+    Assert.match(help.stdout, /wex staking validator 1657046 -n hoodi-bdj5 --readings 30/)
+    Assert.equal(noId.status, 2)
+    Assert.equal(noProfile.status, 2)
+    Assert.match(noProfile.stderr, /name the network profile with -n <profile>/)
+    Assert.equal(badReadings.status, 2)
+    Assert.match(badReadings.stderr, /--readings must be a whole number of at least 0, got -1/)
+  })
+
+  it("shows the summary view's examples in its help", async () => {
+    const help = await run(["staking", "summary", "--help"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /wex staking summary -n hoodi-bdj5/)
+    Assert.match(help.stdout, /wex staking summary -n mainnet --json/)
   })
 
   it("shows the rounds view's flags and examples in its help, and exits 2 without a profile or with a bad --last", async () => {

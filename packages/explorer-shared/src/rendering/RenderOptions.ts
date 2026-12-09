@@ -7,7 +7,9 @@ import type {
   StakingFlows,
   StakingRound,
   StakingOperator,
+  StakingSummary,
   StakingValidator,
+  StakingValidatorDetail,
   StakingYield
 } from "../model/index.js"
 import type { LiqEthCapture } from "../staking/index.js"
@@ -82,6 +84,13 @@ export interface ExplorerRendererBackend {
    */
   validators(list: StakingValidator.List, config: RenderConfig): string
   /**
+   * Render one validator in depth.
+   * @param detail - The validator, its events, its stored balances and its earnings, and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  validator(detail: StakingValidatorDetail, config: RenderConfig): string
+  /**
    * Render a pool's operators.
    * @param list - The operators and where they were read.
    * @param config - Resolved options.
@@ -119,4 +128,12 @@ export interface ExplorerRendererBackend {
    * @returns The text.
    */
   yield(yieldRead: StakingYield, config: RenderConfig): string
+  /**
+   * Render a pool's headline figures.
+   *
+   * @param summary - The validators, operators, flows and yield in brief, and where they were read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  summary(summary: StakingSummary, config: RenderConfig): string
 }
