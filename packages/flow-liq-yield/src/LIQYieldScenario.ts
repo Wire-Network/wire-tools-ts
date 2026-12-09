@@ -221,6 +221,7 @@ export class LIQYieldScenario extends FlowScenario {
     // `regliqpool` is epoch-0-gated by the depot, so it rides the bootstrap.
     enableMockLiqPools: true,
     enableMockSyndicationImport: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     producerCount: Constants.ProducerCount,
     batchOperatorCount: Constants.BatchOperatorCount,

@@ -6,6 +6,7 @@ import { Level } from "@wireio/shared"
 import { SchemaCodec } from "../schema/index.js"
 import { ChainTokenAmountSchema } from "../types/ChainTokenAmount.js"
 import { mapOutpostChains } from "../types/outpostChainCodenames.js"
+import { Uint32Schema } from "../types/unsignedIntegers.js"
 import { AWSClusterNodeConfigSchema } from "./AWSClusterNodeConfig.js"
 import { BatchOperatorUnderwritingConfigSchema } from "./BatchOperatorUnderwritingConfig.js"
 import { BindConfigSchema } from "./BindConfig.js"
@@ -245,17 +246,18 @@ const ClusterConfigShape = z.object({
    */
   economicStartTime: z.string().nullable().default(null),
   /**
+   * Syndication challenge window, seconds — the `sysio.synd::setconfig.window_sec`
+   * the bootstrap writes for every shadow pair; a positive `uint32`, the contract
+   * field's range. Schema-defaulted to 60 so a config saved before the window was
+   * configurable loads with the value its bootstrap actually wrote.
+   */
+  syndicationChallengeWindowSec: Uint32Schema.positive().default(60),
+  /**
    * `operators_per_epoch` (batch-op group SIZE) override, or `null` to derive
    * it from `batchOperatorCount` at bootstrap. `null` (not absence) so the slot
    * round-trips through JSON persistence.
    */
   operatorsPerEpoch: z.number().nullable().default(null),
-  /**
-   * `batch_op_groups` (group COUNT) override, or `null` to derive it from
-   * `batchOperatorCount` at bootstrap. `null` (not absence) so the slot
-   * round-trips through JSON persistence.
-   */
-  batchOpGroups: z.number().nullable().default(null),
   /**
    * `epoch_retention_envelope_log_count` override, or `null` for the bootstrap
    * default. `null` (not absence) so the slot round-trips through JSON.

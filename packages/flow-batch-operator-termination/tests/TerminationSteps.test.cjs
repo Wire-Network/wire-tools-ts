@@ -8,8 +8,10 @@ const {
   OperatorType
 } = require("@wireio/opp-typescript-models")
 const { SlugName, SysioContracts } = require("@wireio/sdk-core")
-const { OutpostChainCodename } = require("@wireio/cluster-tool-shared")
+const { OutpostChainCodename, OutpostChainCodenames } = require("@wireio/cluster-tool-shared")
 const { Constants: HarnessConstants, ProtocolTiming, Steps, WireCollateralTool } = require("@wireio/cluster-tool")
+
+const StepTools = require("@wireio/cluster-tool/lib/cjs/orchestration/StepTools.js")
 
 const { TerminationSteps } = require("../lib/steps/TerminationSteps.js")
 const {
@@ -62,12 +64,12 @@ function action(chainCode, success = 1, type = "ACTION_TYPE_WITHDRAW_REMIT") {
   return { action: { action_type: type, chain_code: String(chainCode) }, success }
 }
 
-/** An `epochstate` row of `chain` at `index` with `groupCount` groups. */
-function epochState(chain, index, groupCount) {
+/** An `epochstate` row of `chain` at `index` with its one group. */
+function epochState(chain, index) {
   return {
     chain_code: String(SlugName.from(chain)),
     current_epoch_index: index,
-    batch_op_groups: Array.from({ length: groupCount }, (_, slot) => [`batchop.${slot}`])
+    batch_op_groups: [["batchop.a", "batchop.b", "batchop.c"]]
   }
 }
 
@@ -135,7 +137,12 @@ describe("reads", () => {
       [Constants.UnservedChain]: { current_epoch_index: 4, due_at: "1970-01-01T00:00:00.000", is_paused: false }
     }))
     const push = mock.method(Steps.contracts.sysio.epoch, "runNotetraffic", async () => undefined)
-    await Assert.rejects(TerminationSteps.awaitMissedChainSeat(context(), false, 20, signal, 1), /Timed out waiting for/)
+    // Long enough for a slow runner to finish the failed first round and read again.
+    const timeoutMs = 250
+    await Assert.rejects(
+      TerminationSteps.awaitMissedChainSeat(context(), false, timeoutMs, signal, 1),
+      /Timed out waiting for/
+    )
     Assert.ok(reads > 1)
     Assert.ok(push.mock.callCount() > 0)
     push.mock.calls.forEach(call => Assert.equal(call.arguments[1].data.chain_code, Constants.MissedChain))
@@ -360,60 +367,47 @@ describe("termination", () => {
   })
 })
 
-describe("post-eviction rotation", () => {
+describe("post-eviction epochs", () => {
   const cursors = { [OutpostChainCodename.ETHEREUM]: 3, [OutpostChainCodename.SOLANA]: 40 }
 
-  test("each chain's target is a full window of its OWN group count past its own start", () => {
-    const targets = TerminationSteps.rotationTargets(
+  test("each chain's target is PostEvictionEpochs of its OWN chain past its own start", () => {
+    const targets = TerminationSteps.postEvictionTargets(
       {
-        [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10, 3),
-        [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20, 5)
+        [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10),
+        [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20)
       },
       cursors
     )
     Assert.deepEqual(targets, {
-      [OutpostChainCodename.ETHEREUM]: { groupCount: 3, targetEpoch: 13 },
-      [OutpostChainCodename.SOLANA]: { groupCount: 5, targetEpoch: 45 }
+      [OutpostChainCodename.ETHEREUM]: 10 + Constants.PostEvictionEpochs,
+      [OutpostChainCodename.SOLANA]: 40 + Constants.PostEvictionEpochs
     })
   })
 
   test("a chain without an epochstate row fails with an assertion, not a TypeError", () => {
     Assert.throws(
       () =>
-        TerminationSteps.rotationTargets(
-          { [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10, 3) },
+        TerminationSteps.postEvictionTargets(
+          { [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10) },
           cursors
         ),
       /epochstate has no SOLANA row/
     )
   })
 
-  test("a chain whose window holds a single group fails", () => {
-    Assert.throws(
-      () =>
-        TerminationSteps.rotationTargets(
-          {
-            [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10, 3),
-            [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20, 1)
-          },
-          cursors
-        ),
-      /the SOLANA window has 1 group\(s\)/
-    )
-  })
-
-  test("the deadline is the slowest chain's full rotation plus the final envelope's epoch", () => {
-    const config = {
-        outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 60, [OutpostChainCodename.SOLANA]: 150 }
-      },
-      deadline = TerminationSteps.rotationDeadlineMs(config, {
-        [OutpostChainCodename.ETHEREUM]: 5,
-        [OutpostChainCodename.SOLANA]: 2
-      })
-    Assert.equal(deadline, ProtocolTiming.effectiveEpochsMs(60, 5 + Constants.RotationFinalEnvelopeEpochs))
+  test("the deadline is the slowest chain's post-eviction epochs plus the final envelope's epoch", () => {
+    const epochs = Constants.PostEvictionEpochs + Constants.FinalEnvelopeEpochs
     Assert.equal(
-      TerminationSteps.rotationDeadlineMs(config, { [OutpostChainCodename.ETHEREUM]: 2, [OutpostChainCodename.SOLANA]: 2 }),
-      ProtocolTiming.effectiveEpochsMs(150, 2 + Constants.RotationFinalEnvelopeEpochs)
+      TerminationSteps.postEvictionDeadlineMs({
+        outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 60, [OutpostChainCodename.SOLANA]: 150 }
+      }),
+      ProtocolTiming.effectiveEpochsMs(150, epochs)
+    )
+    Assert.equal(
+      TerminationSteps.postEvictionDeadlineMs({
+        outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 90, [OutpostChainCodename.SOLANA]: 30 }
+      }),
+      ProtocolTiming.effectiveEpochsMs(90, epochs)
     )
   })
 
@@ -440,52 +434,180 @@ describe("post-eviction rotation", () => {
     Assert.deepEqual(windows, [[["c"], ["d"], ["e"]], [["f"], ["g"], ["h"]]])
   })
 
-  test("a chain without an outbound envelope, or one publishing no window, fails", () => {
+  test("a chain without an outbound envelope fails; an envelope publishing no group yields none", () => {
     Assert.throws(
       () => TerminationSteps.publishedWindows([outbound(OutpostChainCodename.ETHEREUM, [[["a"]]])], OutpostChainCodename.SOLANA),
       /missing outbound envelope for chain SOLANA/
     )
-    Assert.throws(
-      () => TerminationSteps.publishedWindows([outbound(OutpostChainCodename.SOLANA, [])], OutpostChainCodename.SOLANA),
-      /no published SOLANA group window at epoch 9/
+    Assert.deepEqual(
+      TerminationSteps.publishedWindows([outbound(OutpostChainCodename.SOLANA, [])], OutpostChainCodename.SOLANA),
+      []
     )
   })
 
-  describe("published groups", () => {
-    const standing = new Set(["a", "b", "c", "d", "e", "f"]),
-      window = [["a", "b"], ["c", "d"], ["e", "f"]]
+  describe("replacement windows", () => {
+    const standing = new Set(["a", "b", "c", "d"]),
+      window = [["a", "b", "c"]],
+      published = "the published ETHEREUM window"
 
-    test("a full window of standing operators without the evicted one passes", () => {
-      TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, window, 3, 2, Doomed, standing)
+    test("one full group of standing operators without the evicted one passes", () => {
+      TerminationSteps.assertReplacementWindow(published, window, 3, Doomed, standing)
     })
 
-    test("each chain is held to its own window: a chain with fewer groups is not judged by another's count", () => {
-      const twoGroups = window.slice(0, 2)
-      TerminationSteps.assertPublishedGroups(OutpostChainCodename.SOLANA, twoGroups, 2, 2, Doomed, standing)
+    test("a window holding other than one group fails", () => {
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.SOLANA, twoGroups, 3, 2, Doomed, standing),
-        /the published SOLANA window lost a group/
+        () => TerminationSteps.assertReplacementWindow("the published SOLANA window", [["a", "b", "c"], ["d", "a", "b"]], 3, Doomed, standing),
+        /the published SOLANA window does not hold one group/
+      )
+      Assert.throws(
+        () => TerminationSteps.assertReplacementWindow("the published SOLANA window", [], 3, Doomed, standing),
+        /the published SOLANA window does not hold one group/
       )
     })
 
     test("an unfilled seat, the evicted operator, a repeat or a stranger fails", () => {
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a"], ["c", "d"], ["e", "f"]], 3, 2, Doomed, standing),
-        /did not fill every ETHEREUM seat/
+        () => TerminationSteps.assertReplacementWindow(published, [["a", "b"]], 3, Doomed, standing),
+        /standing operators did not fill every seat of the published ETHEREUM window/
       )
       Assert.throws(
-        () =>
-          TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", Doomed], ["c", "d"], ["e", "f"]], 3, 2, Doomed, standing),
-        /the evicted operator re-entered a published ETHEREUM group/
+        () => TerminationSteps.assertReplacementWindow(published, [["a", "b", Doomed]], 3, Doomed, standing),
+        /the evicted operator re-entered the published ETHEREUM window/
       )
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b"], ["a", "d"], ["e", "f"]], 3, 2, Doomed, standing),
-        /the published ETHEREUM groups repeat an operator/
+        () => TerminationSteps.assertReplacementWindow(published, [["a", "b", "a"]], 3, Doomed, standing),
+        /the published ETHEREUM window repeats an operator/
       )
       Assert.throws(
-        () => TerminationSteps.assertPublishedGroups(OutpostChainCodename.ETHEREUM, [["a", "b"], ["c", "x"], ["e", "f"]], 3, 2, Doomed, standing),
-        /a ETHEREUM replacement is not a standing operator/
+        () => TerminationSteps.assertReplacementWindow(published, [["a", "b", "x"]], 3, Doomed, standing),
+        /the published ETHEREUM window seats an operator that is not standing/
       )
+    })
+  })
+})
+
+describe("the replacement on the missed chain's outpost", () => {
+  const Group = ["batchop.a", "batchop.b", "batchop.c"],
+    start = { [OutpostChainCodename.ETHEREUM]: 10, [OutpostChainCodename.SOLANA]: 40 },
+    targets = TerminationSteps.postEvictionTargets(
+      {
+        [OutpostChainCodename.ETHEREUM]: epochState(OutpostChainCodename.ETHEREUM, 10),
+        [OutpostChainCodename.SOLANA]: epochState(OutpostChainCodename.SOLANA, 20)
+      },
+      start
+    ),
+    past = { [OutpostChainCodename.ETHEREUM]: 20, [OutpostChainCodename.SOLANA]: 50 },
+    installed = new Map([...Group.map(account => [account, true]), [Doomed, false]]),
+    stillSeated = new Map([...Group.map(account => [account, true]), [Doomed, true]]),
+    // Newest envelopes that publish no BATCH_OPERATOR_GROUPS: the depot ships the group only with an
+    // announcement or a roster, and the announcing envelope may already be pruned.
+    silentRows = [outbound(OutpostChainCodename.ETHEREUM, []), outbound(OutpostChainCodename.SOLANA, [])]
+
+  test("the outpost installed the replacement only when it seats every member and not the evicted operator", () => {
+    Assert.equal(TerminationSteps.isReplacementInstalled(installed, Group, Doomed), true)
+    Assert.equal(TerminationSteps.isReplacementInstalled(stillSeated, Group, Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(new Map([...installed, ["batchop.c", false]]), Group, Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(new Map([[Doomed, false]]), Group, Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(installed, [], Doomed), false)
+    Assert.equal(TerminationSteps.isReplacementInstalled(installed, [Doomed, "batchop.a"], Doomed), false)
+  })
+
+  test("cursors past their targets with no published group are not enough while the outpost still seats the evicted operator", () => {
+    // The vacuous pass: no published window to check, so no group assertion runs at all.
+    OutpostChainCodenames.forEach(chain => Assert.deepEqual(TerminationSteps.publishedWindows(silentRows, chain), []))
+    Assert.equal(TerminationSteps.isPostEvictionComplete(past, targets, stillSeated, Group, Doomed), false)
+    Assert.equal(TerminationSteps.isPostEvictionComplete(past, targets, installed, Group, Doomed), true)
+    Assert.equal(TerminationSteps.isPostEvictionComplete(start, targets, installed, Group, Doomed), false)
+  })
+
+  describe("awaitPostEvictionEpochs", () => {
+    /** A context with the three bootstrapped operators, the evicted one, and silent newest envelopes. */
+    function postEvictionContext() {
+      return {
+        config: {
+          batchOperatorCount: Group.length,
+          operatorsPerEpoch: null,
+          outpostEpochDurationSec: { [OutpostChainCodename.ETHEREUM]: 60, [OutpostChainCodename.SOLANA]: 60 }
+        },
+        keyStore: {
+          assertOperator: () => ({ account: Doomed }),
+          operators: [...Group, Doomed].map(account => ({ account, type: OperatorType.BATCH }))
+        },
+        wire: { getOutboundEnvelopes: async () => ({ rows: silentRows }) }
+      }
+    }
+
+    /**
+     * Run every poll once, serve `seats`, the depot's Ethereum `window` and the cursors (`start`,
+     * then `past`), and record the pump. With `failedReads`, every `epochstate` read after the first
+     * (the targets') fails, so the pump's snapshot is missing.
+     */
+    function serve(seats, window = [Group], failedReads = false) {
+      mock.method(StepTools, "pollUntil", async (label, predicate) => {
+        Assert.ok(await predicate(), `Timed out waiting for: ${label}`)
+      })
+      let reads = 0
+      mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => {
+        reads += 1
+        if (failedReads && reads > 1) throw new Error("transient")
+        return {
+          [OutpostChainCodename.ETHEREUM]: { ...epochState(OutpostChainCodename.ETHEREUM, 10), current_batch_op_group: 0, batch_op_groups: window, due_at: "1970-01-01T00:00:00.000", is_paused: false },
+          [OutpostChainCodename.SOLANA]: { ...epochState(OutpostChainCodename.SOLANA, 20), current_batch_op_group: 0, due_at: "1970-01-01T00:00:00.000", is_paused: false }
+        }
+      })
+      mock.method(Steps.contracts.sysio.epoch, "runNotetraffic", async () => undefined)
+      const cursors = [start, past]
+      mock.method(TerminationSteps, "readInboundCursors", async () => cursors.shift() ?? past)
+      return mock.method(TerminationSteps, "readEthereumOutpostSeats", async () => seats)
+    }
+
+    test("times out while the outpost still seats the evicted operator, though every cursor passed and no group was published", async () => {
+      serve(stillSeated)
+      await Assert.rejects(TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal), /Timed out waiting for/)
+    })
+
+    test("completes once the outpost seats the replacement, reading the group's members and the evicted operator", async () => {
+      const seats = serve(installed)
+      await TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal)
+      Assert.deepEqual(seats.mock.calls[0].arguments[1], [...Group, Doomed])
+    })
+
+    test("a depot group of two seats is refused while a standby stands by, though the outpost seats both and no group was published", async () => {
+      // The reviewer's case: two seats reach quorum, every cursor passes, and the standby batchop.c is unseated.
+      const seats = serve(new Map([["batchop.a", true], ["batchop.b", true], ["batchop.c", false], [Doomed, false]]), [["batchop.a", "batchop.b"]])
+      await Assert.rejects(
+        TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal),
+        /standing operators did not fill every seat of the depot's ETHEREUM window/
+      )
+      Assert.equal(seats.mock.callCount(), 0)
+    })
+
+    test("a depot window seating the evicted operator, a stranger or two groups is refused before the seats are read", async () => {
+      const cases = [
+        [[["batchop.a", "batchop.b", Doomed]], /the evicted operator re-entered the depot's ETHEREUM window/],
+        [[["batchop.a", "batchop.b", "batchop.x"]], /the depot's ETHEREUM window seats an operator that is not standing/],
+        [[Group, Group], /the depot's ETHEREUM window does not hold one group/]
+      ]
+      for (const [window, refusal] of cases) {
+        const seats = serve(installed, window)
+        await Assert.rejects(TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal), refusal)
+        Assert.equal(seats.mock.callCount(), 0)
+        mock.restoreAll()
+      }
+    })
+
+    test("a failed epochstate read polls again without reading the outpost's seats", async () => {
+      const seats = serve(installed, [Group], true)
+      await Assert.rejects(TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), signal), /Timed out waiting for/)
+      Assert.equal(seats.mock.callCount(), 0)
+    })
+
+    test("a cancelled wait reads nothing", async () => {
+      const seats = serve(installed),
+        controller = new AbortController()
+      controller.abort()
+      await Assert.rejects(TerminationSteps.awaitPostEvictionEpochs(postEvictionContext(), controller.signal), { name: "AbortError" })
+      Assert.equal(seats.mock.callCount(), 0)
     })
   })
 })

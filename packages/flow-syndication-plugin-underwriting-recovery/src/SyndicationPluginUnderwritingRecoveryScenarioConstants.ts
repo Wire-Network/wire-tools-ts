@@ -10,8 +10,8 @@ export namespace SyndicationPluginUnderwritingRecoveryScenarioConstants {
   export const FundedOperatorCount = 1
   /** Three live finalizers retain irreversible depot execution during the outage. */
   export const ProducerCount = 3
-  /** Three groups of three keep every rotation live while one bootstrap relay is offline. */
-  export const BatchOperatorCount = 9
+  /** One group of three keeps every epoch decided by a strict majority while one bootstrap relay is offline. */
+  export const BatchOperatorCount = 3
   /** Extra epochs cover checkpoint finalization after the ten-record window moves. */
   export const CheckpointHeadroomEpochs = 3
   /**

@@ -240,6 +240,23 @@ describe("ClusterManager.create", () => {
       enableAutomaticUnderwriting: true
     })
   })
+
+  it("rejects an invalid challenge window BEFORE --force removes an existing cluster path", async () => {
+    const clusterPath = Path.join(root, "cluster"),
+      sentinel = Path.join(clusterPath, "review-sentinel")
+    Fs.mkdirSync(clusterPath, { recursive: true })
+    Fs.writeFileSync(sentinel, "")
+    for (const syndicationChallengeWindowSec of [0, -1, 1.5, 4_294_967_296]) {
+      await expect(
+        ClusterManager.create({
+          clusterPath,
+          force: true,
+          syndicationChallengeWindowSec
+        })
+      ).rejects.toThrow(/syndicationChallengeWindowSec must be a positive uint32/)
+      expect(Fs.existsSync(sentinel)).toBe(true)
+    }
+  })
 })
 
 describe("ClusterManager.destroy", () => {
@@ -559,7 +576,8 @@ describe("ClusterManager.run epoch-advance liveness gate", () => {
           current_batch_op_group: 0,
           batch_op_groups: [],
           is_paused: false,
-          previous_group: []
+          previous_group: [],
+          next_group: []
         }) as Awaited<ReturnType<typeof Steps.contracts.sysio.epoch.readEpochStates>>[OutpostChainCodename]
     jest
       .spyOn(Steps.contracts.sysio.epoch, "readCurrentEpochIndices")

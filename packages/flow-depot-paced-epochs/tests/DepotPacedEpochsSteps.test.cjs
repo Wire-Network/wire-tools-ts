@@ -34,10 +34,10 @@ const { SysioContractName, SysioMsgchChainkind, SysioSyndItemKind } = SysioContr
   BaseMs = Date.UTC(2026, 10, 25, 0, 0, 0),
   Member = "batchop.a",
   Group = [Member, "batchop.b", "batchop.c"],
-  /** The group on duty next in the due epoch: its own strict majority also records the traffic. */
+  /** The group the due epoch announced: its own strict majority also records the traffic. */
   NextGroup = ["batchop.d", "batchop.e", "batchop.f"],
-  /** The group on duty after the member's epoch, two of whose seats the flow holds. */
-  Following = ["batchop.g", "batchop.h", "batchop.i"],
+  /** The member's group's other seats, which the flow holds. */
+  HeldSeats = ["batchop.b", "batchop.c"],
   Winner = "aa".repeat(32),
   Other = "bb".repeat(32)
 
@@ -144,18 +144,19 @@ function delivery(account, epoch, delivered = true, chain = Ethereum, tsMs = 1) 
   return { log_id: 1, account, chain_code: chain, epoch, delivered, ts_ms: String(tsMs) }
 }
 
-/** An `epochstate` row: `chain` at `epochIndex`, its window `groups`, cursor `cursor`. */
-function epochState(epochIndex, groups = [["batchop.d"], Group, Following], cursor = 0, chain = Ethereum) {
+/** An idle `epochstate` row: `chain` at `epochIndex`, its window `groups` (its one group), `nextGroup` announced. */
+function epochState(epochIndex, groups = [Group], nextGroup = [], chain = Ethereum) {
   return {
     chain_code: String(SlugName.from(chain)),
     current_epoch_index: epochIndex,
     current_epoch_start: stamp(BaseMs),
     traffic_since: stamp(0),
     due_at: stamp(0),
-    current_batch_op_group: cursor,
+    current_batch_op_group: 0,
     batch_op_groups: groups,
     is_paused: false,
-    previous_group: []
+    previous_group: [],
+    next_group: nextGroup
   }
 }
 
@@ -245,14 +246,22 @@ describe("pure rules", () => {
     Assert.deepEqual(DepotPacedEpochsSteps.newestOutboundEpochs([]), { [Ethereum]: 0, [Solana]: 0 })
   })
 
-  test("the group on duty an epoch or two ahead sits that many slots past the cursor", () => {
-    Assert.deepEqual(DepotPacedEpochsSteps.onDutyGroupAhead(epochState(4), 1), Group)
-    Assert.deepEqual(DepotPacedEpochsSteps.onDutyGroupAhead(epochState(4), 2), Following)
-    Assert.deepEqual(DepotPacedEpochsSteps.onDutyGroupAhead(epochState(4, [["x"], ["y"], Group], 1), 1), Group)
-    // Past the window's last slot, or with no row, there is no group.
-    Assert.equal(DepotPacedEpochsSteps.onDutyGroupAhead(epochState(4, [["x"], Group], 1), 1), undefined)
-    Assert.equal(DepotPacedEpochsSteps.onDutyGroupAhead(epochState(4), 3), undefined)
-    Assert.equal(DepotPacedEpochsSteps.onDutyGroupAhead(undefined, 1), undefined)
+  test("the group on duty is the chain's one group; the next epoch's is the announced group when there is one", () => {
+    Assert.deepEqual(DepotPacedEpochsSteps.groupOnDuty(epochState(4)), Group)
+    Assert.deepEqual(DepotPacedEpochsSteps.announcedGroup(epochState(4)), [])
+    Assert.deepEqual(DepotPacedEpochsSteps.groupOnDutyNext(epochState(4)), Group)
+    Assert.deepEqual(DepotPacedEpochsSteps.announcedGroup(epochState(4, [Group], NextGroup)), NextGroup)
+    Assert.deepEqual(DepotPacedEpochsSteps.groupOnDutyNext(epochState(4, [Group], NextGroup)), NextGroup)
+    // An unseated schedule, or no row, has no group.
+    Assert.equal(DepotPacedEpochsSteps.groupOnDuty(epochState(4, [])), undefined)
+    Assert.equal(DepotPacedEpochsSteps.groupOnDutyNext(undefined), undefined)
+    Assert.deepEqual(DepotPacedEpochsSteps.announcedGroup(undefined), [])
+  })
+
+  test("every seat but the member's is held, so the member alone is short of a strict majority", () => {
+    Assert.equal(DepotPacedEpochsSteps.heldSeatCount(3), 2)
+    Assert.equal(DepotPacedEpochsSteps.heldSeatCount(7), 6)
+    Assert.throws(() => DepotPacedEpochsSteps.heldSeatCount(1), /the member's seat alone is a strict majority/)
   })
 })
 
@@ -374,9 +383,9 @@ describe("traffic", () => {
     )
   })
 
-  test("the next group's own strict majority passes, dated by its oldest message", () => {
+  test("the announced group's own strict majority passes, dated by its oldest message", () => {
     DepotPacedEpochsSteps.assertBacklogMajority([report("batchop.d"), report("batchop.e")], dueObservation(), Ethereum)
-    // Without a next group, the group on duty alone counts.
+    // Without an announced group, the group on duty alone counts.
     DepotPacedEpochsSteps.assertBacklogMajority(
       [report("batchop.b"), report("batchop.c")],
       { ...dueObservation(), nextGroup: undefined },
@@ -475,7 +484,7 @@ describe("traffic", () => {
   test("runAwaitChainDue stores the reading, its head, both groups and that epoch's reports from one poll", async () => {
     pollOnce()
     const { reading: due } = dueObservation(),
-      snapshot = { [Ethereum]: epochState(4, [Group, NextGroup, Following]), [Solana]: epochState(2, [], 0, Solana) },
+      snapshot = { [Ethereum]: epochState(4, [Group], NextGroup), [Solana]: epochState(2, [], [], Solana) },
       states = mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => snapshot),
       read = mock.method(WireEconomicClockTool, "readConsensusReadings", async () => readings(due, consensus(2)))
     mock.method(Steps.contracts.sysio.epoch, "readEpochConfigs", async () => ({
@@ -502,8 +511,8 @@ describe("traffic", () => {
     pollOnce()
     // Epoch 4 is the one with traffic; any later epochstate read would find epoch 5, its groups
     // shifted, and its reports replacing epoch 4's.
-    const epoch4 = { [Ethereum]: epochState(4, [Group, NextGroup, Following]), [Solana]: epochState(2, [], 0, Solana) },
-      epoch5 = { [Ethereum]: epochState(5, [NextGroup, Following, ["batchop.x"]]), [Solana]: epochState(2, [], 0, Solana) },
+    const epoch4 = { [Ethereum]: epochState(4, [Group], NextGroup), [Solana]: epochState(2, [], [], Solana) },
+      epoch5 = { [Ethereum]: epochState(5, [NextGroup]), [Solana]: epochState(2, [], [], Solana) },
       served = [epoch4, epoch5],
       states = mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => served.shift() ?? epoch5),
       { reading: due } = dueObservation()
@@ -532,8 +541,8 @@ describe("traffic", () => {
   test("runAwaitChainDue fails while the chain is idle, and on a due_at off the rule", async () => {
     pollOnce()
     mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({
-      [Ethereum]: epochState(4, [Group, NextGroup, Following]),
-      [Solana]: epochState(2, [], 0, Solana)
+      [Ethereum]: epochState(4, [Group], NextGroup),
+      [Solana]: epochState(2, [], [], Solana)
     }))
     const read = mock.method(WireEconomicClockTool, "readConsensusReadings", async () => readings(consensus(4), consensus(2)))
     mock.method(Steps.contracts.sysio.epoch, "readEpochConfigs", async () => ({
@@ -603,7 +612,7 @@ describe("traffic", () => {
 })
 
 describe("majority and a late delivery", () => {
-  const duty = { epochIndex: 5, group: Group, followingGroup: Following },
+  const duty = { epochIndex: 5, group: Group, heldSeats: HeldSeats },
     secondMs = BaseMs + 8_000
 
   test("two of three seats, the winner's bytes, accepted with the second delivery, passes", () => {
@@ -719,10 +728,15 @@ describe("majority and a late delivery", () => {
     const headMs = BaseMs + 10_000,
       dueIn = ms => ({ ...epochState(4), traffic_since: stamp(BaseMs), due_at: stamp(headMs + ms) })
     Assert.deepEqual(DepotPacedEpochsSteps.nextDutyEpochOf(epochState(4), outpostConsensus(4), Member, headMs), duty)
-    // The group after it rides along, absent when the window holds no such slot.
+    // An announced group seating the member takes duty next; its other seats are the ones held.
     Assert.deepEqual(
-      DepotPacedEpochsSteps.nextDutyEpochOf(epochState(4, [["batchop.d"], Group]), outpostConsensus(4), Member, headMs),
-      { epochIndex: 5, group: Group, followingGroup: undefined }
+      DepotPacedEpochsSteps.nextDutyEpochOf(
+        epochState(4, [["batchop.x", "batchop.y", "batchop.z"]], [Member, "batchop.y", "batchop.z"]),
+        outpostConsensus(4),
+        Member,
+        headMs
+      ),
+      { epochIndex: 5, group: [Member, "batchop.y", "batchop.z"], heldSeats: ["batchop.y", "batchop.z"] }
     )
     Assert.deepEqual(
       DepotPacedEpochsSteps.nextDutyEpochOf(dueIn(ManagedProcess.GracefulKillMs), outpostConsensus(4), Member, headMs),
@@ -735,7 +749,7 @@ describe("majority and a late delivery", () => {
     )
     Assert.equal(DepotPacedEpochsSteps.nextDutyEpochOf(epochState(4), outpostConsensus(3), Member, headMs), undefined)
     Assert.equal(
-      DepotPacedEpochsSteps.nextDutyEpochOf(epochState(4, [Group, ["x"], ["y"]]), outpostConsensus(4), Member, headMs),
+      DepotPacedEpochsSteps.nextDutyEpochOf(epochState(4, [Group], NextGroup), outpostConsensus(4), Member, headMs),
       undefined
     )
     Assert.equal(DepotPacedEpochsSteps.nextDutyEpochOf(undefined, outpostConsensus(4), Member, headMs), undefined)
@@ -743,7 +757,7 @@ describe("majority and a late delivery", () => {
 
   test("runAwaitMemberNextOnDuty records the next epoch and its group once the member is next", async () => {
     pollOnce()
-    const pushed = recordPump({ [Ethereum]: epochState(4), [Solana]: epochState(2, undefined, 0, Solana) })
+    const pushed = recordPump({ [Ethereum]: epochState(4), [Solana]: epochState(2, undefined, [], Solana) })
     mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => ({ [Ethereum]: outpostConsensus(4) }))
     const ctx = context(new OutputStore(), { wire: { getInfo: async () => ({ head_block_time: stamp(BaseMs) }) } }),
       input = { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member }
@@ -752,11 +766,11 @@ describe("majority and a late delivery", () => {
     Assert.deepEqual(pushed(), [])
   })
 
-  test("runAwaitMemberNextOnDuty pumps an idle chain whose next group leaves the member out", async () => {
+  test("runAwaitMemberNextOnDuty pumps an idle chain whose announced group leaves the member out", async () => {
     pollOnce()
     const pushed = recordPump({
-      [Ethereum]: epochState(4, [Group, ["batchop.d"], ["batchop.g"]]),
-      [Solana]: epochState(2, undefined, 0, Solana)
+      [Ethereum]: epochState(4, [Group], NextGroup),
+      [Solana]: epochState(2, undefined, [], Solana)
     })
     mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => ({ [Ethereum]: outpostConsensus(4) }))
     const ctx = context(new OutputStore(), { wire: { getInfo: async () => ({ head_block_time: stamp(BaseMs) }) } })
@@ -771,10 +785,10 @@ describe("majority and a late delivery", () => {
     Assert.deepEqual(pushed(), [Ethereum])
   })
 
-  describe("the following group's held seats", () => {
-    /** The planned relays: the member's, then one per seat of the following group. */
-    const Relays = [Member, ...Following].map((label, index) => ({ name: `node_0${index + 1}`, batchOperatorLabel: label })),
-      seatInput = seat => ({ kind: "DepotPacedEpochsSteps.FollowingSeatInput", seat })
+  describe("the group's held seats", () => {
+    /** The planned relays: one per seat of the member's group, the member's first. */
+    const Relays = Group.map((label, index) => ({ name: `node_0${index + 1}`, batchOperatorLabel: label })),
+      seatInput = seat => ({ kind: "DepotPacedEpochsSteps.HeldSeatInput", seat })
 
     beforeEach(() => mock.method(NodeConfig, "batchOperatorNodes", () => Relays))
 
@@ -784,41 +798,41 @@ describe("majority and a late delivery", () => {
       return { config: Config, keyStore: { assertOperator: label => ({ account: label }) }, outputs }
     }
 
-    test("a seat's node is the planned relay whose operator sits in it", () => {
+    test("a held seat's node is the planned relay whose operator sits in it, never the member's", () => {
       const ctx = seatContext()
-      Assert.equal(DepotPacedEpochsSteps.followingSeatNode(ctx, 0).name, "node_02")
-      Assert.equal(DepotPacedEpochsSteps.followingSeatNode(ctx, 2).name, "node_04")
+      Assert.equal(DepotPacedEpochsSteps.heldSeatNode(ctx, 0).name, "node_02")
+      Assert.equal(DepotPacedEpochsSteps.heldSeatNode(ctx, 1).name, "node_03")
     })
 
-    test("a seat past the group, one no planned relay runs, or no recorded duty epoch fails", () => {
-      Assert.throws(() => DepotPacedEpochsSteps.followingSeatNode(seatContext(), 3), /the group on duty after epoch 5 has no seat 4/)
+    test("a seat past the held seats, one no planned relay runs, or no recorded duty epoch fails", () => {
+      Assert.throws(() => DepotPacedEpochsSteps.heldSeatNode(seatContext(), 2), /the group on duty for epoch 5 has no held seat 3/)
       Assert.throws(
-        () => DepotPacedEpochsSteps.followingSeatNode(seatContext({ ...duty, followingGroup: undefined }), 0),
-        /the group on duty after epoch 5 has no seat 1/
+        () => DepotPacedEpochsSteps.heldSeatNode(seatContext({ ...duty, heldSeats: undefined }), 0),
+        /the group on duty for epoch 5 has no held seat 1/
       )
       Assert.throws(
-        () => DepotPacedEpochsSteps.followingSeatNode(seatContext({ ...duty, followingGroup: ["batchop.z"] }), 0),
-        /no planned batch-operator node runs batchop.z, seat 1 after epoch 5/
+        () => DepotPacedEpochsSteps.heldSeatNode(seatContext({ ...duty, heldSeats: ["batchop.z"] }), 0),
+        /no planned batch-operator node runs batchop.z, held seat 1 of epoch 5/
       )
-      Assert.throws(() => DepotPacedEpochsSteps.followingSeatNode(seatContext(null), 0), /Missing asserted output: depotPacedEpochs.dutyEpoch/)
+      Assert.throws(() => DepotPacedEpochsSteps.heldSeatNode(seatContext(null), 0), /Missing asserted output: depotPacedEpochs.dutyEpoch/)
     })
 
-    test("runHoldFollowingSeat stops and reaps the seat's relay", async () => {
+    test("runHoldSeat stops and reaps the seat's relay", async () => {
       const stop = mock.method(Steps.processes.nodeop, "runStop", async () => undefined),
         ctx = seatContext()
-      await DepotPacedEpochsSteps.runHoldFollowingSeat(ctx, seatInput(1), signal)
+      await DepotPacedEpochsSteps.runHoldSeat(ctx, seatInput(1), signal)
       Assert.deepEqual(stop.mock.calls[0].arguments, [ctx, { kind: "NodeopProcessSteps.StopInput", nodeName: "node_03" }, signal])
-      await Assert.rejects(DepotPacedEpochsSteps.runHoldFollowingSeat(ctx, seatInput(3), signal), /has no seat 4/)
+      await Assert.rejects(DepotPacedEpochsSteps.runHoldSeat(ctx, seatInput(2), signal), /has no held seat 3/)
       Assert.equal(stop.mock.callCount(), 1)
     })
 
-    test("runReleaseFollowingSeat relaunches the seat's relay", async () => {
+    test("runReleaseSeat relaunches the seat's relay", async () => {
       const start = mock.method(Steps.processes.nodeop, "runStart", async () => undefined),
         ctx = seatContext()
-      await DepotPacedEpochsSteps.runReleaseFollowingSeat(ctx, seatInput(0), signal)
+      await DepotPacedEpochsSteps.runReleaseSeat(ctx, seatInput(0), signal)
       Assert.deepEqual(start.mock.calls[0].arguments, [ctx, { kind: "NodeopProcessSteps.StartInput", nodeName: "node_02" }, signal])
       await Assert.rejects(
-        DepotPacedEpochsSteps.runReleaseFollowingSeat(seatContext(null), seatInput(0), signal),
+        DepotPacedEpochsSteps.runReleaseSeat(seatContext(null), seatInput(0), signal),
         /Missing asserted output: depotPacedEpochs.dutyEpoch/
       )
       Assert.equal(start.mock.callCount(), 1)
@@ -826,18 +840,86 @@ describe("majority and a late delivery", () => {
 
     test("the hold and release factories carry the seat to their runners", () => {
       const { BatchOperator } = Report.Actor,
-        hold = DepotPacedEpochsSteps.planHoldFollowingSeat(BatchOperator, "hold", "hold seat 2", {}, 1),
-        release = DepotPacedEpochsSteps.planReleaseFollowingSeat(BatchOperator, "release", "release seat 2", {}, 1)
-      Assert.equal(hold.runner, DepotPacedEpochsSteps.runHoldFollowingSeat)
+        hold = DepotPacedEpochsSteps.planHoldSeat(BatchOperator, "hold", "hold seat 2", {}, 1),
+        release = DepotPacedEpochsSteps.planReleaseSeat(BatchOperator, "release", "release seat 2", {}, 1)
+      Assert.equal(hold.runner, DepotPacedEpochsSteps.runHoldSeat)
       Assert.deepEqual(hold.input, seatInput(1))
-      Assert.equal(release.runner, DepotPacedEpochsSteps.runReleaseFollowingSeat)
+      Assert.equal(release.runner, DepotPacedEpochsSteps.runReleaseSeat)
       Assert.deepEqual(release.input, seatInput(1))
     })
   })
 
-  test("runAwaitMajorityDecision checks the decided epoch's bucket and records its winner", async () => {
+  test("the chain holds the decided duty epoch only while it is current and idle", () => {
+    DepotPacedEpochsSteps.assertHeldAtDutyEpoch(epochState(5), duty, Ethereum)
+    Assert.throws(
+      () => DepotPacedEpochsSteps.assertHeldAtDutyEpoch(epochState(6), duty, Ethereum),
+      /the ETHEREUM chain moved to epoch 6 once the duty epoch 5 was decided/
+    )
+    Assert.throws(
+      () =>
+        DepotPacedEpochsSteps.assertHeldAtDutyEpoch(
+          { ...epochState(5), traffic_since: stamp(BaseMs), due_at: stamp(BaseMs + 60_000) },
+          duty,
+          Ethereum
+        ),
+      /the ETHEREUM chain has traffic in the decided duty epoch 5/
+    )
+    Assert.throws(() => DepotPacedEpochsSteps.assertHeldAtDutyEpoch(undefined, duty, Ethereum), /epochstate has no ETHEREUM row/)
+  })
+
+  test("runAwaitDutyEpochOpened keeps the chain due until the duty epoch opens; one past it fails", async () => {
     pollOnce()
-    recordPump({ [Ethereum]: epochState(5), [Solana]: epochState(2, undefined, 0, Solana) })
+    const input = { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum },
+      outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty)
+    let pushed = recordPump({ [Ethereum]: epochState(5), [Solana]: epochState(2, undefined, [], Solana) })
+    await DepotPacedEpochsSteps.runAwaitDutyEpochOpened(context(outputs), input, signal)
+    Assert.deepEqual(pushed(), [])
+    mock.restoreAll()
+    pollOnce()
+    pushed = recordPump({ [Ethereum]: epochState(4), [Solana]: epochState(2, undefined, [], Solana) })
+    await Assert.rejects(DepotPacedEpochsSteps.runAwaitDutyEpochOpened(context(outputs), input, signal), /opens epoch 5/)
+    Assert.deepEqual(pushed(), [Ethereum])
+    mock.restoreAll()
+    pollOnce()
+    recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, [], Solana) })
+    await Assert.rejects(
+      DepotPacedEpochsSteps.runAwaitDutyEpochOpened(context(outputs), input, signal),
+      /moved to epoch 6, past the duty epoch 5/
+    )
+  })
+
+  test("runAwaitDutyEpochDue gives the held chain traffic until it is due; a chain past the duty epoch fails", async () => {
+    pollOnce()
+    const headMs = BaseMs + 120_000,
+      input = { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum },
+      outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty),
+      ctx = context(outputs, { wire: { getInfo: async () => ({ head_block_time: stamp(headMs) }) } }),
+      dueAt = ms => ({ ...epochState(5), traffic_since: stamp(BaseMs), due_at: stamp(ms) })
+    let pushed = recordPump({ [Ethereum]: dueAt(headMs), [Solana]: epochState(2, undefined, [], Solana) })
+    await DepotPacedEpochsSteps.runAwaitDutyEpochDue(ctx, input, signal)
+    Assert.deepEqual(pushed(), [])
+    mock.restoreAll()
+    pollOnce()
+    pushed = recordPump({ [Ethereum]: epochState(5), [Solana]: epochState(2, undefined, [], Solana) })
+    await Assert.rejects(DepotPacedEpochsSteps.runAwaitDutyEpochDue(ctx, input, signal), /duty epoch 5 is due its advance/)
+    Assert.deepEqual(pushed(), [Ethereum])
+    mock.restoreAll()
+    pollOnce()
+    recordPump({ [Ethereum]: dueAt(headMs + 10_000), [Solana]: epochState(2, undefined, [], Solana) })
+    await Assert.rejects(DepotPacedEpochsSteps.runAwaitDutyEpochDue(ctx, input, signal), /duty epoch 5 is due its advance/)
+    mock.restoreAll()
+    pollOnce()
+    recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, [], Solana) })
+    await Assert.rejects(
+      DepotPacedEpochsSteps.runAwaitDutyEpochDue(ctx, input, signal),
+      /moved to epoch 6 while its group's relays were down/
+    )
+  })
+
+  test("runAwaitMajorityDecision checks the decided epoch's bucket, pumping nothing, and records its winner", async () => {
+    pollOnce()
+    const pushed = recordPump({ [Ethereum]: epochState(5), [Solana]: epochState(2, undefined, [], Solana) }),
+      state = mock.method(Steps.contracts.sysio.epoch, "readEpochState", async () => epochState(5))
     mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => ({ [Ethereum]: outpostConsensus(5) }))
     mock.method(Steps.contracts.sysio.msgch, "readEnvelopes", async () => [
       envelope("batchop.b", 5, BaseMs + 5_000),
@@ -845,14 +927,59 @@ describe("majority and a late delivery", () => {
       envelope("batchop.d", 4, BaseMs)
     ])
     const outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty),
-      ctx = context(outputs, { wire: wireOf({ envlog: [envelopeLog(5, secondMs)] }) })
-    await DepotPacedEpochsSteps.runAwaitMajorityDecision(ctx, { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member }, signal)
+      ctx = context(outputs, { wire: wireOf({ envlog: [envelopeLog(5, secondMs)] }) }),
+      input = { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member }
+    await DepotPacedEpochsSteps.runAwaitMajorityDecision(ctx, input, signal)
     Assert.equal(outputs.assert(DepotPacedEpochsSteps.WinningChecksumKey), Winner)
+    Assert.deepEqual(pushed(), [])
+    // A chain with traffic in the decided epoch would advance before the group's other seats are held.
+    state.mock.mockImplementation(async () => ({ ...epochState(5), traffic_since: stamp(BaseMs), due_at: stamp(BaseMs + 60_000) }))
+    await Assert.rejects(DepotPacedEpochsSteps.runAwaitMajorityDecision(ctx, input, signal), /has traffic in the decided duty epoch 5/)
+  })
+
+  test("runAwaitMajorityDecision stops at a cancellation during a read: no further read, no winner recorded", async () => {
+    pollOnce()
+    const controller = new AbortController(),
+      envelopes = mock.method(Steps.contracts.sysio.msgch, "readEnvelopes", async () => [])
+    mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => {
+      controller.abort()
+      return { [Ethereum]: outpostConsensus(5) }
+    })
+    const outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty)
+    await Assert.rejects(
+      DepotPacedEpochsSteps.runAwaitMajorityDecision(
+        context(outputs),
+        { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member },
+        controller.signal
+      ),
+      { name: "AbortError" }
+    )
+    Assert.equal(envelopes.mock.callCount(), 0)
+    Assert.equal(outputs.get(DepotPacedEpochsSteps.WinningChecksumKey), null)
+  })
+
+  test("runAwaitMajorityDecision stops polling at a cancellation between reads", async () => {
+    const controller = new AbortController(),
+      consensus = mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => {
+        controller.abort()
+        return { [Ethereum]: outpostConsensus(4) }
+      }),
+      outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty)
+    await Assert.rejects(
+      DepotPacedEpochsSteps.runAwaitMajorityDecision(
+        context(outputs),
+        { kind: "DepotPacedEpochsSteps.MemberInput", chain: Ethereum, label: Member },
+        controller.signal
+      ),
+      { name: "AbortError" }
+    )
+    Assert.equal(consensus.mock.callCount(), 1)
+    Assert.equal(outputs.get(DepotPacedEpochsSteps.WinningChecksumKey), null)
   })
 
   test("runAwaitMajorityDecision fails on a decision past the duty epoch", async () => {
     pollOnce()
-    recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, 0, Solana) })
+    recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, [], Solana) })
     mock.method(Steps.contracts.sysio.msgch, "readOutpostConsensus", async () => ({ [Ethereum]: outpostConsensus(6) }))
     const ctx = context(new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty))
     await Assert.rejects(
@@ -863,7 +990,7 @@ describe("majority and a late delivery", () => {
 
   test("runAwaitNextEpochOpened records the next epoch's start; a skipped epoch fails", async () => {
     pollOnce()
-    recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, 0, Solana) })
+    recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, [], Solana) })
     const outputs = new OutputStore().set(DepotPacedEpochsSteps.DutyEpochKey, duty),
       input = { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum },
       read = mock.method(WireEconomicClockTool, "readConsensusReadings", async () =>
@@ -895,7 +1022,7 @@ describe("majority and a late delivery", () => {
 
   test("runAwaitDeliveryCredited waits, pumping nothing, for the member's dellog row and checks when the books closed", async () => {
     pollOnce()
-    const pushed = recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, 0, Solana) }),
+    const pushed = recordPump({ [Ethereum]: epochState(6), [Solana]: epochState(2, undefined, [], Solana) }),
       windowStartMs = BaseMs + 60_000,
       closedMs = windowStartMs + 31_000,
       outputs = new OutputStore()

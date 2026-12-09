@@ -35,6 +35,10 @@ import { match, P } from "ts-pattern"
 import type { Argv, Options as YargsOption } from "yargs"
 import { z } from "zod"
 import { Constants } from "../Constants.js"
+import {
+  MaxBatchOperatorRoster,
+  MaxOperatorsPerEpoch
+} from "../config/BatchOperatorSchedule.js"
 import type { ClusterBuildOptions } from "../config/ClusterBuildOptions.js"
 import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { QueryEngineConfigProvider } from "../config/QueryEngineConfigProvider.js"
@@ -49,9 +53,9 @@ import { LogFileAppender } from "../logging/LogFileAppender.js"
  * NOTE: the topology members are intentionally the *CLI* defaults and are distinct
  * from `ClusterConfigProvider.Default*` (the resolve-time fallbacks used when an
  * option is fully unset), which differ for producer count (21). Changing them would
- * silently alter the topology of every flow. The epoch durations have no CLI default:
- * `ClusterConfigProvider.resolve` is their one author, and every flow pins its own in
- * `Scenario.defaults`.
+ * silently alter the topology of every flow. The epoch durations and the syndication
+ * challenge window have no CLI default: `ClusterConfigProvider.resolve` is their one
+ * author, and every flow pins its own in `Scenario.defaults`.
  */
 const CliDefault = {
   nodeCount: 1,
@@ -556,7 +560,7 @@ export function buildOptionShape(
     producerCount: leaf(CliDefault.producerCount, "producer account count"),
     batchOperatorCount: leaf(
       CliDefault.batchOperatorCount,
-      "batch operator count — ODD and divisible by 3 (3, 9, 15, 21) unless --operators-per-epoch OR --batch-op-groups is given; max 26"
+      `batch operator count — ODD and at most ${MaxOperatorsPerEpoch} (one group of every batch operator) unless --operators-per-epoch is given; max ${MaxBatchOperatorRoster}`
     ),
     underwriterCount: leaf(CliDefault.underwriterCount, "underwriter count"),
     apiCount: leaf(
@@ -585,13 +589,15 @@ export function buildOptionShape(
       OptionLeafType.string,
       "start of economic epoch 1, an ISO-8601 UTC timestamp (a past start is caught up); omit to anchor it at the chain head"
     ),
+    // optionalLeaf: omitting it must resolve to the deployed default, which only
+    // `ClusterConfigProvider.resolve` applies.
+    syndicationChallengeWindowSec: optionalLeaf(
+      OptionLeafType.number,
+      `syndication challenge window in seconds — sysio.synd::setconfig window_sec of every shadow pair; omit for ${ClusterConfigProvider.DefaultSyndicationChallengeWindowSec}; a flow refuses a value other than its scenario's pin`
+    ),
     operatorsPerEpoch: optionalLeaf(
       OptionLeafType.number,
       "batch-op group SIZE (operators_per_epoch); omit to derive from batchOperatorCount"
-    ),
-    batchOpGroups: optionalLeaf(
-      OptionLeafType.number,
-      "batch-op group COUNT (batch_op_groups); omit to derive from batchOperatorCount"
     ),
     epochRetentionEnvelopeLogCount: optionalLeaf(
       OptionLeafType.number,
@@ -670,11 +676,11 @@ export function buildOptionShape(
     ),
     judgePublicKey: optionalLeaf(
       OptionLeafType.string,
-      "public key on bond.judge's owner and active, whose holder rules sysio.bond requests (default: the cluster's initial key; required with --external-outpost-config, which refuses the development key)"
+      "public key on bond.judge's owner and active, whose holder rules sysio.bond requests (default: a K1 key adopted or created in KMS on a cluster with signatureProvider.kms, signed only by its judgeSignerArn and administered only by its delegateKeyAdminArn, else the cluster's initial key; required with --external-outpost-config without KMS, which refuses the development key)"
     ),
     panicPublicKey: optionalLeaf(
       OptionLeafType.string,
-      "public key on andon.panic's owner and active, whose holder pulls and clears the depot emergency stop (default: the cluster's initial key; required with --external-outpost-config, which refuses the development key)"
+      "public key on andon.panic's owner and active, whose holder pulls and clears the depot emergency stop (default: a K1 key adopted or created in KMS on a cluster with signatureProvider.kms, signed only by its panicSignerArn and administered only by its delegateKeyAdminArn, else the cluster's initial key; required with --external-outpost-config without KMS, which refuses the development key)"
     ),
     // ── launch-data (LCO) import: each outpost's frozen pre-launch export ──
     ethereumBootstrapJsonFile: optionalLeaf(
@@ -760,6 +766,9 @@ export function toYargsOption(
       // enum member is assignable to yargs' literal union directly.
       type: optionLeaf.type,
       describe: optionLeaf.describe,
+      // A bare non-boolean flag would parse as `undefined`, read as "unset", and
+      // silently take the resolve default — require its argument at the parser.
+      requiresArg: optionLeaf.type !== OptionLeafType.boolean,
       // yargs mandates `undefined` for "no default"; normalize `null` at the boundary.
       default: seeded ?? undefined,
       demandOption: optionLeaf.required && seeded == null,
@@ -865,21 +874,25 @@ export function applyCustodyDocumentArgs(yargs: Argv): Argv {
   return yargs
     .option(SignatureProviderSSMFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "SSM publish settings as inline JSON ({awsSecretIdPattern, version?}) or a file path (required when --signature-provider-type SSM; the regions come from awsClusterNodeConfig)"
     })
     .option(SignatureProviderKMSFlag, {
       type: "string",
+      requiresArg: true,
       describe:
-        "KMS custody settings for the K1 / EM / ED keys as inline JSON ({awsKeyAliasPattern, awsRegion, keyTypes?, version?}) or a file path (SSM clusters only; keyTypes names the custodied curves, default [\"K1\",\"EM\",\"ED\"] — K1 reaches the batch operators' account keys only, never a producer's block-signing key; [\"EM\",\"ED\"] keeps K1 in SSM for a nodeop without WIRE K1 KMS signing, dropping ED keeps it in SSM for one without Solana KMS signing; the keys are adopted by alias and never leave KMS)"
+        "KMS custody settings for the K1 / EM / ED keys as inline JSON ({awsKeyAliasPattern, awsRegion, keyTypes?, version?, judgeSignerArn?, panicSignerArn?, delegateKeyAdminArn?}) or a file path (SSM clusters only; keyTypes names the custodied curves, default [\"K1\",\"EM\",\"ED\"] — K1 reaches the batch operators' account keys only, never a producer's block-signing key; [\"EM\",\"ED\"] keeps K1 in SSM for a nodeop without WIRE K1 KMS signing, dropping ED keeps it in SSM for one without Solana KMS signing; the keys are adopted by alias and never leave KMS)"
     })
     .option(ClusterBuildOptionsFileFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "path to a ClusterBuildOptions JSON document (every option leaf + the collateral arrays + signatureProvider.ssm / signatureProvider.kms); explicit flags beat the file, the file beats WIRE_* env"
     })
     .option(AWSClusterNodeConfigFlag, {
       type: "string",
+      requiresArg: true,
       describe:
         "path to an AWSClusterNodeConfig JSON file (the AWS account + every region secrets replicate to, plus its ssm and kms settings)"
     })

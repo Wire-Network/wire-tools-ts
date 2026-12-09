@@ -3,7 +3,6 @@ import { SysioContracts } from "@wireio/sdk-core"
 
 import { OutpostChainCodename } from "@wireio/cluster-tool-shared"
 import {
-  BatchOperatorSchedule,
   ClusterBuildDefaults,
   ClusterBuildPhase,
   ClusterBuildPhaseGroup,
@@ -43,8 +42,8 @@ const { Actor } = Report,
  *    and runs its relay: its only membership is SERVING on Ethereum, Ethereum's window seats it,
  *    Solana's never does, and its seat-seconds are whole Ethereum minimums.
  * 3. **LeavesOneChain** — it joins Solana and Solana seats it; it leaves Ethereum (LEFT): its
- *    Ethereum seat closes, no new Ethereum group seats it through a full rotation, Solana seats
- *    it in a group appended after the leave, and its seat-seconds in a later pay period are
+ *    Ethereum seat closes, no new Ethereum group seats it for four Ethereum epochs, Solana's group
+ *    still seats it in an epoch after the leave, and its seat-seconds in a later pay period are
  *    whole Solana minimums.
  * 4. **PausesOneChain** — with Ethereum paused through `sysio.chalg@active` (as an open dispute
  *    pauses it), Solana kept due advances, and an operator whose only membership is Solana
@@ -59,6 +58,7 @@ export class PerChainEpochsScenario extends FlowScenario {
   override readonly defaults: ClusterBuildOptions = {
     outpostEpochDurationSec: Constants.OutpostEpochDurationSec,
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     batchOperatorCount: Constants.BatchOperatorCount,
     adHocCount: Constants.AdHocDaemonCount,
     // The flow observes membership, not eviction: at its ceiling the percent rail can breach only
@@ -145,7 +145,6 @@ export class PerChainEpochsScenario extends FlowScenario {
   /** Phase group 2: an operator joined to Ethereum alone is seated only there. */
   private planServesOneChain(cluster: ClusterBuild): void {
     const { config } = cluster.context,
-      { batchOpGroups } = BatchOperatorSchedule.resolve(config),
       ethereumSec = config.outpostEpochDurationSec[OutpostChainCodename.ETHEREUM],
       label = Constants.ServingOperatorLabel,
       group = ClusterBuildPhaseGroup.create(
@@ -153,7 +152,7 @@ export class PerChainEpochsScenario extends FlowScenario {
         "ServesOneChain",
         "A batch operator joined to Ethereum alone is seated by Ethereum's schedule and never by Solana's"
       ),
-      rotationEpochs = batchOpGroups + Constants.RotationMarginEpochs
+      seatChangeEpochs = Constants.SeatChangeEpochs
 
     WireOperatorProvisioningTool.planOperatorAccountProvisioning(
       group,
@@ -249,11 +248,11 @@ export class PerChainEpochsScenario extends FlowScenario {
         "ethereum-seat-seconds",
         `the operator's ${OutpostChainCodename.ETHEREUM} batchduty seat-seconds are its seats times the ${ethereumSec} s minimum, with no other chain's duty in that pay period`,
         ProtocolTiming.pollStepOptions(
-          PerChainEpochsSteps.seatSecondsDeadlineMs(config, OutpostChainCodename.ETHEREUM, rotationEpochs)
+          PerChainEpochsSteps.seatSecondsDeadlineMs(config, OutpostChainCodename.ETHEREUM, seatChangeEpochs)
         ),
         label,
         OutpostChainCodename.ETHEREUM,
-        rotationEpochs
+        seatChangeEpochs
       ),
       PerChainEpochsSteps.planVerifyOperatorUnseated(
         Actor.Sysio,
@@ -269,10 +268,9 @@ export class PerChainEpochsScenario extends FlowScenario {
   /** Phase group 3: leaving Ethereum stops its seats there while Solana keeps seating it. */
   private planLeavesOneChain(cluster: ClusterBuild): void {
     const { config } = cluster.context,
-      { batchOpGroups } = BatchOperatorSchedule.resolve(config),
       solanaSec = config.outpostEpochDurationSec[OutpostChainCodename.SOLANA],
       label = Constants.ServingOperatorLabel,
-      rotationEpochs = batchOpGroups + Constants.RotationMarginEpochs,
+      seatChangeEpochs = Constants.SeatChangeEpochs,
       group = ClusterBuildPhaseGroup.create(
         cluster,
         "LeavesOneChain",
@@ -349,34 +347,34 @@ export class PerChainEpochsScenario extends FlowScenario {
         "ethereum-seat-closes",
         "the operator's resident Ethereum seat closes",
         ProtocolTiming.pollStepOptions(
-          PerChainEpochsSteps.chainEpochsBudgetMs(config, OutpostChainCodename.ETHEREUM, rotationEpochs)
+          PerChainEpochsSteps.chainEpochsBudgetMs(config, OutpostChainCodename.ETHEREUM, seatChangeEpochs)
         ),
         label,
         OutpostChainCodename.ETHEREUM,
-        rotationEpochs
+        seatChangeEpochs
       ),
-      PerChainEpochsSteps.planVerifyUnseatedForRotation(
+      PerChainEpochsSteps.planVerifyStaysUnseated(
         Actor.Sysio,
         "no-new-ethereum-seat",
-        `through ${rotationEpochs} Ethereum epochs no new Ethereum group seats the operator`,
+        `through ${seatChangeEpochs} Ethereum epochs no new Ethereum group seats the operator`,
         ProtocolTiming.pollStepOptions(
-          PerChainEpochsSteps.chainEpochsBudgetMs(config, OutpostChainCodename.ETHEREUM, rotationEpochs)
+          PerChainEpochsSteps.chainEpochsBudgetMs(config, OutpostChainCodename.ETHEREUM, seatChangeEpochs)
         ),
         label,
         OutpostChainCodename.ETHEREUM,
-        rotationEpochs
+        seatChangeEpochs
       ),
       PerChainEpochsSteps.planAwaitOperatorReseated(
         Actor.Sysio,
         "solana-seats-again",
-        "Solana seats the operator in a group appended after the leave",
+        "Solana's group still seats the operator in an epoch after the leave",
         ProtocolTiming.pollStepOptions(
-          PerChainEpochsSteps.chainEpochsBudgetMs(config, OutpostChainCodename.SOLANA, rotationEpochs)
+          PerChainEpochsSteps.chainEpochsBudgetMs(config, OutpostChainCodename.SOLANA, seatChangeEpochs)
         ),
         label,
         OutpostChainCodename.SOLANA,
         Constants.LeaveSnapshot,
-        rotationEpochs
+        seatChangeEpochs
       )
     )
 
@@ -397,11 +395,11 @@ export class PerChainEpochsScenario extends FlowScenario {
         "solana-seat-seconds",
         `in a later pay period the operator's ${OutpostChainCodename.SOLANA} batchduty seat-seconds are its seats times the ${solanaSec} s minimum, with no other chain's duty in that period`,
         ProtocolTiming.pollStepOptions(
-          PerChainEpochsSteps.seatSecondsDeadlineMs(config, OutpostChainCodename.SOLANA, rotationEpochs)
+          PerChainEpochsSteps.seatSecondsDeadlineMs(config, OutpostChainCodename.SOLANA, seatChangeEpochs)
         ),
         label,
         OutpostChainCodename.SOLANA,
-        rotationEpochs,
+        seatChangeEpochs,
         Constants.SolanaOnlyDutyPeriod
       )
     )
@@ -521,12 +519,12 @@ export class PerChainEpochsScenario extends FlowScenario {
           PerChainEpochsSteps.chainEpochsBudgetMs(
             config,
             OutpostChainCodename.SOLANA,
-            WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.RotationMarginEpochs
+            WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.MarginEpochs
           )
         ),
         OutpostChainCodename.SOLANA,
         WireCollateralTool.WithdrawWaitConsensusEpochs,
-        WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.RotationMarginEpochs
+        WireCollateralTool.WithdrawWaitConsensusEpochs + Constants.MarginEpochs
       ),
       WireEconomicClockTool.planRecordClockReading(
         Actor.Sysio,

@@ -37,6 +37,7 @@ export class SyndicationUnderwritingScenario extends SyndicationScenario {
   override readonly defaults: ClusterBuildOptions = {
     enableMockSyndicationImport: true,
     enableMockLiqPools: true,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 3,
     batchOperatorCount: 3,

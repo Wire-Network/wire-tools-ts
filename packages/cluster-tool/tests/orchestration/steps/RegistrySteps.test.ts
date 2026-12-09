@@ -241,7 +241,10 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
   })
 
   describe("syndicationConfigRegistrations", () => {
-    const rows = Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))
+    const rows = Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )
 
     it("configures every shadow pair: ETHEREUM/LIQETH and SOLANA/LIQSOL", () => {
       expect(rows.map(row => [row.chain_code, row.token_code])).toEqual([
@@ -298,10 +301,13 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
     })
 
     it("sizes each pair's refill from its own chain's consensus epoch duration", () => {
-      const perChain = Steps.registry.syndicationConfigRegistrations({
-        ...createUniformOutpostEpochDurations(EpochDurationSec),
-        [Constants.SOLANA_CHAIN_CODENAME]: 300
-      })
+      const perChain = Steps.registry.syndicationConfigRegistrations(
+        {
+          ...createUniformOutpostEpochDurations(EpochDurationSec),
+          [Constants.SOLANA_CHAIN_CODENAME]: 300
+        },
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )
       perChain.forEach(row => {
         const refill = Steps.registry.syndicationRefillPerSecond(
           row.chain_code === Constants.SOLANA_CHAIN_CODENAME ? 300 : EpochDurationSec
@@ -312,10 +318,24 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
     })
 
     it("sizes the refill from the epoch duration it is given", () => {
-      Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(300)).forEach(row => {
-        expect(row.synd_refill).toBe(3_333_333_333_334)
-        expect(row.desynd_refill).toBe(3_333_333_333_334)
-      })
+      Steps.registry
+        .syndicationConfigRegistrations(
+          createUniformOutpostEpochDurations(300),
+          ProtocolTiming.SyndicationChallengeWindowSec
+        )
+        .forEach(row => {
+          expect(row.synd_refill).toBe(3_333_333_333_334)
+          expect(row.desynd_refill).toBe(3_333_333_333_334)
+        })
+    })
+
+    it("writes the challenge window it is given", () => {
+      Steps.registry
+        .syndicationConfigRegistrations(
+          createUniformOutpostEpochDurations(EpochDurationSec),
+          900
+        )
+        .forEach(row => expect(row.window_sec).toBe(900))
     })
 
     it("pins pair-specific flat fees below the gross minimum", () => {
@@ -359,7 +379,8 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
       "SyndicationConfig",
       "configure sysio.bond + sysio.synd",
       {},
-      createUniformOutpostEpochDurations(EpochDurationSec)
+      createUniformOutpostEpochDurations(EpochDurationSec),
+      ProtocolTiming.SyndicationChallengeWindowSec
     )
 
     it("returns one Sysio phase: bond config, one synd config per pair, then the verifies", () => {
@@ -390,11 +411,17 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
       const [, ethereum, solana] = phase.steps
       expect(ethereum.input).toEqual({
         kind: "SyndContractSteps.SetconfigInput",
-        data: Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))[0]
+        data: Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[0]
       })
       expect(solana.input).toEqual({
         kind: "SyndContractSteps.SetconfigInput",
-        data: Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))[1]
+        data: Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[1]
       })
     })
 

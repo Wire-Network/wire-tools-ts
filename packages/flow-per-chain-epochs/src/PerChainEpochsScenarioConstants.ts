@@ -41,10 +41,11 @@ export namespace PerChainEpochsScenarioConstants {
   export const EconomicEpochDurationSec = 120
 
   /**
-   * Bootstrapped batch operators: 9 → 3 groups of 3 on each chain. A group keeps its majority
-   * when the flow's operator misses a delivery, so no chain stalls on it.
+   * Bootstrapped batch operators: one group of 3 on each chain. The serving operator, drawn ahead
+   * of them, takes one seat, and the two bootstrapped members left keep the group's strict
+   * majority when it misses a delivery, so no chain stalls on it.
    */
-  export const BatchOperatorCount = 9
+  export const BatchOperatorCount = 3
 
   /** Ad-hoc node port pairs to reserve: one, the serving operator's relay daemon. */
   export const AdHocDaemonCount = 1
@@ -95,19 +96,24 @@ export namespace PerChainEpochsScenarioConstants {
   export const PacingWindowSec = 840
 
   /**
-   * Epochs of a chain budgeted for a newly ACTIVE (or newly joined) operator to ride into a
-   * schedule-window tail group of it: at most one advance per group after it became eligible,
-   * and non-bootstrapped operators are picked first.
+   * Epochs of a chain budgeted for a newly ACTIVE (or newly joined) operator to be seated: the
+   * chain's next advance draws it ahead of the group's bootstrapped members (non-bootstrapped
+   * operators are drawn first) and announces it in `epochstate.next_group`; the rest is margin.
    */
   export const ScheduleWindowEpochs = 5
 
   /**
-   * Extra epochs, on top of the chain's group count, a rotation wait allows: a full rotation pops
-   * every resident group once, and one more epoch covers the advance that lands the last seat.
+   * Epochs of a chain a seat-change wait allows: the advance whose draw announces the changed
+   * group, the one after, which puts it on duty, the one that closes the first epoch it serves,
+   * and one more for the advance that lands the last of them. Changing it moves every seat wait's
+   * deadline and the length of the stays-unseated watch.
    */
-  export const RotationMarginEpochs = 1
+  export const SeatChangeEpochs = 4
 
-  /** Economic epochs a duty wait allows on top of the chain's rotation: the open period's close. */
+  /** One more epoch a consensus-advance wait allows: the advance that lands the last epoch it needs. */
+  export const MarginEpochs = 1
+
+  /** Economic epochs a duty wait allows on top of the chain's seat change: the open period's close. */
   export const DutyPeriodEconomicEpochs = 1
 
   /**

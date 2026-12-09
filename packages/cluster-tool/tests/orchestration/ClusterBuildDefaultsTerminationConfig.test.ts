@@ -18,12 +18,14 @@ const ContractDefaultMinimumPercentSamples = 20
 const ContractMaximumMinimumPercentSamples = 100
 /** The contract's `MAX_TERMINATE_MAX_PCT_MISSES_24H`. */
 const ContractMaximumPercentMisses = 99
-/** A 60 s epoch with the default three groups: a resident operator is on duty every 180 s. */
-const DutyIntervalMs = 3 * 60 * 1_000
-/** An hourly epoch: with three groups, eight duties fit the default 24 h window. */
-const HourlyEpochDurationSec = 3_600
+/** The fixture's epoch duration (s). */
+const FixtureEpochDurationSec = 60
+/** A 60 s epoch: a chain's one group is on duty every epoch, every 60 s. */
+const DutyIntervalMs = FixtureEpochDurationSec * 1_000
+/** A two-hour epoch: twelve duties fit the default 24 h window, short of the default sample of 20. */
+const TwoHourEpochDurationSec = 7_200
 
-/** The persisted fixture (60 s epochs, three groups), reshaped for a case. Pure — no `resolve`. */
+/** The persisted fixture (60 s epochs), reshaped for a case. Pure — no `resolve`. */
 function config(overrides: Partial<ClusterConfig>): ClusterConfig {
   return { ...PersistedFixture, ...overrides }
 }
@@ -86,11 +88,11 @@ describe("ClusterBuildDefaults — sysio.opreg termination rails", () => {
     await expect(
       setconfigData({
         outpostEpochDurationSec: {
-          [OutpostChainCodename.ETHEREUM]: HourlyEpochDurationSec
+          [OutpostChainCodename.ETHEREUM]: TwoHourEpochDurationSec
         }
       })
     ).rejects.toThrow(
-      /holds 8 duty rotations of the ETHEREUM schedule .*terminate_min_pct_samples \(20\)/
+      /holds 12 duty epochs of the ETHEREUM schedule .*terminate_min_pct_samples \(20\)/
     )
   })
 
@@ -111,7 +113,7 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
     ).not.toThrow()
   })
 
-  it("accepts a window of exactly the sample minimum's duty rotations and refuses one ms less", () => {
+  it("puts the one group on duty every epoch: accepts a window of exactly the sample minimum's duty epochs and refuses one ms less", () => {
     const window = ContractDefaultMinimumPercentSamples * DutyIntervalMs
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
@@ -123,7 +125,7 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
         config({ terminateWindowMs: window - 1 })
       )
     ).toThrow(
-      /holds 19 duty rotations .*fewer than terminate_min_pct_samples \(20\)/
+      /holds 19 duty epochs .*fewer than terminate_min_pct_samples \(20\)/
     )
   })
 
@@ -139,7 +141,7 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
         config({ terminateWindowMs: window, terminateMinimumPercentSamples: 6 })
       )
     ).toThrow(
-      /holds 5 duty rotations .*fewer than terminate_min_pct_samples \(6\)/
+      /holds 5 duty epochs .*fewer than terminate_min_pct_samples \(6\)/
     )
   })
 
@@ -148,22 +150,22 @@ describe("ClusterBuildDefaults.assertTerminationWindow — the window holds the 
       ClusterBuildDefaults.assertTerminationWindow(
         config({
           outpostEpochDurationSec: {
-            ...createUniformOutpostEpochDurations(60),
-            [OutpostChainCodename.SOLANA]: HourlyEpochDurationSec
+            ...createUniformOutpostEpochDurations(FixtureEpochDurationSec),
+            [OutpostChainCodename.SOLANA]: TwoHourEpochDurationSec
           }
         })
       )
-    ).toThrow(/the SOLANA schedule \(3 groups of 3600 s epochs\)/)
+    ).toThrow(/the SOLANA schedule \(7200 s epochs\)/)
   })
 
-  it("accepts a sample minimum the hourly schedule's window holds", () => {
+  it("accepts a sample minimum the two-hour schedule's window holds", () => {
     expect(() =>
       ClusterBuildDefaults.assertTerminationWindow(
         config({
           outpostEpochDurationSec: createUniformOutpostEpochDurations(
-            HourlyEpochDurationSec
+            TwoHourEpochDurationSec
           ),
-          terminateMinimumPercentSamples: 8
+          terminateMinimumPercentSamples: 12
         })
       )
     ).not.toThrow()

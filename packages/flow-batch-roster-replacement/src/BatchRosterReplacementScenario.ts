@@ -8,11 +8,11 @@ import type { SysioContracts } from "@wireio/sdk-core"
 import {
   ClusterBuildPhase,
   Constants,
-  DefaultBatchOperatorGroupCount,
   EthereumRoundTripScenario,
   EthereumOutpostBootstrapper,
   loadOutpostContract,
   EthereumSyndicationTool,
+  MinimumOperatorsPerEpoch,
   OperatorDaemonTool,
   outputKey,
   ProtocolTiming,
@@ -38,12 +38,12 @@ export class BatchRosterReplacementScenario extends EthereumRoundTripScenario {
   readonly description =
     "A nonbootstrap batch replacement reaches both outposts and delivers fresh principal"
   override readonly defaults = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: SyndicationScenario.EpochDurationSec,
     producerCount: 1,
-    batchOperatorCount: DefaultBatchOperatorGroupCount,
+    batchOperatorCount: MinimumOperatorsPerEpoch,
     adHocCount: 1,
-    operatorsPerEpoch: 1,
-    batchOpGroups: DefaultBatchOperatorGroupCount,
+    operatorsPerEpoch: MinimumOperatorsPerEpoch,
     underwriterCount: 0,
     requiredBatchOperatorCollateral: [
       WireCollateralTool.createWireRequirement(

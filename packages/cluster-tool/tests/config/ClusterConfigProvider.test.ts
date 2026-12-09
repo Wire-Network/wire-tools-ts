@@ -12,6 +12,7 @@ import {
   createUnsetEthereumReadConfirmationConfig,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
+  type AWSKMSSignatureProviderOptionsInput,
   type ClusterSignatureProviderOptions
 } from "@wireio/cluster-tool-shared"
 import { LiqPoolSpec, TokenAmount } from "@wireio/opp-typescript-models"
@@ -58,6 +59,58 @@ import {
  */
 const PartialMergeKiodPin = BindConfigProvider.DefaultKiod + 1
 
+/** The SSM secret-id pattern the SSM fixtures resolve with. */
+const FixtureSecretIdPattern = "/wire/{cluster}/{account}/{keyType}"
+
+/** The SSM signature provider and AWS placement of an SSM cluster, for spreading into options. */
+function fixtureSSMOptions(): ClusterBuildOptions {
+  return {
+    signatureProvider: {
+      type: SignatureProviderType.SSM,
+      ssm: { awsSecretIdPattern: FixtureSecretIdPattern }
+    },
+    awsClusterNodeConfig: {
+      account: AWSAccountName.dev,
+      regions: ["us-east-1"],
+      ssm: null,
+      kms: null
+    }
+  }
+}
+
+/** The role the KMS fixture names as `bond.judge`'s signer. */
+const FixtureJudgeSignerArn = "arn:aws:iam::123456789012:role/wire-judge-signer"
+/** The role the KMS fixture names as `andon.panic`'s signer. */
+const FixturePanicSignerArn = "arn:aws:iam::123456789012:role/wire-panic-signer"
+/** The role the KMS fixture names as the delegate keys' administrator. */
+const FixtureDelegateKeyAdminArn = "arn:aws:iam::123456789012:role/wire-governance-admin"
+
+/**
+ * {@link fixtureSSMOptions} with KMS settings custodying only the outpost curves (a
+ * delegate account's K1 lives in KMS whatever `keyTypes` names) and naming both
+ * delegates' signers, plus `kms` overrides.
+ */
+function fixtureKMSOptions(
+  kms: Partial<AWSKMSSignatureProviderOptionsInput> = {}
+): ClusterBuildOptions {
+  const ssm = fixtureSSMOptions()
+  return {
+    ...ssm,
+    signatureProvider: {
+      ...ssm.signatureProvider,
+      kms: {
+        awsKeyAliasPattern: "alias/wire/{cluster}/{account}/{keyType}",
+        awsRegion: "us-east-1",
+        keyTypes: [KeyType.EM, KeyType.ED],
+        judgeSignerArn: FixtureJudgeSignerArn,
+        panicSignerArn: FixturePanicSignerArn,
+        delegateKeyAdminArn: FixtureDelegateKeyAdminArn,
+        ...kms
+      }
+    }
+  }
+}
+
 describe("ClusterConfigProvider", () => {
   // A resolve locks its ports, a 64-port validator window among them, in get-port's
   // in-process cache for up to 30 s. Each test's registry is its own, so nothing needs
@@ -82,6 +135,21 @@ describe("ClusterConfigProvider", () => {
           solanaPath: "/s"
         })
       ).rejects.toThrow(/clusterPath is required/)
+    })
+    it("fails fast on a challenge window outside the positive uint32 range, before any port is claimed", async () => {
+      for (const syndicationChallengeWindowSec of [0, -1, 1.5, 4_294_967_296]) {
+        await expect(
+          ClusterConfigProvider.resolve({
+            buildPath: "/b",
+            clusterPath: "/c",
+            ethereumPath: "/e",
+            solanaPath: "/s",
+            syndicationChallengeWindowSec
+          })
+        ).rejects.toThrow(
+          /syndicationChallengeWindowSec must be a positive uint32/
+        )
+      }
     })
   })
 
@@ -1101,7 +1169,7 @@ describe("ClusterConfigProvider", () => {
     })
   })
 
-  describe("resolve batch-operator roster lattice", () => {
+  describe("resolve batch-operator default roster", () => {
     let environment: ResolveEnvironment
 
     beforeEach(() => {
@@ -1122,26 +1190,26 @@ describe("ClusterConfigProvider", () => {
       }
     }
 
-    // NO accept case drives a full resolve here: a 21-operator topology claims
-    // ~50 ports under the host-global bind lock, which starves every other
-    // suite's resolve. The default roster's accept path is exercised by every
-    // other `resolve` test in this file, and the admissible lattice is covered
-    // lock-free in ClusterBuildDefaultsEpochShape.
+    // NO accept case drives a full resolve here: a 7-operator topology claims
+    // a cluster's worth of ports under the host-global bind lock, which starves
+    // every other suite's resolve. The default roster's accept path is exercised
+    // by every other `resolve` test in this file, and the admissible rosters are
+    // covered lock-free in ClusterBuildDefaultsEpochShape.
 
-    // 4/20 are even; 5/7 are odd but not 3-divisible; 6 is 3-divisible but even
-    // (an even quotient = an even group size, which breaks the strict-majority
-    // path-2 threshold). Every one used to bootstrap ~15 min and then revert in
-    // `schbatchgps` with "not enough available batch operators".
-    it.each([1, 4, 5, 7, 20])(
-      "rejects a roster of %i off the odd/3-divisible lattice",
+    // The default schedule is one group of the whole roster: 4/20 are even (an
+    // even group breaks the strict-majority threshold) and 9 is past the
+    // seven-member group ceiling. Each would bootstrap ~15 min and then revert
+    // in `sysio.epoch::setconfig`.
+    it.each([4, 9, 20])(
+      "rejects a roster of %i that one odd group cannot seat",
       async batchOperatorCount => {
         await expect(
           ClusterConfigProvider.resolve(rosterOptions(batchOperatorCount))
-        ).rejects.toThrow(/must be ODD and divisible by 3/)
+        ).rejects.toThrow(/must be ODD and at most 7/)
       }
     )
 
-    // The lattice constants themselves are pinned in BatchOperatorSchedule.test.ts.
+    // The schedule constants themselves are pinned in BatchOperatorSchedule.test.ts.
 
     // The explicit-shape acceptance case (`6` with a 1 x 3 shape) is covered
     // lock-free in BatchOperatorSchedule.test.ts — driving it through `resolve`
@@ -1823,7 +1891,9 @@ describe("ClusterConfigProvider", () => {
   describe.each([
     {
       delegate: "judge",
+      delegateAccount: Constants.JUDGE_ACCOUNT,
       optionKey: "judgePublicKey",
+      signerArnOption: "judgeSignerArn",
       publicKey: FixtureJudgePublicKey,
       otherKeys: { panicPublicKey: FixturePanicPublicKey },
       holds: /bond\.judge rules every sysio\.bond request/,
@@ -1832,7 +1902,9 @@ describe("ClusterConfigProvider", () => {
     },
     {
       delegate: "panic",
+      delegateAccount: Constants.PANIC_ACCOUNT,
       optionKey: "panicPublicKey",
+      signerArnOption: "panicSignerArn",
       publicKey: FixturePanicPublicKey,
       otherKeys: { judgePublicKey: FixtureJudgePublicKey },
       holds: /andon\.panic pulls and clears the depot emergency stop/,
@@ -1841,7 +1913,7 @@ describe("ClusterConfigProvider", () => {
     }
   ] as const)(
     "the $delegate key",
-    ({ optionKey, publicKey, otherKeys, holds, acts, exposes }) => {
+    ({ delegateAccount, optionKey, signerArnOption, publicKey, otherKeys, holds, acts, exposes }) => {
       const ethereumKey = PrivateKey.generate(KeyType.EM).toPublic()
       let environment: ResolveEnvironment
 
@@ -1973,6 +2045,107 @@ describe("ClusterConfigProvider", () => {
           externalOptions({ [optionKey]: publicKey })
         )
         expect(config[optionKey]).toBe(publicKey)
+      })
+
+      it("accepts an external KMS build that names no key for it, custodying the key in KMS", async () => {
+        const config = await ClusterConfigProvider.resolve(
+          externalOptions(fixtureKMSOptions())
+        )
+        expect(config[optionKey]).toBeNull()
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(config)).toEqual([
+          delegateAccount
+        ])
+      })
+
+      it("refuses an external KMS build that names neither the key nor its signer", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            externalOptions(fixtureKMSOptions({ [signerArnOption]: undefined }))
+          )
+        ).rejects.toThrow(
+          new RegExp(
+            `signatureProvider\\.kms\\.${signerArnOption} is required with externalOutpostConfig when ${optionKey} names no key`
+          )
+        )
+      })
+
+      it("refuses an external KMS build that names neither the key nor the delegate keys' admin", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(
+            externalOptions(fixtureKMSOptions({ delegateKeyAdminArn: undefined }))
+          )
+        ).rejects.toThrow(
+          new RegExp(
+            `signatureProvider\\.kms\\.delegateKeyAdminArn is required with externalOutpostConfig when ${optionKey} names no key`
+          )
+        )
+      })
+
+      it("accepts an external KMS build that names the key but no signer", async () => {
+        const config = await ClusterConfigProvider.resolve(
+          externalOptions({
+            ...fixtureKMSOptions({ [signerArnOption]: undefined }),
+            [optionKey]: publicKey
+          })
+        )
+        expect(config[optionKey]).toBe(publicKey)
+      })
+
+      it.each([
+        ["no ARN", "wire-signer"],
+        ["an account root", "arn:aws:iam::123456789012:root"]
+      ])("refuses a signer or admin that is %s", async (_case, arn) => {
+        await Promise.all(
+          [signerArnOption, "delegateKeyAdminArn"].map(option =>
+            expect(
+              ClusterConfigProvider.resolve(localOptions(fixtureKMSOptions({ [option]: arn })))
+            ).rejects.toThrow(
+              new RegExp(`signatureProvider\\.kms\\.${option} must be an IAM role or user ARN`)
+            )
+          )
+        )
+      })
+
+      it("refuses an external SSM build without KMS that names no key for it", async () => {
+        await expect(
+          ClusterConfigProvider.resolve(externalOptions(fixtureSSMOptions()))
+        ).rejects.toThrow(
+          new RegExp(`${optionKey} is required with externalOutpostConfig without signatureProvider\\.kms`)
+        )
+      })
+
+      it("refuses the development key against external outposts under KMS too", async () => {
+        const resolved = ClusterConfigProvider.resolve(
+          externalOptions({
+            ...fixtureKMSOptions(),
+            [optionKey]: Constants.DEV_K1_PUBLIC_KEY
+          })
+        )
+        await expect(resolved).rejects.toThrow(
+          new RegExp(`${optionKey} is the development key`)
+        )
+      })
+
+      it("custodies the key of a local KMS build that names none, and not of one that names it", async () => {
+        const unnamed = await ClusterConfigProvider.resolve(
+            localOptions(fixtureKMSOptions())
+          ),
+          named = await ClusterConfigProvider.resolve(
+            localOptions({ ...fixtureKMSOptions(), [optionKey]: publicKey })
+          )
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(unnamed)).toContain(
+          delegateAccount
+        )
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(named)).not.toContain(
+          delegateAccount
+        )
+      })
+
+      it("custodies no key without KMS settings, where an unnamed delegate takes the initial key", async () => {
+        const keyMode = await ClusterConfigProvider.resolve(localOptions()),
+          ssmOnly = await ClusterConfigProvider.resolve(localOptions(fixtureSSMOptions()))
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(keyMode)).toEqual([])
+        expect(ClusterConfigProvider.custodiedDelegateAccounts(ssmOnly)).toEqual([])
       })
 
       it.each([

@@ -112,7 +112,8 @@ function chainRow(
     current_batch_op_group: 0,
     batch_op_groups: [],
     is_paused: paused,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 
@@ -631,7 +632,7 @@ describe("WireEconomicClockTool", () => {
         keepingDue = jest
           .spyOn(Steps.epochAdvance, "pollUntilKeepingDue")
           .mockImplementation(async (_ctx, _chains, _label, predicate) => {
-            while (!(await predicate())) {
+            while (!(await predicate(null))) {
               /* each failed check would pump; the reads advance the fixture */
             }
           })

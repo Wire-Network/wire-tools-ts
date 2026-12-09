@@ -821,12 +821,13 @@ export namespace SlashingScenarioDisputeSteps {
   /**
    * Poll until the contested chain's ACTIVE group is exactly the dispute
    * operators. Nothing rebuilds the schedule: `sysio.epoch::finishadv` draws the
-   * window's new tail group on every advance from the chain's pool (ACTIVE batch
-   * operators SERVING the chain, non-bootstrapped first, then by account), minus
-   * the group still seated. Once the three serving dispute operators are ACTIVE,
-   * the next advance, pushed by the bootstrapped relays after their consensus on
-   * the epoch then live, seats exactly them as the tail, and the advance after
-   * the bootstrapped group ahead of them relays its epoch brings them on duty.
+   * chain's one group on every advance from the chain's pool (ACTIVE batch
+   * operators SERVING the chain, non-bootstrapped first, then the group's
+   * members, then by account) and announces a draw that differs from it. Once
+   * the three serving dispute operators are ACTIVE, the next advance, pushed by
+   * the bootstrapped relays after their consensus on the epoch then live,
+   * announces exactly them, and the advance after the bootstrapped group still on
+   * duty relays its epoch puts them on duty.
    * Nothing is queued to the contested chain, so the poll gives it keep-due
    * traffic while it is idle (`EpochAdvanceSteps.pollUntilKeepingDue`) and stops
    * the moment the group is on duty, leaving the new, undeliverable epoch without

@@ -49,6 +49,18 @@ export type ClusterSignatureProviderType =
  * never custodiable.
  */
 export const KMSCustodiedKeyTypes = [KeyType.K1, KeyType.EM, KeyType.ED] as const
+
+/**
+ * An IAM role or user ARN (`arn:<partition>:iam::<12-digit account>:role/…` or
+ * `…:user/…`): a principal a delegate key's policy names. Never an account root,
+ * which would hand the key's permissions to every IAM grant in that account.
+ */
+export const IAMRoleOrUserArnPattern =
+  /^arn:aws[a-z-]*:iam::\d{12}:(?:role|user)\/.+$/
+
+/** The refusal of a value that is not an {@link IAMRoleOrUserArnPattern} ARN. */
+const IAMRoleOrUserArnMessage =
+  "must be an IAM role or user ARN: arn:<partition>:iam::<12-digit account>:role/… or user/…"
 /** A curve KMS can custody — the enum-member subset {@link KMSCustodiedKeyTypes} spells. */
 export type KMSCustodiedKeyType = (typeof KMSCustodiedKeyTypes)[number]
 
@@ -294,6 +306,14 @@ export type AWSSSMSignatureProviderOptions = z.infer<
  * contain a dash, so the mapping is injective. A KMS key is REGIONAL (unlike
  * an SSM parameter, which is replicated to every region), so the region is an
  * explicit, single choice — and must be one of `AWSClusterNodeConfig.regions`.
+ *
+ * `judgeSignerArn` / `panicSignerArn` name the IAM role or user allowed to sign with
+ * the `bond.judge` / `andon.panic` key in KMS, and `delegateKeyAdminArn` the one that
+ * administers both: the key policy grants `kms:Sign` to the signer alone and
+ * administration to the admin alone. The admin must be in the keys' own account (KMS
+ * refuses `PutKeyPolicy` across accounts); a signer need not be. The bootstrap needs them
+ * to create or adopt a delegate key, and against external outposts whenever a delegate's
+ * key is not named.
  */
 export const AWSKMSSignatureProviderOptionsSchema = z.object({
   /** Alias-name pattern with `{cluster}` / `{account}` / `{keyType}` / `{version}` placeholders. */
@@ -313,7 +333,22 @@ export const AWSKMSSignatureProviderOptionsSchema = z.object({
     )
     .default([...KMSCustodiedKeyTypes]),
   /** Value for the OPTIONAL `{version}` pattern token — omit when the pattern has none. */
-  version: z.string().min(1).optional()
+  version: z.string().min(1).optional(),
+  /** The IAM role or user that may sign with `bond.judge`'s KMS key. */
+  judgeSignerArn: z
+    .string()
+    .regex(IAMRoleOrUserArnPattern, IAMRoleOrUserArnMessage)
+    .optional(),
+  /** The IAM role or user that may sign with `andon.panic`'s KMS key. */
+  panicSignerArn: z
+    .string()
+    .regex(IAMRoleOrUserArnPattern, IAMRoleOrUserArnMessage)
+    .optional(),
+  /** The IAM role or user, in the delegate keys' own account, that administers them (never signs with them). */
+  delegateKeyAdminArn: z
+    .string()
+    .regex(IAMRoleOrUserArnPattern, IAMRoleOrUserArnMessage)
+    .optional()
 })
 /** AWS KMS custody settings — the schema-inferred (resolved) shape of {@link AWSKMSSignatureProviderOptionsSchema}. */
 export type AWSKMSSignatureProviderOptions = z.infer<

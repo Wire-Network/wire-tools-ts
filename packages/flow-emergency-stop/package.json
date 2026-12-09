@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-emergency-stop",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "commonjs",
   "description": "Emergency stop and deferred payout recovery on both outposts",
@@ -16,7 +16,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/debugging-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.116",
+    "@wireio/sdk-core": "^1.0.119",
     "@wireio/shared": "^1.0.109",
     "ethers": "^6.14.0",
     "source-map-support": "^0.5.21",

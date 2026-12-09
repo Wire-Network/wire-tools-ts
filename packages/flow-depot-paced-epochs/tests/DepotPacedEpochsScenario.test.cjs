@@ -1,6 +1,7 @@
 const Assert = require("node:assert/strict")
 const { test, afterEach, mock } = require("node:test")
 
+const { SlugName } = require("@wireio/sdk-core")
 const { OutpostChainCodename } = require("@wireio/cluster-tool-shared")
 const {
   BatchOperatorSchedule,
@@ -75,12 +76,13 @@ function chainCeilingMs(config, chain, epochs) {
   return ProtocolTiming.effectiveEpochsMs(config.outpostEpochDurationSec[chain], epochs) + ProtocolTiming.PollDeadlineBufferMs
 }
 
-test("runs Ethereum at 60 s and Solana at 30 s, nine operators, the economic clock at 120 s and the mock import", () => {
+test("runs Ethereum at 60 s and Solana at 30 s, one group of three operators, the economic clock at 120 s and the mock import", () => {
   const { defaults } = new DepotPacedEpochsScenario()
   Assert.deepEqual(defaults.outpostEpochDurationSec, { [Ethereum]: 60, [Solana]: 30 })
   Assert.equal(defaults.epochDurationSec, undefined)
   Assert.equal(defaults.economicEpochDurationSec, 120)
-  Assert.equal(defaults.batchOperatorCount, 9)
+  Assert.equal(defaults.batchOperatorCount, 3)
+  Assert.deepEqual(BatchOperatorSchedule.resolve(defaults), { operatorsPerEpoch: 3 })
   Assert.equal(defaults.enableMockSyndicationImport, true)
   // The flow's own minimums and the defaults' are the mainnet values.
   Assert.equal(Constants.EthereumEpochDurationSec, 60)
@@ -235,7 +237,7 @@ test("the Solana desyndication is queued on the depot, then Solana alone is time
   })
 })
 
-test("the first batch operator is stopped once next on duty, and restarted only after the next epoch opens", () => {
+test("the first batch operator is stopped once next on duty, and restarted only after the flow's chkcons opens the next epoch", () => {
   const { build, config } = planned(),
     group = child(build, "MajorityAndLateDelivery"),
     [, member] = PlannedNodes,
@@ -243,15 +245,18 @@ test("the first batch operator is stopped once next on duty, and restarted only 
   Assert.deepEqual(namesOf(group), [
     "member-next-on-duty",
     "stop-member-relay",
-    "hold-following-seat-1",
-    "hold-following-seat-2",
+    "member-epoch-opens",
     "majority-decides",
+    "hold-seat-1",
+    "hold-seat-2",
+    "member-epoch-due",
+    "advance-next-epoch",
     "next-epoch-opens",
     "restart-member-relay",
     "late-delivery",
     "books-credit-member",
-    "release-following-seat-1",
-    "release-following-seat-2"
+    "release-seat-1",
+    "release-seat-2"
   ])
   memberSteps.forEach(name =>
     Assert.deepEqual(step(group, name).input, {
@@ -265,6 +270,20 @@ test("the first batch operator is stopped once next on duty, and restarted only 
   Assert.equal(step(group, "restart-member-relay").runner, Steps.processes.nodeop.runStart)
   Assert.equal(step(group, "restart-member-relay").input.nodeName, member.name)
   Assert.equal(step(group, "next-epoch-opens").runner, DepotPacedEpochsSteps.runAwaitNextEpochOpened)
+  Assert.equal(step(group, "member-epoch-opens").runner, DepotPacedEpochsSteps.runAwaitDutyEpochOpened)
+  Assert.equal(
+    step(group, "member-epoch-opens").options.timeoutMs,
+    chainCeilingMs(config, Ethereum, Constants.DutyEpochBudgetEpochs)
+  )
+  Assert.equal(step(group, "member-epoch-due").runner, DepotPacedEpochsSteps.runAwaitDutyEpochDue)
+  Assert.deepEqual(step(group, "member-epoch-due").input, { kind: "DepotPacedEpochsSteps.ChainInput", chain: Ethereum })
+  Assert.equal(
+    step(group, "member-epoch-due").options.timeoutMs,
+    chainCeilingMs(config, Ethereum, Constants.DutyEpochDueBudgetEpochs)
+  )
+  // Every relay of the group is down, so the flow pushes the advance's chkcons with the packed chain code.
+  Assert.equal(step(group, "advance-next-epoch").runner, Steps.contracts.sysio.msgch.runChkcons)
+  Assert.deepEqual(step(group, "advance-next-epoch").input.data, { chain_code: SlugName.from(Ethereum) })
   Assert.equal(
     step(group, "late-delivery").options.timeoutMs,
     chainCeilingMs(config, Ethereum, Constants.LateDeliveryBudgetEpochs)
@@ -275,22 +294,22 @@ test("the first batch operator is stopped once next on duty, and restarted only 
   )
 })
 
-test("a strict majority of the next epoch's group is held from the member's stop until the books credit it", () => {
+test("the group's other seats are held from the member's epoch's decision until the books credit it", () => {
   const { build, config } = planned(),
     group = child(build, "MajorityAndLateDelivery"),
     { operatorsPerEpoch } = BatchOperatorSchedule.resolve(config),
-    seats = DepotPacedEpochsSteps.strictMajorityOf(operatorsPerEpoch),
-    hold = child(group, "HoldFollowingGroup").steps,
-    release = child(group, "ReleaseFollowingGroup").steps,
-    seatSteps = runner => Array.from({ length: seats }, (_, seat) => [runner, { kind: "DepotPacedEpochsSteps.FollowingSeatInput", seat }])
+    seats = DepotPacedEpochsSteps.heldSeatCount(operatorsPerEpoch),
+    hold = child(group, "HoldGroup").steps,
+    release = child(group, "ReleaseGroup").steps,
+    seatSteps = runner => Array.from({ length: seats }, (_, seat) => [runner, { kind: "DepotPacedEpochsSteps.HeldSeatInput", seat }])
   Assert.equal(seats, 2)
   Assert.deepEqual(
     group.children.map(phase => phase.name),
-    ["StopMember", "HoldFollowingGroup", "MajorityDecides", "LateDeliveryCredited", "ReleaseFollowingGroup"]
+    ["StopMember", "MajorityDecides", "HoldGroup", "LateDeliveryCredited", "ReleaseGroup"]
   )
-  // Each held seat is stopped once and relaunched once; the group's third seat keeps running.
-  Assert.deepEqual(hold.map(entry => [entry.runner, entry.input]), seatSteps(DepotPacedEpochsSteps.runHoldFollowingSeat))
-  Assert.deepEqual(release.map(entry => [entry.runner, entry.input]), seatSteps(DepotPacedEpochsSteps.runReleaseFollowingSeat))
+  // Each held seat is stopped once and relaunched once; the member is the group's one seat left running.
+  Assert.deepEqual(hold.map(entry => [entry.runner, entry.input]), seatSteps(DepotPacedEpochsSteps.runHoldSeat))
+  Assert.deepEqual(release.map(entry => [entry.runner, entry.input]), seatSteps(DepotPacedEpochsSteps.runReleaseSeat))
   ;[...hold, ...release].forEach(entry => Assert.equal(entry.options.timeoutMs, SyndicationScenario.VerifyOptions.timeoutMs))
 })
 

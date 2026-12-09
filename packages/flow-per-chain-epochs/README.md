@@ -5,7 +5,7 @@ Each outpost chain runs its own depot-paced consensus epoch on the depot: its ow
 the batch operators that joined it (`sysio.opreg::servchains`), and its own pause. A chain advances
 only once it is due: it has traffic, its minimum has passed since its epoch start and its traffic wait
 (half the minimum) since that traffic. The flow runs Ethereum at a 60 s minimum and Solana at 150 s (`outpostEpochDurationSec`)
-with nine bootstrapped batch operators in three groups of three on each chain, and the economic clock
+with three bootstrapped batch operators in one group of three on each chain, and the economic clock
 at 120 s.
 
 The flow queues nothing to either outpost, so both chains sit idle between its waits. Every wait that
@@ -34,9 +34,9 @@ Each phase group asserts its own claim, so a failure names the phase:
    seat, holds exactly its seats × the 60 s minimum (a duty epoch credits the minimum however long
    it ran), and no other chain's row of it accrues in that pay period.
 3. **LeavesOneChain** — it joins Solana (`SERVING` on both) and Solana's window seats it. It then
-   leaves Ethereum: the membership is `LEFT`, its resident Ethereum seat closes, no new Ethereum
-   group seats it through a full rotation (four Ethereum epochs, Ethereum kept due), and Solana seats
-   it in a group appended after the leave. In a pay period that opens after the books of its last
+   leaves Ethereum: the membership is `LEFT`, its Ethereum seat closes once a group drawn without it
+   is announced and on duty, no new Ethereum group seats it for four Ethereum epochs (Ethereum kept
+   due), and Solana's group still seats it in an epoch after the leave. In a pay period that opens after the books of its last
    Ethereum seat closed, its Solana row holds its seats × the 150 s minimum and its Ethereum row
    accrues nothing.
 4. **PausesOneChain** — a second non-bootstrapped operator (`solwithdraw`) joins Solana only and
@@ -64,7 +64,7 @@ it: one Ethereum epoch is at most 60 + 30 s, one Solana epoch 150 + 30 s, one ec
 | --- | --- | --- |
 | OwnMinimum | 14 min (the 840 s window) | 900 s (the window await) |
 | ServesOneChain | 7-11 min (provision, relay start, first seat and the advance that credits its duty) | 630 s (the seat-seconds await) |
-| LeavesOneChain | 17-23 min (a Solana seat, a full Ethereum rotation, a Solana duty period) | 1080 s (the Solana seat-seconds await) |
+| LeavesOneChain | 17-23 min (a Solana seat, four Ethereum epochs, a Solana duty period) | 1080 s (the Solana seat-seconds await) |
 | PausesOneChain | 9-12 min (two Solana epochs kept due, then two economic epochs, under the pause) | 750 s (the remit-claim verify) |
 
 With the bootstrap the flow takes about 77 minutes.

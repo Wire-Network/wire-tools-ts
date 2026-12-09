@@ -1,5 +1,12 @@
 import { identity } from "lodash"
-import { SysioContracts } from "@wireio/sdk-core"
+import {
+  Checksum256,
+  contracts,
+  Serializer,
+  SysioContracts,
+  Transaction
+} from "@wireio/sdk-core"
+import { Deferred } from "@wireio/shared"
 import type { WireClient } from "@wireio/cluster-tool/clients/wire"
 import { Steps } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
@@ -58,12 +65,27 @@ const Proposal: Steps.contracts.sysio.msig.ProposeData = {
   proposal_name: "probe",
   requested: [{ actor: "gova", permission: "active" }]
 }
-/** `govb@active`'s approval of {@link Proposal}. */
-const Approval: SysioContracts.SysioMsigApproveAction = {
+/** `govb@active`'s approval of {@link Proposal}, planned before the proposal exists. */
+const Approval: Steps.contracts.sysio.msig.ApproveData = {
   proposer: "gova",
   proposal_name: "probe",
   level: { actor: "govb", permission: "active" }
 }
+/** The transaction {@link Proposal} holds on chain. */
+const ProposedTransaction = Transaction.from({
+  ...Header,
+  context_free_actions: [],
+  actions: [],
+  transaction_extensions: []
+})
+/** {@link ProposedTransaction} serialized, as the proposal stores it. */
+const PackedProposedTransaction = Serializer.encode({ object: ProposedTransaction }).array
+/** {@link Proposal} as `getproposal` returns it: its packed transaction and the `trx_hash` recorded at propose time. */
+const OnChainProposal = contracts.sysio.msig.MsigProposal.from({
+  proposal_name: "probe",
+  packed_transaction: PackedProposedTransaction,
+  trx_hash: ProposedTransaction.id
+})
 /** `govc`'s execution of {@link Proposal}. */
 const Execution: SysioContracts.SysioMsigExecAction = {
   proposer: "gova",
@@ -96,6 +118,8 @@ function msigContext() {
 
 describe("Steps.contracts.sysio.msig", () => {
   const signal = new AbortController().signal
+
+  afterEach(() => jest.restoreAllMocks())
 
   it("propose carries the generated propose data less its trx, and the typed proposed actions", () => {
     const step = MsigSteps.planPropose(
@@ -140,6 +164,9 @@ describe("Steps.contracts.sysio.msig", () => {
 
   it("approve and exec push one encoded action each, signed by the approver and the executer", async () => {
     const { ctx, invokeTransaction } = msigContext()
+    jest
+      .spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+      .mockResolvedValue(OnChainProposal)
     await MsigSteps.runApprove(
       ctx,
       { kind: "MsigContractSteps.ApproveInput", data: Approval },
@@ -159,6 +186,116 @@ describe("Steps.contracts.sysio.msig", () => {
     expect(approve.authorization.map(String)).toEqual(["govb@active"])
     expect([String(exec.account), String(exec.name)]).toEqual(["sysio.msig", "exec"])
     expect(exec.authorization.map(String)).toEqual(["govc@active"])
+  })
+
+  describe("runApprove names the proposal's contents", () => {
+    it("reads the proposal on chain when the plan names no hash, and approves its transaction ID", async () => {
+      const { ctx, invokeTransaction } = msigContext(),
+        getProposal = jest
+          .spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+          .mockResolvedValue(OnChainProposal)
+      await MsigSteps.runApprove(
+        ctx,
+        { kind: "MsigContractSteps.ApproveInput", data: Approval },
+        signal
+      )
+      expect(getProposal).toHaveBeenCalledTimes(1)
+      expect(getProposal).toHaveBeenCalledWith("gova", "probe")
+      const [[approve]] = invokeTransaction.mock.calls,
+        data = approve.decodeData(contracts.sysio.msig.MsigApprove)
+      expect(data.proposal_hash.equals(ProposedTransaction.id)).toBe(true)
+    })
+
+    it("approves a supplied hash as given, without reading the proposal", async () => {
+      const { ctx, invokeTransaction } = msigContext(),
+        getProposal = jest.spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal"),
+        supplied = Checksum256.hash(new Uint8Array([1, 2, 3]))
+      await MsigSteps.runApprove(
+        ctx,
+        {
+          kind: "MsigContractSteps.ApproveInput",
+          data: { ...Approval, proposal_hash: supplied.toString() }
+        },
+        signal
+      )
+      expect(getProposal).not.toHaveBeenCalled()
+      const [[approve]] = invokeTransaction.mock.calls,
+        data = approve.decodeData(contracts.sysio.msig.MsigApprove)
+      expect(data.proposal_hash.equals(supplied)).toBe(true)
+    })
+
+    it("pushes nothing when the proposal read does not match its trx_hash", async () => {
+      const { ctx, invokeTransaction } = msigContext()
+      jest
+        .spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+        .mockResolvedValue(
+          contracts.sysio.msig.MsigProposal.from({
+            proposal_name: "probe",
+            packed_transaction: PackedProposedTransaction,
+            trx_hash: Checksum256.hash(new Uint8Array([4, 5, 6]))
+          })
+        )
+      await expect(
+        MsigSteps.runApprove(
+          ctx,
+          { kind: "MsigContractSteps.ApproveInput", data: Approval },
+          signal
+        )
+      ).rejects.toThrow(/Cannot name the contents of multisig proposal probe: mismatch/)
+      expect(invokeTransaction).not.toHaveBeenCalled()
+    })
+
+    it("pushes nothing when the proposal is not on chain", async () => {
+      const { ctx, invokeTransaction } = msigContext()
+      jest
+        .spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+        .mockRejectedValue(new Error("Proposal not found: gova/probe"))
+      await expect(
+        MsigSteps.runApprove(
+          ctx,
+          { kind: "MsigContractSteps.ApproveInput", data: Approval },
+          signal
+        )
+      ).rejects.toThrow("Proposal not found: gova/probe")
+      expect(invokeTransaction).not.toHaveBeenCalled()
+    })
+
+    it("reads and pushes nothing once the step is aborted", async () => {
+      const { ctx, invokeTransaction } = msigContext(),
+        getProposal = jest.spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+      await expect(
+        MsigSteps.runApprove(
+          ctx,
+          { kind: "MsigContractSteps.ApproveInput", data: Approval },
+          AbortSignal.abort()
+        )
+      ).rejects.toThrow()
+      expect(getProposal).not.toHaveBeenCalled()
+      expect(invokeTransaction).not.toHaveBeenCalled()
+    })
+
+    it("pushes nothing when the step is aborted while the proposal is being read", async () => {
+      const { ctx, invokeTransaction } = msigContext(),
+        controller = new AbortController(),
+        lookupStarted = new Deferred<void>(),
+        lookup = new Deferred<contracts.sysio.msig.MsigProposal>()
+      jest
+        .spyOn(contracts.sysio.msig.MsigClient.prototype, "getProposal")
+        .mockImplementation(() => {
+          lookupStarted.resolve()
+          return lookup.promise
+        })
+      const approval = MsigSteps.runApprove(
+        ctx,
+        { kind: "MsigContractSteps.ApproveInput", data: Approval },
+        controller.signal
+      )
+      await lookupStarted.promise
+      controller.abort()
+      lookup.resolve(OnChainProposal)
+      await expect(approval).rejects.toMatchObject({ name: "AbortError" })
+      expect(invokeTransaction).not.toHaveBeenCalled()
+    })
   })
 
   it("approve and exec factories carry their typed inputs", () => {

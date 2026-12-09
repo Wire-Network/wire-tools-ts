@@ -16,7 +16,8 @@ import {
   pollUntil,
   verifyStep,
   type ClusterBuild,
-  type ClusterBuildOptions
+  type ClusterBuildOptions,
+  ProtocolTiming
 } from "@wireio/cluster-tool"
 import { SlashingScenarioConstants as Constants } from "./SlashingScenarioConstants.js"
 import { SlashingScenarioDisputeSteps as DisputeSteps } from "./steps/SlashingScenarioDisputeSteps.js"
@@ -215,18 +216,17 @@ export class SlashingScenario extends FlowScenario {
     "Three divergent batch-operator deliveries open a dispute; Tier-1 owners vote the canonical checksum; non-canonical deliverers are slashed"
 
   override readonly defaults: ClusterBuildOptions = {
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     epochDurationSec: Constants.EpochDurationSec,
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
     // Enough bootstrapped batch ops to keep the rest of the network healthy
     // while the dispute operators drive the contested outpost.
     batchOperatorCount: Constants.BootstrapBatchOperatorCount,
-    // Two groups (the depot's floor) of exactly DisputeOperators.length per
-    // chain, set at bootstrap and never changed mid-run. Every advance draws the
-    // new tail group from the chain's pool, so the contested chain's advance
-    // after the dispute operators turn ACTIVE seats exactly them as the tail,
-    // on duty from the advance after.
+    // One group of exactly DisputeOperators.length per chain, set at bootstrap and
+    // never changed mid-run. Every advance draws the chain's group from its pool,
+    // so the contested chain's advance after the dispute operators turn ACTIVE
+    // announces exactly them, on duty from the advance after.
     operatorsPerEpoch: Constants.DisputeOperators.length,
-    batchOpGroups: Constants.DisputeBatchOperatorGroupCount,
     // The dispute references the contested epoch's envelope log ~16 epochs later
     // (vote + tally + resolve, which slashes), so retention must outlast it.
     epochRetentionEnvelopeLogCount: Constants.EpochRetentionEnvelopeLogCount,
@@ -336,23 +336,24 @@ export class SlashingScenario extends FlowScenario {
       }))
     )
 
-    // Nothing rebuilds a schedule mid-run. Every chain's window is two groups
-    // (`batchOpGroups` 2), and each advance's `sysio.epoch::finishadv` draws the
-    // new tail group from the chain's pool minus the group still seated: ACTIVE
-    // batch operators SERVING the chain, non-bootstrapped first, then by
-    // account. The dispute operators serve the contested chain from
-    // provisioning, so once `processbatch` flips them ACTIVE
+    // Nothing rebuilds a schedule mid-run. Every chain runs one group, and each
+    // advance's `sysio.epoch::finishadv` draws it from the chain's pool: the first
+    // `operators_per_epoch` ACTIVE batch operators SERVING the chain,
+    // non-bootstrapped first, then the group's members, then by account. A draw
+    // that differs from the group is announced (`epochstate.next_group`) and takes
+    // duty at the advance after. The dispute operators serve the contested chain
+    // from provisioning, so once `processbatch` flips them ACTIVE
     // (`req_batchop_collat` is empty) its next natural advance, pushed by the
-    // bootstrapped relays after their consensus on the epoch then live, seats
-    // exactly the three of them as the tail, and the advance after the
-    // bootstrapped group ahead of them relays its epoch brings them on duty.
+    // bootstrapped relays after their consensus on the epoch then live, announces
+    // exactly the three of them, and the advance after the bootstrapped group
+    // still on duty relays its epoch puts them on duty.
     // Their epoch opens with an empty envelope bucket, and `deliver` accepts
     // only its active group, so only these 3 can deliver to it — being
     // SBP-less, only when the flow injects an envelope. The other chain's pool
     // never holds them.
     //
-    // An advance between two flips would seat a mixed tail whose dispute
-    // operators miss that epoch instead of owning it alone. An advance never
+    // An advance between two flips would announce a mixed group whose dispute
+    // operators miss its epoch instead of owning one alone. An advance never
     // lands before the chain is due and an idle chain is never due, so the flips
     // start only while the chain is idle or `activationHeadroomMs()` of chain
     // time short of its due_at. Nothing is queued to the contested chain, so the
@@ -575,8 +576,8 @@ export class SlashingScenario extends FlowScenario {
     //
     // The flow ends there and leaves the Ethereum outpost on the contested epoch:
     // no relay of the contested epoch's group delivers its depot envelope, so the
-    // next group's relays find the outpost behind and the next epoch is never
-    // decided. The contested epoch's own books close once that next epoch's late
+    // relays of the group drawn after the slash find the outpost behind and the
+    // next epoch is never decided. The contested epoch's own books close once that next epoch's late
     // window has passed; that closing books slashes nothing is covered by the
     // wire-sysio contract tests.
     ClusterBuildPhase.create(

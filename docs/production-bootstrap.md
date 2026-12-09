@@ -320,14 +320,19 @@ before the operator `createlink` calls in Stage 12.
 
 ## Stage 9 — OPP / application configuration (epoch, opreg, genesis producer registration, emissions, snapshot attestation, dclaim)
 20. `sysio.epoch::setconfig({chain_code, epoch_duration_sec, traffic_wait_sec:0, late_window_sec:0,
-    operators_per_epoch:1, batch_operator_minimum_active:3, batch_op_groups:3,
+    operators_per_epoch:3, batch_operator_minimum_active:3, batch_op_groups:1,
     epoch_retention_envelope_log_count:10})` —
     `[sysio.epoch@active]` — once per outpost chain (`ETHEREUM`, then `SOLANA`): each chain runs its own
-    consensus epoch, with its own `epochcfg` / `epochstate` row. Sizing is computed from the operator counts
-    and is the same on every chain, since every bootstrapped batch operator serves every chain:
-    `batch_op_groups = min(3, batchOperatorCount)`, `operators_per_epoch = ceil(batchOperatorCount /
-    batch_op_groups)`, `batch_operator_minimum_active = operators_per_epoch * batch_op_groups` (cluster
-    `batchOperatorCount = 3` ⇒ `3, 1, 3`). `epoch_duration_sec` is the chain's `outpostEpochDurationSec`
+    consensus epoch, with its own `epochcfg` / `epochstate` row. Sizing is the same on every chain, since
+    every bootstrapped batch operator serves every chain: one group of every bootstrapped batch operator,
+    `batch_op_groups = 1`, `operators_per_epoch = batch_operator_minimum_active = batchOperatorCount` (an
+    odd count of at most 7; cluster `batchOperatorCount = 3` ⇒ `1, 3, 3`, decided by two). A chain runs
+    one group: `setconfig` refuses any other `batch_op_groups` and a `batch_operator_minimum_active` other
+    than `operators_per_epoch`. The group stays on duty every epoch, and when a member leaves the serving
+    pool (or a non-bootstrapped operator becomes eligible) the next advance announces a new group
+    (`epochstate.next_group`) if its draw seats at least the group's floor (two of three), and the
+    advance after puts it on duty.
+    `epoch_duration_sec` is the chain's `outpostEpochDurationSec`
     (default `60` for `ETHEREUM` and `30` for `SOLANA`, or `epochDurationSec` when that is set; the contract's
     floor is 10) **(production: Ethereum 60 s, Solana 30 s)**: the chain's minimum time between two envelopes.
     Epochs are depot-paced: a chain advances only once it has traffic (a general-lane outbound attestation,
@@ -352,7 +357,7 @@ before the operator `createlink` calls in Stage 12.
 | `terminate_max_consecutive_misses` | `5` | missed duty epochs of a chain in a row since the membership's last delivery, whatever their age |
 | `terminate_max_pct_misses_24h` | `5` | |
 | `terminate_min_pct_samples` | `20` | duty epochs a chain membership holds before the percent rail applies; the consecutive rail applies from the first |
-| `terminate_window_ms` | `86400000` | 24 h: the duty epochs the percent rail rates; it must hold `terminate_min_pct_samples` duty rotations (`epoch_duration_sec × batch_op_groups`) of every chain's schedule; the consecutive rail does not depend on it |
+| `terminate_window_ms` | `86400000` | 24 h: the duty epochs the percent rail rates; it must hold `terminate_min_pct_samples` duty epochs (`epoch_duration_sec` each) of every chain's schedule; the consecutive rail does not depend on it |
 | `req_prod_collat[0]` | `{chain_code:"WIRE", token_code:"LIQETH", min_bond:200000000}` | 0.2 LIQETH bonded on WIRE |
 | `req_prod_collat[1]` | `{chain_code:"WIRE", token_code:"LIQSOL", min_bond:5000000000}` | 5 LIQSOL bonded on WIRE |
 | `req_batchop_collat` | `[]` | empty by default |
@@ -464,10 +469,43 @@ declare the linked `sysio.andon@pull` and `@clear` permissions.
     active:<panic key>})` — `[sysio@active]`. It gets no resource grant: `pull` and `clear` are
     billed to `sysio.andon`. No WIRE is transferred to it. Whoever holds the panic key can pull and
     clear the cord, and keeps that reach after the governance handoff. The cluster tooling takes it
-    from `--panic-public-key` (`panicPublicKey` in a build-options document) and falls back to the
-    cluster's initial key: `DEV_K1` on a local or flow cluster, the generated bios key under `SSM`.
-    Against external outposts the key is required and `DEV_K1` is refused **(production: the
-    governance-held panic key)**.
+    from `--panic-public-key` (`panicPublicKey` in a build-options document). When none is named,
+    a cluster with `signatureProvider.kms` adopts or creates a K1 key in KMS by its alias, as for
+    a batch operator, in its own step before this one, and any other cluster falls back to its
+    initial key (`DEV_K1`). Against external outposts the key is required without KMS, and with
+    it `signatureProvider.kms.panicSignerArn` and `delegateKeyAdminArn` are; `DEV_K1` is always
+    refused **(production: the governance-held panic key)**.
+    - **Key policy.** A delegate key's policy lets the key's own account (from
+      `sts:GetCallerIdentity`) only read the key, its policies and grants, and bind its alias
+      through IAM; `delegateKeyAdminArn` alone administers it, without `kms:Sign` or
+      `kms:CreateGrant`; `panicSignerArn` alone signs. The signer may be in another account; the
+      admin must be a role in the key's account (KMS refuses `PutKeyPolicy` across accounts), which
+      the governance team assumes. `create` makes the key past `CreateKey`'s lockout check, since
+      it is deliberately not the key's administrator.
+    - **Adoption.** `create` adopts an existing key only if it and, for a multi-Region key, its
+      primary and every replica (consistently described) were each generated in KMS (`Origin`
+      `AWS_KMS`) and carry only the default policy, exactly this one, and no grant.
+    - **Bootstrap role.** `provision-aws-oidc.sh` already grants what creating a delegate key needs:
+      `KmsCreateKey` (no condition on `BypassPolicyLockoutSafetyCheck`), `KmsTagCreatedKey`,
+      `KmsCreateAliasAlias`, `KmsCreateAliasKey`, and `KmsUseKey` for the `GetPublicKey` through the
+      alias. The delegate's alias renders from the same `awsKeyAliasPattern`, so it must lie under
+      `alias/wire/<account>/` like every other key's. `KmsUseKey` cannot sign with a delegate key:
+      its key policy gives the account root no `kms:Sign`. Adopting an existing key also needs this
+      read statement, which `provision-aws-oidc.sh` does not grant yet; a denied read fails adoption
+      naming the action:
+      ```json
+      { "Sid": "KmsVerifyDelegateKey", "Effect": "Allow",
+        "Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListKeyPolicies", "kms:ListGrants"],
+        "Resource": "arn:aws:kms:*:<account-id>:key/*",
+        "Condition": {
+          "StringEquals": { "kms:KeyUsage": "SIGN_VERIFY",
+                            "kms:KeySpec": ["ECC_SECG_P256K1", "ECC_NIST_EDWARDS25519"] },
+          "Bool": { "kms:MultiRegion": "true" } } }
+      ```
+      `sts:GetCallerIdentity` needs no grant. A key managed outside this policy is named with
+      `--panic-public-key` instead.
+    - The harness never holds a KMS delegate key; its own pulls and clears sign through the
+      `sysio@active` member while `sysio` holds the bootstrap key.
 28. **Permission RAM** — `sysio::setacctram({account:"sysio.andon", ram_bytes:<current limit + 10400>})` —
     `[sysio@active]`. `setacctram` sets an absolute limit, so the tooling reads the account's current
     `ram_quota` and adds the grant. Fund the native permission and link rows before creating them: the
@@ -504,10 +542,14 @@ refused. `ClusterBuildDefaults` implements the sequence below; its bond steps de
     active:<judge key>})` — `[sysio@active]`. It gets no resource grant: the rulings are billed to
     `sysio.bond`. No WIRE is transferred to it. Whoever holds the judge key can rule any request VALID
     or INVALID, and keeps that reach after the governance handoff. The cluster tooling takes it from
-    `--judge-public-key` (`judgePublicKey` in a build-options document) and falls back to the
-    cluster's initial key: `DEV_K1` on a local or flow cluster, the generated bios key under `SSM`.
-    Against external outposts the key is required and `DEV_K1` is refused **(production: the judge's
-    hardware or multisig key)**.
+    `--judge-public-key` (`judgePublicKey` in a build-options document). When none is named, a
+    cluster with `signatureProvider.kms` adopts or creates a K1 key in KMS by its alias, and any
+    other cluster falls back to its initial key (`DEV_K1`). Against external outposts the key is
+    required without KMS, and with it `signatureProvider.kms.judgeSignerArn` and
+    `delegateKeyAdminArn` are; `DEV_K1` is always refused **(production: the judge's hardware or
+    multisig key)**. Its KMS key policy, bootstrap-role needs and the alternative of naming the key
+    (`--judge-public-key`) are the panic key's (step 27), with `judgeSignerArn` as the signer; the
+    harness's own rulings sign through `sysio@active`.
 29b. **Permission RAM** — `sysio::setacctram({account:"sysio.bond", ram_bytes:<current limit + 10400>})` —
     `[sysio@active]`, read and added as in step 28.
 29c. **Delegate and link each ruling**, first `rslvvalid`, then `rslvinvalid`. For each `permission`:
@@ -595,7 +637,7 @@ contract/mint addresses via the same shapes.
 | `synd_fee_bps` / `desynd_fee_bps` | `0` / `5` | Syndication is always free. Desyndication takes floor(quantity × 5 / 10000) + desynd_fee_flat to recover external-chain gas for BOTH round-trip legs. A lone Ethereum round trip measured ≈507k gas; Solana measured 9k–104k lamports. Break-even sizing assumes a syndication of min_desyndicate. |
 | `synd_burst` / `synd_refill` | `1000000000000000` / `ceil(1000000000000000 / <chain's epoch duration>)` | one million tokens at 9 decimals per bucket. `sysio.synd` adds the refill once per elapsed second, capped at the burst; the tooling derives each pair's refill from the minimum consensus epoch duration of the pair's chain (`outpostEpochDurationSec`), so one minimum of that chain restores a full burst: `16666666666667` per second (≈16,667 tokens) at the Ethereum default of 60 s, `33333333333334` per second (≈33,333 tokens) at the Solana default of 30 s **(cluster)** |
 | `desynd_burst` / `desynd_refill` | `1000000000000000` / `ceil(1000000000000000 / <chain's epoch duration>)` | likewise — the refill per second |
-| `window_sec` | `60` | challenge window before `sysio.bond::approve` can succeed **(cluster; production: longer)** |
+| `window_sec` | `900` (`--syndication-challenge-window-sec`; flows pin `60`) | challenge window before `sysio.bond::approve` can succeed **(cluster; production: longer)** |
 | `bounty` | `0` | bounty posted on each envelope's `sysio.bond` request |
 | `challenge_extra` | `1000000000` | one token charged to a challenger on top of the hold bond (the contract refuses `0`) |
 | `min_desyndicate` | LIQETH: `100000000`; LIQSOL: `50000000` | Gross return floor, 0.1 ETH / 0.05 SOL at depot precision (9 decimals). |
@@ -691,8 +733,11 @@ capital requirements, deployed-node recovery, and verification.
     active authority over a nonce'd message; **not** `recordlink`). The depot write is signed by kiod — or,
     when the operator's K1 lives in KMS, by the `SignerProvider` registered with `WireClient.addSigner`
     (`ECDSA_SHA_256` as `MessageType=DIGEST` over the 32-byte signing digest, low-S normalised, the recovery
-    id found against the pinned key), through sdk-core with the same irreversibility wait; IAM already grants
-    `kms:Sign` on `key/*`:
+    id found against the pinned key), through sdk-core with the same irreversibility wait. The cluster OIDC
+    role signs through `provision-aws-oidc.sh`'s `KmsUseKey` grant: `kms:GetPublicKey` and `kms:Sign` only
+    through an alias under `alias/wire/<account>/` named in the request, on a multi-Region `SIGN_VERIFY`
+    key of spec `ECC_SECG_P256K1` or `ECC_NIST_EDWARDS25519`. That grant does not reach a delegate key
+    (steps 27 and 29a), whose key policy gives the account root no `kms:Sign`:
     - EVM (`chain_kind = CHAIN_KIND_EVM`, 2): `pub_key` = the operator's `PUB_EM_*` — its random EM key
       (or its KMS-custodied key, whose link signature is produced by a remote `KMS::Sign` through
       `keyPairUtils.ethereumSigner` — `KMSClientProvider.createSigner`, the harness's own ethers
@@ -721,7 +766,8 @@ IDL whose `OutboundMessageBuffer` and `LatestOutboundEnvelope` layouts do not pl
 
 Each batch operator's relay pushes, as `<operator>@active`: `sysio.msgch::deliver`, `sysio.msgch::chkcons`,
 `sysio.msgch::reportqueue` (its report of the outpost's outbound backlog; reports from a strict majority of the
-seats of the chain's group on duty, or of its next group, give the chain traffic), `sysio.chalg::chkdispute`,
+seats of the chain's group on duty, or of its next group (the window's, or the group a fixed schedule announced), give the
+chain traffic), `sysio.chalg::chkdispute`,
 `sysio.epoch::tickeconomy`, `sysio.swap::tickyield`,
 `sysio.liq::queueyield`, and `sysio.kicker::kick` while the plugin's kick crank is on (`--batch-kick-crank`, on by
 default). The bootstrap links none of them, so `<operator>@active` authorizes them all; an operator whose

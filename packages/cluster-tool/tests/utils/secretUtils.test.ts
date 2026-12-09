@@ -1,6 +1,9 @@
 import {
   maskSecretArgs,
-  RedactedMarker
+  redactErrorSecrets,
+  redactSecrets,
+  RedactedMarker,
+  secretArgValues
 } from "@wireio/cluster-tool/utils/secretUtils"
 
 /** A real `PrivateKey.toString()` shape — the exact thing that leaked. */
@@ -76,5 +79,68 @@ describe("maskSecretArgs", () => {
       PrivateKey
     ])
     expect(masked.join(" ")).not.toContain(PrivateKey)
+  })
+})
+
+describe("secretArgValues", () => {
+  it("reads the value after each secret flag and each inline KEY: spec's key", () => {
+    expect(
+      secretArgValues([
+        "/build/bin/clio",
+        "wallet",
+        "import",
+        "--private-key",
+        PrivateKey,
+        `--signature-provider=${PublicKey}=KEY:PVT_K1_inline`,
+        "--password",
+        "PW5secret"
+      ])
+    ).toEqual([PrivateKey, "PVT_K1_inline", "PW5secret"])
+  })
+
+  it("reads nothing from a command with no secret", () => {
+    expect(secretArgValues(["/build/bin/clio", "get", "info"])).toEqual([])
+  })
+})
+
+describe("redactSecrets", () => {
+  it("replaces every occurrence of each secret, leaving the rest verbatim", () => {
+    expect(
+      redactSecrets(`Command failed: clio --private-key ${PrivateKey}\nbad key ${PrivateKey}`, [
+        PrivateKey
+      ])
+    ).toBe(
+      `Command failed: clio --private-key ${RedactedMarker}\nbad key ${RedactedMarker}`
+    )
+  })
+
+  it("returns text with no secret unchanged", () => {
+    expect(redactSecrets("plain output", [PrivateKey])).toBe("plain output")
+  })
+})
+
+describe("redactErrorSecrets", () => {
+  it("redacts the message, stack, command and streams in place, keeping the error and its other members", () => {
+    const error = Object.assign(new Error(`Command failed: clio --private-key ${PrivateKey}`), {
+        cmd: `clio --private-key ${PrivateKey}`,
+        stdout: `stdout ${PrivateKey}`,
+        stderr: `stderr ${PrivateKey}`,
+        code: 1
+      }),
+      redacted = redactErrorSecrets(error, [PrivateKey])
+    expect(redacted).toBe(error)
+    ;[redacted.message, redacted.stack, redacted.cmd, redacted.stdout, redacted.stderr].forEach(
+      text => {
+        expect(text).not.toContain(PrivateKey)
+        expect(text).toContain(RedactedMarker)
+      }
+    )
+    expect(redacted.code).toBe(1)
+  })
+
+  it("returns a non-object or a secret-free call unchanged", () => {
+    const error = new Error(`clio --private-key ${PrivateKey}`)
+    expect(redactErrorSecrets("text", [PrivateKey])).toBe("text")
+    expect(redactErrorSecrets(error, []).message).toContain(PrivateKey)
   })
 })

@@ -106,7 +106,10 @@ describe("WireSyndicationTool — fee arithmetic", () => {
 describe("WireSyndicationTool — sysio.synd reads", () => {
   it("derives a floored fee plus flat charge from the live pair, including a changed charge", async () => {
     const { ctx, clients } = stubbedContext(),
-      config = Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec)).find(
+      config = Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      ).find(
         row => row.token_code === Liqsol
       )
     serve(clients.liq.tables.stat, [stat("2.000000001 LIQSOL")])
@@ -236,7 +239,10 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
   it("readLedger and readSyndicationConfig find the pair's row", async () => {
     const { ctx, clients } = stubbedContext(),
       config: SysioContracts.SysioSyndSyndConfigType = {
-        ...Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))[1]
+        ...Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[1]
       }
     serve(clients.synd.tables.ledger, [
       {
@@ -248,7 +254,10 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
       }
     ])
     serve(clients.synd.tables.syndconfig, [
-      Steps.registry.syndicationConfigRegistrations(createUniformOutpostEpochDurations(EpochDurationSec))[0],
+      Steps.registry.syndicationConfigRegistrations(
+        createUniformOutpostEpochDurations(EpochDurationSec),
+        ProtocolTiming.SyndicationChallengeWindowSec
+      )[0],
       config
     ])
     expect(

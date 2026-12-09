@@ -36,8 +36,8 @@ describe("ClusterConfig shape", () => {
     outpostEpochDurationSec: createUniformOutpostEpochDurations(60),
     economicEpochDurationSec: 60,
     economicStartTime: null,
+    syndicationChallengeWindowSec: 60,
     operatorsPerEpoch: null,
-    batchOpGroups: null,
     epochRetentionEnvelopeLogCount: null,
     warmupEpochs: 1,
     cooldownEpochs: 1,
@@ -360,7 +360,6 @@ describe("ClusterConfig shape", () => {
   it("defaults the epoch-group + termination overrides to null for a legacy config", () => {
     const parsed = JSON.parse(ClusterConfigSchemaCodec.serialize(config))
     delete parsed.operatorsPerEpoch
-    delete parsed.batchOpGroups
     delete parsed.epochRetentionEnvelopeLogCount
     delete parsed.terminateMaxConsecutiveMisses
     delete parsed.terminateMaxPercentMisses24h
@@ -370,7 +369,6 @@ describe("ClusterConfig shape", () => {
       JSON.stringify(parsed)
     )
     expect(rehydrated.operatorsPerEpoch).toBeNull()
-    expect(rehydrated.batchOpGroups).toBeNull()
     expect(rehydrated.epochRetentionEnvelopeLogCount).toBeNull()
     expect(rehydrated.terminateMaxConsecutiveMisses).toBeNull()
     expect(rehydrated.terminateMaxPercentMisses24h).toBeNull()
@@ -511,6 +509,25 @@ describe("ClusterConfig shape", () => {
     expect(() => ClusterConfigSchemaCodec.deserialize(JSON.stringify(saved))).toThrow(
       /economicEpochDurationSec/
     )
+  })
+
+  it("decodes a config saved before the challenge window was configurable with the 60 s its bootstrap wrote", () => {
+    const saved = JSON.parse(ClusterConfigSchemaCodec.serialize(config))
+    delete saved.syndicationChallengeWindowSec
+    expect(
+      ClusterConfigSchemaCodec.deserialize(JSON.stringify(saved))
+        .syndicationChallengeWindowSec
+    ).toBe(60)
+  })
+
+  it("refuses a challenge window outside the positive uint32 range", () => {
+    ;[0, -1, 1.5, 4_294_967_296].forEach(windowSec => {
+      const saved = JSON.parse(ClusterConfigSchemaCodec.serialize(config))
+      saved.syndicationChallengeWindowSec = windowSec
+      expect(() =>
+        ClusterConfigSchemaCodec.deserialize(JSON.stringify(saved))
+      ).toThrow(/syndicationChallengeWindowSec/)
+    })
   })
 
   it("encodes the economic duration a config carries, never re-deriving it", () => {

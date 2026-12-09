@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-per-chain-epochs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "commonjs",
   "description": "Flow: each outpost chain runs its own consensus epoch — its own cadence, its own operator set, its own pause",
@@ -14,7 +14,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/cluster-tool-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.116",
+    "@wireio/sdk-core": "^1.0.119",
     "@wireio/shared": "^1.0.109"
   },
   "devDependencies": {

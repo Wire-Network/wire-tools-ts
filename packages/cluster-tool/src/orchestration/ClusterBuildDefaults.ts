@@ -14,7 +14,11 @@ import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { WireClient } from "../clients/wire/WireClient.js"
 import { Constants, ProtocolTiming } from "../Constants.js"
 import { EthereumWallet } from "../clients/ethereum/EthereumWallet.js"
-import { BatchOperatorSchedule } from "../config/BatchOperatorSchedule.js"
+import {
+  BatchOperatorSchedule,
+  FixedScheduleGroups
+} from "../config/BatchOperatorSchedule.js"
+import { ClusterConfigProvider } from "../config/ClusterConfigProvider.js"
 import { DaemonConfig } from "../config/DaemonConfig.js"
 import { NodeConfig, NodeRole, producerName } from "../config/NodeConfig.js"
 import { WireLcoImportTool } from "../tools/wire/WireLcoImportTool.js"
@@ -265,8 +269,8 @@ export namespace ClusterBuildDefaults {
     launchSolanaOutpost: CreateOptions<C>["launchSolanaOutpost"]
   ): void {
     const config = cluster.context.config,
-      // Each delegate's key: the caller's, or the cluster's initial key when none was named.
-      { judgePublicKey, panicPublicKey, initialKey } = config,
+      // The caller's delegate keys; each account's step resolves its key when it runs.
+      { judgePublicKey, panicPublicKey } = config,
       producers = range(config.producerCount).map(index => producerName(index)),
       batchOperators = Constants.batchOperatorLabels(config.batchOperatorCount),
       plannedNodes = NodeConfig.plan(config),
@@ -953,6 +957,29 @@ export namespace ClusterBuildDefaults {
       )
     )
 
+    // ── the delegate accounts' KMS keys ──
+    // Adopted or created in KMS, each in its own reported step, for every delegate the
+    // caller named no key for on a cluster with KMS settings; the account steps below
+    // read them from the key store.
+    const custodiedDelegates = ClusterConfigProvider.custodiedDelegateAccounts(config)
+    if (custodiedDelegates.length > 0) {
+      ClusterBuildPhase.create<C>(
+        prerequisites,
+        "DelegateKeys",
+        "Adopt or create the delegate accounts' K1 keys in KMS"
+      ).push(
+        ...custodiedDelegates.map(account =>
+          Steps.keys.planAdoptOrCreateDelegateKey<C>(
+            Actor.Sysio,
+            `adopt-or-create-${account}-key`,
+            `adopt or create ${account}'s K1 key in KMS, signed only by its configured signer`,
+            {},
+            account
+          )
+        )
+      )
+    }
+
     // ── the depot's emergency stop ──
     // Provision the panic delegate, under the configured key, before referencing it in
     // native authorities. Arm both action links before traffic; privileged sysio.synd
@@ -962,14 +989,14 @@ export namespace ClusterBuildDefaults {
       "PanicAccount",
       "Create the sysio.andon panic account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-panic-account",
         `create ${Constants.PANIC_ACCOUNT}, the account that may pull and clear the cord`,
         {},
         Constants.PANIC_ACCOUNT,
         PanicAccountWireFunding,
-        panicPublicKey ?? initialKey
+        panicPublicKey
       )
     )
     ClusterBuildPhase.create<C>(
@@ -1006,14 +1033,14 @@ export namespace ClusterBuildDefaults {
       "JudgeAccount",
       "Create the sysio.bond judge account"
     ).push(
-      Steps.user.planProvisionWire<C>(
+      Steps.user.planProvisionDelegate<C>(
         Actor.Sysio,
         "create-judge-account",
         `create ${Constants.JUDGE_ACCOUNT}, the account that may rule a bond request`,
         {},
         Constants.JUDGE_ACCOUNT,
         JudgeAccountWireFunding,
-        judgePublicKey ?? initialKey
+        judgePublicKey
       )
     )
     ClusterBuildPhase.create<C>(
@@ -1222,7 +1249,8 @@ export namespace ClusterBuildDefaults {
       "SyndicationConfig",
       "Configure sysio.bond + each shadow pair on sysio.synd",
       {},
-      config.outpostEpochDurationSec
+      config.outpostEpochDurationSec,
+      config.syndicationChallengeWindowSec
     )
     // The launch-data import of each outpost's frozen export: positions, WIRE claims and the
     // LCO pool. Epoch-zero only (importsynd, regliqpool) and the first mint of each imported
@@ -1418,8 +1446,8 @@ export namespace ClusterBuildDefaults {
         )
       ),
       // Every mode: wire-opreg-bootstrap.json — the bootstrapped roster + each
-      // chain's window schbatchgps just built (groups[k] serves the chain's
-      // epoch k + 1), emitted at the earliest point the schedules exist.
+      // chain's one group schbatchgps just seated, emitted at the earliest
+      // point the schedules exist.
       Steps.wireOpregBootstrap.planEmit<C>(
         Actor.Sysio,
         "emit-wire-opreg-bootstrap",
@@ -1821,11 +1849,12 @@ export namespace ClusterBuildDefaults {
   /**
    * One outpost chain's `sysio.epoch::setconfig` data: the chain's consensus epoch duration, its
    * traffic wait and late-delivery window at the contract default (half the minimum,
-   * `EpochContractSteps.DefaultShareOfMinimumSec`), and the schedule shape derived from the
-   * batch-operator topology (every chain is sized the same, since every bootstrapped batch
-   * operator serves every chain).
+   * `EpochContractSteps.DefaultShareOfMinimumSec`), and the chain's one batch-operator group
+   * ({@link FixedScheduleGroups}) sized from the batch-operator topology (every chain is sized
+   * the same, since every bootstrapped batch operator serves every chain).
+   * `batch_operator_minimum_active` is the group size, which `setconfig` requires.
    *
-   * The shape itself comes from {@link BatchOperatorSchedule.resolve} — the ONE
+   * The size itself comes from {@link BatchOperatorSchedule.resolve} — the ONE
    * place it is derived and validated, shared with
    * `ClusterConfigProvider.resolve` so this step can never emit a shape the
    * CLI/flow boundary would have accepted differently (or vice versa).
@@ -1842,20 +1871,18 @@ export namespace ClusterBuildDefaults {
     config: ClusterConfig,
     chain: Constants.OutpostChainCodename
   ): SysioContracts.SysioEpochSetconfigAction {
-    const { operatorsPerEpoch, batchOpGroups, batchOperatorMinimumActive } =
-      BatchOperatorSchedule.resolve({
-        batchOperatorCount: config.batchOperatorCount,
-        operatorsPerEpoch: config.operatorsPerEpoch,
-        batchOpGroups: config.batchOpGroups
-      })
+    const { operatorsPerEpoch } = BatchOperatorSchedule.resolve({
+      batchOperatorCount: config.batchOperatorCount,
+      operatorsPerEpoch: config.operatorsPerEpoch
+    })
     return {
       chain_code: chain,
       epoch_duration_sec: config.outpostEpochDurationSec[chain],
       traffic_wait_sec: Steps.contracts.sysio.epoch.DefaultShareOfMinimumSec,
       late_window_sec: Steps.contracts.sysio.epoch.DefaultShareOfMinimumSec,
       operators_per_epoch: operatorsPerEpoch,
-      batch_operator_minimum_active: batchOperatorMinimumActive,
-      batch_op_groups: batchOpGroups,
+      batch_operator_minimum_active: operatorsPerEpoch,
+      batch_op_groups: FixedScheduleGroups,
       epoch_retention_envelope_log_count:
         config.epochRetentionEnvelopeLogCount ?? EnvelopeLogRetentionEpochs
     }
@@ -1864,8 +1891,8 @@ export namespace ClusterBuildDefaults {
   /**
    * Assert the `sysio.opreg::setconfig` window this bootstrap installs holds the percent rail's sample
    * at every outpost chain's `sysio.epoch::setconfig` schedule, the rule both setters enforce. A
-   * resident batch operator is on duty once every `batch_op_groups` epochs, each at least
-   * `epoch_duration_sec` long, so the window holds at most `terminate_window_ms` over that interval
+   * seated batch operator is on duty every epoch (a chain runs one group), each at least
+   * `epoch_duration_sec` long, so the window holds at most `terminate_window_ms` over that duration
    * duties; they must reach `terminate_min_pct_samples`. The consecutive rail counts missed duty
    * epochs whatever their age, so it puts no bound on the window.
    *
@@ -1881,17 +1908,13 @@ export namespace ClusterBuildDefaults {
       terminate_min_pct_samples: minimumPercentSamples
     } = operatorRegistryConfig(config)
     OutpostChainCodenames.forEach(chain => {
-      const {
-          epoch_duration_sec: epochDurationSec,
-          batch_op_groups: batchOpGroups
-        } = epochConfig(config, chain),
-        dutyIntervalMs =
-          epochDurationSec * batchOpGroups * ProtocolTiming.MsPerSecond,
+      const { epoch_duration_sec: epochDurationSec } = epochConfig(config, chain),
+        dutyIntervalMs = epochDurationSec * ProtocolTiming.MsPerSecond,
         duties = Math.floor(Number(windowMs) / dutyIntervalMs),
-        schedule = `the ${chain} schedule (${batchOpGroups} groups of ${epochDurationSec} s epochs)`
+        schedule = `the ${chain} schedule (${epochDurationSec} s epochs)`
       Assert.ok(
         duties >= minimumPercentSamples,
-        `ClusterBuildDefaults: terminate_window_ms ${windowMs} holds ${duties} duty rotations of ${schedule}, fewer than terminate_min_pct_samples (${minimumPercentSamples})`
+        `ClusterBuildDefaults: terminate_window_ms ${windowMs} holds ${duties} duty epochs of ${schedule}, fewer than terminate_min_pct_samples (${minimumPercentSamples})`
       )
     })
   }

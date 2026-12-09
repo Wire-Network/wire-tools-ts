@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-batch-operator-prefunding",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "commonjs",
   "description": "Flow: the pre-funded launch end to end — batch-operator identities pre-created and persisted before the cluster, frozen into the launch-data exports, adopted by the bootstrap (adoptOnly), credited by the import, and underwriting a user's Ethereum syndication from the first epochs",
@@ -13,7 +13,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/cluster-tool-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.116",
+    "@wireio/sdk-core": "^1.0.119",
     "source-map-support": "^0.5.21"
   },
   "devDependencies": {

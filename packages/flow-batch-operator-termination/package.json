@@ -1,6 +1,6 @@
 {
   "name": "@wireio/test-flow-batch-operator-termination",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "private": true,
   "type": "commonjs",
   "description": "Flow: Batch Operator Termination via Delivery Underperformance",
@@ -16,7 +16,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/cluster-tool-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.116",
+    "@wireio/sdk-core": "^1.0.119",
     "@wireio/shared": "^1.0.109"
   },
   "devDependencies": {

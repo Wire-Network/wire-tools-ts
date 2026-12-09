@@ -1,6 +1,6 @@
 import Assert from "node:assert"
 import { asOption, Either } from "@3fv/prelude-ts"
-import { range, uniq } from "lodash"
+import { isEqual, range, uniq } from "lodash"
 import { match } from "ts-pattern"
 import { KeyType, PrivateKey } from "@wireio/sdk-core"
 import { OperatorType } from "@wireio/opp-typescript-models"
@@ -31,6 +31,7 @@ import { ClusterConfigProvider } from "../../config/ClusterConfigProvider.js"
 import { KMSClientProvider } from "../../config/KMSClientProvider.js"
 import { NodeConfig, NodeRole } from "../../config/NodeConfig.js"
 import { SSMClientProvider } from "../../config/SSMClientProvider.js"
+import { STSClientProvider } from "../../config/STSClientProvider.js"
 import { getLogger } from "../../logging/Logger.js"
 import { Report } from "../../report/Report.js"
 import { StepExtraRecorder } from "../../report/tools/StepExtraRecorder.js"
@@ -289,7 +290,7 @@ export namespace KeySteps {
       ),
       adopted = await match(source?.type)
         .with(SignatureProviderType.KMS, () =>
-          adoptKMSKey(source, account, keyType)
+          adoptKMSKey(settings, source, account, keyType)
         )
         .with(SignatureProviderType.SSM, () =>
           adoptSSMKey(settings, source, account, keyType)
@@ -301,6 +302,80 @@ export namespace KeySteps {
     return source?.type === SignatureProviderType.KMS
       ? ((await createKMSKey(settings, source, account, keyType, options)) as KeyPair<T>)
       : KeyGenerator.create(keyType, keyContext, options)
+  }
+
+  /** Input for {@link planAdoptOrCreateDelegateKey}. */
+  export interface AdoptOrCreateDelegateKeyInput extends StepInput {
+    readonly kind: "KeySteps.AdoptOrCreateDelegateKeyInput"
+    /** The custodied delegate account (`ClusterConfigProvider.custodiedDelegateAccounts`). */
+    readonly account: Constants.DelegateAccount
+  }
+
+  /**
+   * Adopt or create a custodied delegate account's K1 key in KMS by its alias
+   * ({@link runAdoptOrCreateDelegateKey}). Composed before the step that creates
+   * the account, which reads the key from the key store when it runs.
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param account - The custodied delegate account.
+   * @returns The step.
+   */
+  export function planAdoptOrCreateDelegateKey<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    account: Constants.DelegateAccount
+  ): ClusterBuildStep<C, AdoptOrCreateDelegateKeyInput> {
+    return ClusterBuildStep.create<C, AdoptOrCreateDelegateKeyInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "KeySteps.AdoptOrCreateDelegateKeyInput", account },
+      runAdoptOrCreateDelegateKey
+    )
+  }
+
+  /**
+   * Named runner — adopt or create the delegate's KMS K1 through
+   * {@link adoptOrCreateSignatureProviderKey}, as a batch operator's KMS key is (a
+   * new key carries `KMSClientProvider.delegateKeyPolicy`); refuse a development key
+   * against external outposts (`ClusterConfigProvider.assertCustodiedDelegateKey`);
+   * and store it in the key store under the account name. A KMS key never enters
+   * kiod: the bootstrap key still signs a delegated `andon` or `bond` permission
+   * through its `sysio@active` member.
+   */
+  export async function runAdoptOrCreateDelegateKey<C extends ClusterBuildContext>(
+    ctx: C,
+    input: AdoptOrCreateDelegateKeyInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const { account } = input
+    // Adopting and creating both need the principals the key policy names.
+    ClusterConfigProvider.assertDelegateKeyAdminArn(ctx.config)
+    ClusterConfigProvider.assertDelegateSignerArn(ctx.config, account)
+    const wire = await adoptOrCreateSignatureProviderKey(
+        ctx.config,
+        KeyType.K1,
+        account,
+        keyGeneratorContext(ctx),
+        { purpose: `${account} owner and active` }
+      )
+    ClusterConfigProvider.assertCustodiedDelegateKey(ctx.config, account, wire.publicKey)
+    ctx.keyStore.setOperator({
+      label: account,
+      publicationLabel: account,
+      account,
+      type: OperatorType.UNKNOWN,
+      wire
+    })
   }
 
   /**
@@ -401,6 +476,7 @@ export namespace KeySteps {
    * `kms.version` alias segment mints as a new generation.
    */
   async function adoptKMSKey(
+    settings: KeyCustodySettings,
     source: KeyGenerator.SignatureProviderSource,
     account: string,
     keyType: KeyType
@@ -412,6 +488,9 @@ export namespace KeySteps {
         assertKMSCustodiableKeyType(keyType, account)
       )
     if (existing == null) return null
+    if (Constants.isDelegateAccount(account)) {
+      await assertDelegateKeyFamily(settings, source, account, existing.keyArn)
+    }
     log.info(
       `[keys] adopting the existing ${KeyType[keyType]} key for ${account} from KMS ${awsKmsRegion}:${awsKmsKeyId} (${existing.keyArn}) — NOT regenerating`
     )
@@ -432,6 +511,57 @@ export namespace KeySteps {
       }
     )
     return kmsKeyPair(existing, source)
+  }
+
+  /**
+   * Refuse to adopt a delegate account's KMS key unless every key sharing its key
+   * material — the key, or a multi-Region key's primary and every replica, each in its
+   * own region, consistently described — was generated in KMS, carries only the
+   * default key policy, that policy is exactly the one {@link createKMSKey} would set
+   * (`KMSClientProvider.delegateKeyPolicy` for the key's account and the configured
+   * admin and signer), and carries no grant. Anything else may let another principal
+   * sign or change who signs.
+   */
+  async function assertDelegateKeyFamily(
+    settings: KeyCustodySettings,
+    source: KeyGenerator.SignatureProviderSource,
+    account: Constants.DelegateAccount,
+    keyArn: string
+  ): Promise<void> {
+    const adminArn = ClusterConfigProvider.assertDelegateKeyAdminArn(settings),
+      signerArn = ClusterConfigProvider.assertDelegateSignerArn(settings, account),
+      remedy = `fix it, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`,
+      keys = await KMSClientProvider.relatedKeys(source.awsKmsRegion, keyArn)
+    await eachSeries(keys, async ({ arn, region, origin, generatedInKMS }) => {
+      const key = `${account}'s KMS key ${arn} in ${region} (alias ${source.awsKmsKeyId})`
+      Assert.ok(
+        generatedInKMS,
+        `KeySteps: ${key} has key material of origin ${origin}, not generated in KMS, so it may also be held outside KMS — name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`
+      )
+      const expected = KMSClientProvider.delegateKeyPolicy(
+          KMSClientProvider.arnAccountOf(arn),
+          adminArn,
+          signerArn
+        ),
+        policyNames = await KMSClientProvider.listKeyPolicyNames(region, arn)
+      Assert.ok(
+        !policyNames.truncated &&
+          isEqual(policyNames.items, [KMSClientProvider.DefaultKeyPolicyName]),
+        `KeySteps: ${key} carries key policies ${policyNames.items.join(", ")}${policyNames.truncated ? " and more" : ""}, not the one default policy — ${remedy}`
+      )
+      Assert.ok(
+        KMSClientProvider.isSameKeyPolicy(
+          await KMSClientProvider.getKeyPolicy(region, arn),
+          expected
+        ),
+        `KeySteps: ${key} carries a key policy other than the one create sets for the configured admin and signer, so another principal may sign with it or change who does — ${remedy}`
+      )
+      const grants = await KMSClientProvider.listGrantIds(region, arn)
+      Assert.ok(
+        grants.items.length === 0 && !grants.truncated,
+        `KeySteps: ${key} carries grants (${grants.items.join(", ")}${grants.truncated ? ", and more" : ""}), which may let another principal sign — revoke them, or name ${account}'s public key (${ClusterConfigProvider.delegatePublicKeyOption(account)}) instead`
+      )
+    })
   }
 
   /**
@@ -462,7 +592,8 @@ export namespace KeySteps {
    * key's public identity + reference, recorded in the step's `extra` the way
    * `KeyGenerator.create` records a local generation (public half, purpose,
    * mechanism, the multi-Region mark — never material, of which KMS has none
-   * to give).
+   * to give). A delegate account's key is created under
+   * `KMSClientProvider.delegateKeyPolicy`, so only its configured signer may sign.
    */
   async function createKMSKey(
     settings: KeyCustodySettings,
@@ -477,12 +608,22 @@ export namespace KeySteps {
         kms.version != null
           ? [{ TagKey: PlatformVersionTagKey, TagValue: kms.version }]
           : [],
+      // A delegate's key is administered by its configured admin and signed by its
+      // configured signer alone; every other key keeps AWS's default policy.
+      policy = Constants.isDelegateAccount(account)
+        ? KMSClientProvider.delegateKeyPolicy(
+            await STSClientProvider.callerAccount(awsKmsRegion),
+            ClusterConfigProvider.assertDelegateKeyAdminArn(settings),
+            ClusterConfigProvider.assertDelegateSignerArn(settings, account)
+          )
+        : null,
       created = await KMSClientProvider.createKey(
         awsKmsRegion,
         awsKmsKeyId,
         assertKMSCustodiableKeyType(keyType, account),
         options.purpose ?? `${account} ${KeyType[keyType]} signing key`,
-        tags
+        tags,
+        policy
       ),
       keyPair = kmsKeyPair(created, source)
     StepExtraRecorder.record({

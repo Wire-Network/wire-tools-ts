@@ -34,7 +34,7 @@ import {
   type ClusterBuildStepOptions
 } from "../ClusterBuildStep.js"
 import { ClusterConfigProvider } from "../../config/ClusterConfigProvider.js"
-import { Constants, ProtocolTiming } from "../../Constants.js"
+import { Constants } from "../../Constants.js"
 import { WireSyndicationTool } from "../../tools/wire/WireSyndicationTool.js"
 import { SolanaFundingTool } from "../../tools/solana/SolanaFundingTool.js"
 import { ContractSteps } from "./ContractSteps.js"
@@ -742,7 +742,7 @@ export namespace RegistrySteps {
     }))
 
   /**
-   * The `sysio.synd::setconfig` row of each shadow pair — one per liq token
+   * The `sysio.synd::setconfig` row of each shadow pair at `windowSec` — one per liq token
    * {@link runSeedRegistry} registers, in {@link Constants.SHADOW_LIQ_TOKEN_PAIRS} order. A pair with no
    * row releases no syndication and accepts no desyndication, so a real depot configures
    * every pair too: {@link planSyndicationConfig} writes these unconditionally. Shared by
@@ -751,10 +751,13 @@ export namespace RegistrySteps {
    * @param outpostEpochDurationSec - Each outpost chain's consensus epoch duration (s): a
    *   pair's chain's duration sizes its buckets' per-second refill
    *   ({@link syndicationRefillPerSecond}).
+   * @param windowSec - Every pair's challenge window (`window_sec`), seconds — the
+   *   resolved config's `syndicationChallengeWindowSec`.
    * @returns The rows, one per shadow pair.
    */
   export function syndicationConfigRegistrations(
-    outpostEpochDurationSec: ClusterConfig["outpostEpochDurationSec"]
+    outpostEpochDurationSec: ClusterConfig["outpostEpochDurationSec"],
+    windowSec: ClusterConfig["syndicationChallengeWindowSec"]
   ): SysioContracts.SysioSyndSetconfigAction[] {
     return Constants.SHADOW_LIQ_TOKEN_PAIRS.map(([chainCodename, tokenCodename]) => ({
       chain_code: chainCodename,
@@ -765,7 +768,7 @@ export namespace RegistrySteps {
       synd_refill: syndicationRefillPerSecond(outpostEpochDurationSec[chainCodename]),
       desynd_burst: SyndicationBucketSize,
       desynd_refill: syndicationRefillPerSecond(outpostEpochDurationSec[chainCodename]),
-      window_sec: ProtocolTiming.SyndicationChallengeWindowSec,
+      window_sec: windowSec,
       bounty: SyndicationBounty,
       challenge_extra: SyndicationChallengeExtra,
       min_desyndicate: MinimumDesyndications[tokenCodename],
@@ -912,6 +915,8 @@ export namespace RegistrySteps {
    * @param options - Step option overrides threaded to every step.
    * @param outpostEpochDurationSec - Each outpost chain's consensus epoch duration (s),
    *   which sizes the buckets' per-second refill of that chain's pairs.
+   * @param windowSec - Every pair's challenge window (`window_sec`), seconds — the
+   *   resolved config's `syndicationChallengeWindowSec`.
    * @returns The self-registered configuration phase.
    */
   export function planSyndicationConfig<
@@ -921,7 +926,8 @@ export namespace RegistrySteps {
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
-    outpostEpochDurationSec: ClusterConfig["outpostEpochDurationSec"]
+    outpostEpochDurationSec: ClusterConfig["outpostEpochDurationSec"],
+    windowSec: ClusterConfig["syndicationChallengeWindowSec"]
   ): ClusterBuildPhase<C> {
     const steps: ClusterBuildStep.Any<C>[] = [
       BondContractSteps.planSetconfig<C>(
@@ -931,7 +937,7 @@ export namespace RegistrySteps {
         options,
         { hold_bps: BondHoldBps }
       ),
-      ...syndicationConfigRegistrations(outpostEpochDurationSec).map(registration =>
+      ...syndicationConfigRegistrations(outpostEpochDurationSec, windowSec).map(registration =>
         SyndContractSteps.planSetconfig<C>(
           Report.Actor.Sysio,
           `configure-syndication-${registration.chain_code.toLowerCase()}-${registration.token_code.toLowerCase()}`,

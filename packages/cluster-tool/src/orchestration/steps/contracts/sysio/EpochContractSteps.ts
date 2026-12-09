@@ -702,8 +702,8 @@ export namespace EpochContractSteps {
   }
 
   /**
-   * One outpost chain's whole sliding-window batch-operator schedule — every group,
-   * `[current, next, next+1]` at the default `batch_op_groups` of 3.
+   * One outpost chain's whole batch-operator schedule window: `epochstate.batch_op_groups`, which
+   * holds the chain's one group once `schbatchgps` has seated it.
    *
    * @param ctx - The build context.
    * @param chain - The outpost chain.
@@ -778,25 +778,29 @@ export namespace EpochContractSteps {
   }
 
   /**
-   * Whether a chain's schedule window seats `account` in any of its groups — pure over the
-   * chain's `epochstate` row. A seat in ANY resident group counts: the operator owes it whether
-   * the group is current or still ahead in the window.
+   * Whether a chain's schedule seats `account` in its group or in the group it announced
+   * (`next_group`), as `sysio.opreg` counts a held seat — pure over the chain's `epochstate` row.
+   * A seat in either counts: the operator owes it whether the group is on duty or still ahead.
    *
    * @param state - The chain's `epochstate` row (absent when the chain has no schedule).
    * @param account - The operator's on-chain account.
-   * @returns True when a group of the window seats the account; false without a schedule.
+   * @returns True when the group or the announced group seats the account; false without a
+   *   schedule.
    */
   export function isSeated(
     state: SysioContracts.SysioEpochEpochStateType,
     account: string
   ): boolean {
-    return state?.batch_op_groups?.some(group => group.includes(account)) ?? false
+    return (
+      (state?.batch_op_groups?.some(group => group.includes(account)) ?? false) ||
+      (state?.next_group?.includes(account) ?? false)
+    )
   }
 
   /**
    * One outpost chain's ACTIVE batch-operator group — `batch_op_groups[current_batch_op_group]`.
-   * THE one way to read "who is scheduled right now" on a chain: the window rotates, so the
-   * active group is at the cursor, never a hardcoded `[0]`.
+   * THE one way to read "who is scheduled right now" on a chain: the group on duty is the one
+   * at the cursor, which the depot keeps at 0.
    *
    * @param ctx - The build context.
    * @param chain - The outpost chain.

@@ -10,6 +10,7 @@ import {
 import { SysioContracts } from "@wireio/sdk-core"
 
 import {
+  describeOutpostChains,
   mapOutpostChains,
   OutpostChainCodename,
   OutpostChainCodenames,
@@ -17,7 +18,9 @@ import {
   type PerOutpostChain
 } from "@wireio/cluster-tool-shared"
 import {
+  BatchOperatorSchedule,
   ClusterBuildStep,
+  FixedScheduleGroups,
   OperatorDaemonArtifactsKey,
   ProtocolTiming,
   SolanaOutpostBootstrapper,
@@ -57,9 +60,13 @@ interface SolanaAccountClient {
   fetch(address: PublicKey): Promise<unknown>
 }
 
-/** The Ethereum inbound cursor advances only after an envelope is accepted. */
+/**
+ * The `OPPInbound` views the flow reads: the inbound cursor, which advances only after an envelope
+ * is accepted, and whether an operator sits in the group the outpost admits for that next epoch.
+ */
 interface EthereumInboundView {
   nextEpochIndex(): Promise<bigint>
+  isActiveOperator(operator: string): Promise<boolean>
 }
 
 /** The Solana outpost configuration's accepted inbound epoch cursor. */
@@ -70,7 +77,7 @@ interface SolanaOutpostConfigAccount {
 /**
  * The batch-operator-termination scenario's reads, checks and its one flow-local write: the
  * doomed operator's registry rows, the checks every verify Step of the scenario asserts (exported
- * so the unit tests drive them against fixture rows), the post-eviction rotation targets of each
+ * so the unit tests drive them against fixture rows), the post-eviction targets of each
  * outpost chain, and governance's `terminate` of the operator by its durable label.
  */
 export namespace TerminationSteps {
@@ -88,9 +95,10 @@ export namespace TerminationSteps {
   }
 
   /**
-   * Poll until the missed chain's schedule window holds a seat of the doomed operator exactly when `seated`: a
-   * tail group draws the seat in, and it leaves once that group slides out. Each needs the chain to advance,
-   * so the poll keeps the missed chain due with keep-due traffic (`EpochAdvanceSteps.pollUntilKeepingDue`).
+   * Poll until the missed chain's schedule seats the doomed operator exactly when `seated`, in its group or the
+   * group it announced: a draw announces the seat, and the seat goes once a group drawn without it takes duty.
+   * Each needs the chain to advance, so the poll keeps the missed chain due with keep-due traffic
+   * (`EpochAdvanceSteps.pollUntilKeepingDue`).
    * A failed `epochstate` read mid-advance is logged and polled again.
    *
    * @param ctx - The build context.
@@ -197,14 +205,7 @@ export namespace TerminationSteps {
   export async function readInboundCursors(
     ctx: ClusterBuildContext
   ): Promise<PerOutpostChain<number>> {
-    const addresses = ctx.outputs.assert(OperatorDaemonArtifactsKey).ethereumAddresses,
-      ethereum = loadOutpostContract<EthereumInboundView>(
-        ctx.config.ethereumPath,
-        addresses,
-        EthereumInboundContract,
-        EthereumInboundAddressPath,
-        ctx.ethereum.provider
-      ),
+    const ethereum = loadEthereumInbound(ctx),
       program = SolanaOutpostProgramTool.loadReadOnlyProgram(ctx.solana.connection, ctx.config.solanaPath),
       configAddress = SolanaOutpostProgramTool.derivePda(
         program.programId,
@@ -219,6 +220,47 @@ export namespace TerminationSteps {
       [OutpostChainCodename.ETHEREUM]: Number(ethereumNext),
       [OutpostChainCodename.SOLANA]: Number((solanaConfig as SolanaOutpostConfigAccount).nextEpochIndex)
     }
+  }
+
+  /**
+   * READ whether each of `accounts` sits in the group the Ethereum outpost admits for the epoch it
+   * expects next (`OPPInbound.isActiveOperator` of the account's Ethereum address): the group the
+   * outpost installed from the depot's `BATCH_OPERATOR_GROUPS`, read off the outpost itself.
+   *
+   * @param ctx - The build context.
+   * @param accounts - The operators' on-chain accounts.
+   * @returns Each account's seat on the Ethereum outpost.
+   * @throws When an account is not a provisioned operator or has no Ethereum key.
+   */
+  export async function readEthereumOutpostSeats(
+    ctx: ClusterBuildContext,
+    accounts: readonly string[]
+  ): Promise<Map<string, boolean>> {
+    const inbound = loadEthereumInbound(ctx),
+      seats = await Promise.all(
+        accounts.map(async account => {
+          const operator = ctx.keyStore.operators.find(entry => entry.account === account)
+          Assert.ok(operator?.ethereum != null, `no provisioned Ethereum key for operator ${account}`)
+          return [account, await inbound.isActiveOperator(operator.ethereum.address)] as const
+        })
+      )
+    return new Map(seats)
+  }
+
+  /**
+   * The Ethereum outpost's `OPPInbound`, read-only over the run's provider.
+   *
+   * @param ctx - The build context.
+   * @returns The contract's views.
+   */
+  function loadEthereumInbound(ctx: ClusterBuildContext): EthereumInboundView {
+    return loadOutpostContract<EthereumInboundView>(
+      ctx.config.ethereumPath,
+      ctx.outputs.assert(OperatorDaemonArtifactsKey).ethereumAddresses,
+      EthereumInboundContract,
+      EthereumInboundAddressPath,
+      ctx.ethereum.provider
+    )
   }
 
   // ── Checks (pure over the rows the verify Steps read) ─────────────────────
@@ -359,64 +401,171 @@ export namespace TerminationSteps {
     )
   }
 
-  // ── Post-eviction rotation ─────────────────────────────────────────────────
-
-  /** One outpost chain's post-eviction rotation target. */
-  export interface RotationTarget {
-    /** The groups of the chain's schedule window (`epochstate.batch_op_groups`). */
-    readonly groupCount: number
-    /** The inbound cursor the chain's outpost must pass: a full window past where it started. */
-    readonly targetEpoch: number
-  }
+  // ── Post-eviction duty ─────────────────────────────────────────────────────
 
   /**
-   * Each outpost chain's rotation target from its own `epochstate` row — pure. Each chain counts
-   * its own epochs and runs its own window, so each outpost is held to a full window of ITS chain
-   * past the later of the chain's index and the outpost's cursor.
+   * The inbound cursor each outpost must pass after the eviction, from its chain's own `epochstate`
+   * row — pure: {@link Constants.PostEvictionEpochs} of ITS chain past the later of the chain's
+   * index and the outpost's cursor, since each chain counts its own epochs.
    *
    * @param states - Each chain's `epochstate` row (`EpochContractSteps.readEpochStates`).
    * @param cursors - Each outpost's inbound cursor at the start ({@link readInboundCursors}).
-   * @returns Each chain's target.
-   * @throws When a chain has no row, or its window holds a single group.
+   * @returns Each chain's target epoch.
+   * @throws When a chain has no row.
    */
-  export function rotationTargets(
+  export function postEvictionTargets(
     states: Readonly<PerOutpostChain<SysioContracts.SysioEpochEpochStateType>>,
     cursors: Readonly<PerOutpostChain<number>>
-  ): PerOutpostChain<RotationTarget> {
+  ): PerOutpostChain<number> {
     return mapOutpostChains(chain => {
       const state = states[chain]
       Assert.ok(state != null, `sysio.epoch::epochstate has no ${chain} row`)
-      const groupCount = state.batch_op_groups.length
-      Assert.ok(
-        groupCount > 1,
-        `the ${chain} window has ${groupCount} group(s); the eviction regression requires multiple duty groups`
-      )
-      return {
-        groupCount,
-        targetEpoch: Math.max(Number(state.current_epoch_index), cursors[chain]) + groupCount
-      }
+      return Math.max(Number(state.current_epoch_index), cursors[chain]) + Constants.PostEvictionEpochs
     })
   }
 
   /**
-   * The deadline of the post-eviction rotation (ms): on each chain, a full rotation of its window
+   * The deadline of the post-eviction wait (ms): on each chain, {@link Constants.PostEvictionEpochs}
    * plus the epoch that accepts its final envelope; the slowest chain's bounds the wait.
    *
    * @param config - The resolved cluster config (its `outpostEpochDurationSec`).
-   * @param groupCounts - Each chain's window group count.
    * @returns The deadline (ms).
    */
-  export function rotationDeadlineMs(
-    config: ClusterConfig,
-    groupCounts: Readonly<PerOutpostChain<number>>
-  ): number {
+  export function postEvictionDeadlineMs(config: ClusterConfig): number {
     return Math.max(
       ...OutpostChainCodenames.map(chain =>
         ProtocolTiming.effectiveEpochsMs(
           config.outpostEpochDurationSec[chain],
-          groupCounts[chain] + Constants.RotationFinalEnvelopeEpochs
+          Constants.PostEvictionEpochs + Constants.FinalEnvelopeEpochs
         )
       )
+    )
+  }
+
+  /**
+   * Whether the missed chain's outpost has installed the replacement group — pure: the depot's group
+   * on duty is non-empty and leaves the evicted operator out, the outpost seats every member of it,
+   * and no longer seats the evicted operator. The depot ships `BATCH_OPERATOR_GROUPS` only with an
+   * announcement or a roster, so a later envelope may publish no group: the outpost's own seats are
+   * the evidence that cannot be missed. The group's shape is validated first
+   * ({@link assertReplacementWindow}), so a group short of its seats never reaches this check.
+   *
+   * @param seats - The outpost's seats ({@link readEthereumOutpostSeats}) of the group's members and
+   *   the evicted operator.
+   * @param group - The depot's group on duty on the missed chain.
+   * @param evictedAccount - The evicted operator's account.
+   * @returns True once the outpost admits exactly the replacement's members, not the evicted operator.
+   */
+  export function isReplacementInstalled(
+    seats: ReadonlyMap<string, boolean>,
+    group: readonly string[],
+    evictedAccount: string
+  ): boolean {
+    return (
+      group.length > 0 &&
+      !group.includes(evictedAccount) &&
+      group.every(account => seats.get(account) === true) &&
+      seats.get(evictedAccount) === false
+    )
+  }
+
+  /**
+   * Whether the post-eviction wait is complete — pure: every outpost's inbound cursor passed its
+   * target ({@link postEvictionTargets}) and the missed chain's outpost installed the replacement
+   * group ({@link isReplacementInstalled}). Cursors alone are not enough: they can pass while no
+   * envelope publishes a group to check.
+   *
+   * @param cursors - Each outpost's inbound cursor now.
+   * @param targets - Each outpost's target epoch.
+   * @param seats - The missed chain's outpost seats of the group's members and the evicted operator.
+   * @param group - The depot's group on duty on the missed chain.
+   * @param evictedAccount - The evicted operator's account.
+   * @returns True once both hold.
+   */
+  export function isPostEvictionComplete(
+    cursors: Readonly<PerOutpostChain<number>>,
+    targets: Readonly<PerOutpostChain<number>>,
+    seats: ReadonlyMap<string, boolean>,
+    group: readonly string[],
+    evictedAccount: string
+  ): boolean {
+    return (
+      OutpostChainCodenames.every(chain => cursors[chain] > targets[chain]) &&
+      isReplacementInstalled(seats, group, evictedAccount)
+    )
+  }
+
+  /**
+   * Wait, keeping both chains due, until each outpost accepted {@link Constants.PostEvictionEpochs}
+   * more epochs of its own chain and the missed chain's outpost installed the replacement group
+   * ({@link isPostEvictionComplete}). Every poll holds the depot's own window on the missed chain,
+   * and every window a newest outbound envelope publishes, to one full group of `operators_per_epoch`
+   * standing operators without the evicted one ({@link assertReplacementWindow}), whether or not an
+   * envelope publishes a group, before the outpost's seats are read. The missed chain is Ethereum
+   * ({@link Constants.MissedChain}), whose outpost seats are read ({@link readEthereumOutpostSeats}).
+   * The signal is checked before every read.
+   *
+   * @param ctx - The build context.
+   * @param signal - Abort signal.
+   * @throws When the signal aborts, the depot's window or a published one breaks the rule, or the
+   *   wait does not complete in time.
+   */
+  export async function awaitPostEvictionEpochs(ctx: ClusterBuildContext, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    Assert.strictEqual(
+      Constants.MissedChain,
+      OutpostChainCodename.ETHEREUM,
+      "the replacement check reads the Ethereum outpost's seats"
+    )
+    const evicted = doomedOperatorAccount(ctx),
+      standing = standingOperators(ctx.keyStore.operators, evicted),
+      groupSize = BatchOperatorSchedule.resolve(ctx.config).operatorsPerEpoch,
+      // Each chain counts its own epochs, so each outpost is held to epochs of its own chain past
+      // its own start.
+      targets = postEvictionTargets(
+        await Steps.contracts.sysio.epoch.readEpochStates(ctx),
+        await TerminationSteps.readInboundCursors(ctx)
+      )
+    await Steps.epochAdvance.pollUntilKeepingDue(
+      ctx,
+      OutpostChainCodenames,
+      `the ${Constants.MissedChain} outpost installs the replacement group and both outposts accept post-eviction ` +
+        `epochs through ${describeOutpostChains(targets, String)}`,
+      async snapshot => {
+        signal.throwIfAborted()
+        const { rows } = await ctx.wire.getOutboundEnvelopes()
+        OutpostChainCodenames.forEach(chain =>
+          publishedWindows(rows, chain).forEach(groups =>
+            assertReplacementWindow(`the published ${chain} window`, groups, groupSize, evicted, standing)
+          )
+        )
+        const state = snapshot?.[Constants.MissedChain]
+        // A failed epochstate read yields no snapshot: poll again.
+        if (state == null) return false
+        assertReplacementWindow(
+          `the depot's ${Constants.MissedChain} window`,
+          state.batch_op_groups,
+          groupSize,
+          evicted,
+          standing
+        )
+        const group = state.batch_op_groups[state.current_batch_op_group] ?? []
+        signal.throwIfAborted()
+        const [cursors, seats] = await Promise.all([
+          TerminationSteps.readInboundCursors(ctx),
+          TerminationSteps.readEthereumOutpostSeats(ctx, [...group, evicted])
+        ])
+        log.info(
+          `post-eviction next epochs ` +
+            describeOutpostChains(cursors, (cursor, chain) => `${cursor} (target>${targets[chain]})`) +
+            `; ${Constants.MissedChain} outpost seats ` +
+            [...seats].map(([account, seated]) => `${account}=${seated}`).join(", ")
+        )
+        return isPostEvictionComplete(cursors, targets, seats, group, evicted)
+      },
+      postEvictionDeadlineMs(ctx.config),
+      Constants.PollIntervalMs,
+      signal
     )
   }
 
@@ -440,12 +589,14 @@ export namespace TerminationSteps {
 
   /**
    * Every `BATCH_OPERATOR_GROUPS` window the depot's newest outbound envelope of `chain` publishes,
-   * each as its groups' member accounts — pure over the `sysio.msgch::outenvelopes` rows.
+   * each as its groups' member accounts — pure over the `sysio.msgch::outenvelopes` rows. The depot
+   * publishes the group at genesis, with an announcement and with an `OPERATORS` roster, so an
+   * envelope may publish none.
    *
    * @param rows - Every outbound envelope row.
    * @param chain - The outpost chain.
-   * @returns The published windows.
-   * @throws When the chain has no outbound envelope, or it publishes no window.
+   * @returns The published windows (empty when the envelope publishes none).
+   * @throws When the chain has no outbound envelope.
    */
   export function publishedWindows(
     rows: readonly SysioContracts.SysioMsgchOutboundEnvelopeType[],
@@ -453,7 +604,7 @@ export namespace TerminationSteps {
   ): string[][][] {
     const row = rows.find(entry => isPackedCode(entry.chain_code, chain))
     Assert.ok(row != null, `missing outbound envelope for chain ${chain}`)
-    const windows = Envelope.fromBinary(Buffer.from(row.raw_envelope, "hex")).messages.flatMap(message =>
+    return Envelope.fromBinary(Buffer.from(row.raw_envelope, "hex")).messages.flatMap(message =>
       (message.payload?.attestations ?? [])
         .filter(entry => entry.type === AttestationType.BATCH_OPERATOR_GROUPS)
         .map(entry =>
@@ -462,42 +613,39 @@ export namespace TerminationSteps {
           )
         )
     )
-    Assert.ok(windows.length > 0, `no published ${chain} group window at epoch ${row.epoch_index}`)
-    return windows
   }
 
   /**
-   * Assert one published window of `chain` after the eviction: it keeps the chain's own group
-   * count, standing operators fill every seat, no operator repeats, and the evicted operator is
-   * in no group.
+   * Assert one batch-operator window after the eviction — a window an outbound envelope published,
+   * or the depot's own `epochstate.batch_op_groups`: it holds the chain's one group, of exactly
+   * `groupSize` seats, all filled by standing operators, none repeated, and the evicted operator is
+   * not in it.
    *
-   * @param chain - The outpost chain (for the messages).
+   * @param window - What the window is, for the messages (e.g. "the published ETHEREUM window").
    * @param groups - The window's groups, as member accounts.
-   * @param groupCount - The chain's own window group count ({@link RotationTarget.groupCount}).
-   * @param groupSize - The seats per group.
+   * @param groupSize - The seats of the group (`operators_per_epoch`).
    * @param evictedAccount - The evicted operator's account.
    * @param standing - The standing operators ({@link standingOperators}).
    * @throws On the first property that does not hold.
    */
-  export function assertPublishedGroups(
-    chain: OutpostChainCodename,
+  export function assertReplacementWindow(
+    window: string,
     groups: readonly (readonly string[])[],
-    groupCount: number,
     groupSize: number,
     evictedAccount: string,
     standing: ReadonlySet<string>
   ): void {
     const members = groups.flat()
-    Assert.strictEqual(groups.length, groupCount, `the published ${chain} window lost a group`)
+    Assert.strictEqual(groups.length, FixedScheduleGroups, `${window} does not hold one group`)
     Assert.ok(
       groups.every(group => group.length === groupSize),
-      `standing operators did not fill every ${chain} seat`
+      `standing operators did not fill every seat of ${window}`
     )
-    Assert.ok(!members.includes(evictedAccount), `the evicted operator re-entered a published ${chain} group`)
-    Assert.strictEqual(new Set(members).size, groupCount * groupSize, `the published ${chain} groups repeat an operator`)
+    Assert.ok(!members.includes(evictedAccount), `the evicted operator re-entered ${window}`)
+    Assert.strictEqual(new Set(members).size, groupSize, `${window} repeats an operator`)
     Assert.ok(
       members.every(account => standing.has(account)),
-      `a ${chain} replacement is not a standing operator`
+      `${window} seats an operator that is not standing`
     )
   }
 

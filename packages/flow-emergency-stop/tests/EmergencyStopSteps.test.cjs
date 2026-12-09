@@ -463,6 +463,46 @@ test("probe mismatch identity rejects wrong token, kind or admitted epoch", () =
     )
 })
 
+test("the replacing yield report is awaited until its artifact is saved", async () => {
+  const report = { sequence: 4n, totalSyndicated: 112600350001n }
+  let reads = 0
+  const found = await EmergencyStopSteps.awaitYieldReport(
+    async () => {
+      reads += 1
+      return reads === 1 ? [] : [{ sequence: 3n, totalSyndicated: 0n }, report]
+    },
+    4n,
+    1000,
+    1
+  )
+  Assert.strictEqual(found, report)
+  Assert.strictEqual(reads, 2)
+  await Assert.rejects(
+    EmergencyStopSteps.awaitYieldReport(async () => [], 4n, 20, 1),
+    /Timed out waiting for/
+  )
+})
+
+test("a yield report's mismatch matches its token, kind, sequence and custody", () => {
+  const report = { sequence: 4n, totalSyndicated: 112600350001n },
+    valid = {
+      token_code: "LIQSOL",
+      kind: "YIELD",
+      sequence: "4",
+      reported: "112600350001"
+    }
+  EmergencyStopSteps.assertYieldReportMismatch(valid, report)
+  for (const wrong of [
+    { token_code: "LIQETH" },
+    { kind: "SYNDICATION" },
+    { sequence: "3" },
+    { reported: "112600350000" }
+  ])
+    Assert.throws(() =>
+      EmergencyStopSteps.assertYieldReportMismatch({ ...valid, ...wrong }, report)
+    )
+})
+
 test("frozen pending payment requires the exact Solana error code", async () => {
   const ctx = context()
   ctx.outputs.set(Constants.Pending, { requestId: 23n })

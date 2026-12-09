@@ -6,6 +6,7 @@ import {
   ClusterBuildPhase,
   ClusterBuildPhaseGroup,
   FlowScenario,
+  ProtocolTiming,
   Report,
   Steps,
   SyndicationScenario,
@@ -65,6 +66,7 @@ export class EconomicClockScenario extends FlowScenario {
   override readonly defaults: ClusterBuildOptions = {
     epochDurationSec: Constants.EpochDurationSec,
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     producerCount: Constants.ProducerCount
   }
 

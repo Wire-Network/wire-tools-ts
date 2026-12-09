@@ -379,9 +379,10 @@ test("replacement topology resolves and reuses its registered daemon port pair",
 
 test("replacement provisioning funds its real Solana signer and preserves roster lookahead", () => {
   const {
+    BatchOperatorSchedule,
     ClusterBuild,
     OutputStore,
-    DefaultBatchOperatorGroupCount,
+    MinimumOperatorsPerEpoch,
     WireOperatorProvisioningTool
   } = require("@wireio/cluster-tool")
   const scenario = new Scenario(),
@@ -407,15 +408,12 @@ test("replacement provisioning funds its real Solana signer and preserves roster
     funding.input.lamports,
     WireOperatorProvisioningTool.DefaultSolanaAirdropLamports
   )
-  Assert.equal(scenario.defaults.batchOpGroups, DefaultBatchOperatorGroupCount)
-  Assert.equal(
-    scenario.defaults.batchOperatorCount,
-    DefaultBatchOperatorGroupCount
-  )
-  Assert.ok(
-    scenario.defaults.batchOpGroups > 1,
-    "single-group current==next fallback cannot admit new membership safely"
-  )
+  // One group of one bootstrapped relay: the replacement's draw is announced one advance ahead,
+  // so the relay still on duty ships its roster to both outposts before it serves.
+  Assert.equal(scenario.defaults.batchOperatorCount, MinimumOperatorsPerEpoch)
+  Assert.deepEqual(BatchOperatorSchedule.resolve(scenario.defaults), {
+    operatorsPerEpoch: MinimumOperatorsPerEpoch
+  })
 })
 
 /** The planned scenario's step named `name`. */

@@ -47,7 +47,8 @@ function epochStateRow(
     current_batch_op_group: currentBatchOpGroup,
     batch_op_groups: batchOperatorGroups,
     is_paused: isPaused,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 
@@ -392,6 +393,16 @@ describe("Steps.contracts.sysio.epoch per-chain epochstate / epochcfg reads", ()
     expect(Steps.contracts.sysio.epoch.isSeated(rows[0], "opa")).toBe(true)
     expect(Steps.contracts.sysio.epoch.isSeated(rows[0], "opf")).toBe(true)
     expect(Steps.contracts.sysio.epoch.isSeated(rows[0], "opz")).toBe(false)
+  })
+
+  it("isSeated finds an account in the group a fixed schedule announced, before it takes duty", () => {
+    const fixed = {
+      ...epochStateRow(Ethereum, 7, 0, [["opa", "opb", "opc"]]),
+      next_group: ["opa", "opb", "opd"]
+    }
+    expect(Steps.contracts.sysio.epoch.isSeated(fixed, "opd")).toBe(true)
+    expect(Steps.contracts.sysio.epoch.isSeated(fixed, "opc")).toBe(true)
+    expect(Steps.contracts.sysio.epoch.isSeated(fixed, "ope")).toBe(false)
   })
 
   it("isSeated seats nobody on a chain without a schedule", () => {

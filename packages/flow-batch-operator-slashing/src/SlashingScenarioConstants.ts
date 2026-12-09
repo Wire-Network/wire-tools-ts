@@ -2,7 +2,6 @@ import { SlugName } from "@wireio/sdk-core"
 import {
   Constants,
   ManagedProcess,
-  MinBatchOperatorGroups,
   NodeopProcess,
   ProtocolTiming
 } from "@wireio/cluster-tool"
@@ -69,31 +68,28 @@ export namespace SlashingScenarioConstants {
   /** Group SIZE the dispute needs — three divergent deliveries, no majority. */
   export const DisputeOperatorCount = DisputeOperators.length
   /**
-   * Batch-operator groups per chain: the depot's floor. The advance after the
-   * dispute operators turn ACTIVE seats them as the window's new tail, and the
-   * advance after that makes them the contested chain's SOLE active group.
+   * Advances that put the dispute operators on duty once all three are ACTIVE:
+   * the one whose draw announces them as the contested chain's next group
+   * (`epochstate.next_group`), and the one after, which puts them on duty as its
+   * SOLE group.
    */
-  export const DisputeBatchOperatorGroupCount = MinBatchOperatorGroups
+  export const GroupSeatingAdvances = 2
   /**
-   * Bootstrapped batch operators provisioned by the harness — one window of
-   * {@link DisputeBatchOperatorGroupCount} groups of {@link DisputeOperators}.length,
-   * because the scenario states the group shape EXPLICITLY (`operatorsPerEpoch` +
-   * `batchOpGroups` in its `defaults`) and the bootstrap's
-   * `sysio.epoch::schbatchgps` asserts the ACTIVE pool can fill that shape:
-   * `operators_per_epoch x batch_op_groups` operators must exist when it runs. A
-   * smaller roster reverts the bootstrap with "not enough available batch
+   * Bootstrapped batch operators provisioned by the harness — one group of
+   * {@link DisputeOperators}.length on each chain, because the scenario states
+   * the group size EXPLICITLY (`operatorsPerEpoch` in its `defaults`) and the
+   * bootstrap's `sysio.epoch::schbatchgps` asserts the ACTIVE pool can fill it.
+   * A smaller roster reverts the bootstrap with "not enough available batch
    * operators for group assignment".
    *
-   * These bootstrapped operators leave the contested chain's window as it slides:
-   * each advance draws the new tail group from the chain's pool, non-bootstrapped
-   * first, so the advance after the flow flips the SBP-less dispute operators
-   * ACTIVE seats the three `dispop.*` (which serve only the contested chain) as
-   * the tail, and the advance after that brings them on duty, as
+   * Every advance draws the chain's group from its pool, non-bootstrapped first,
+   * so the advance after the flow flips the SBP-less dispute operators ACTIVE
+   * draws the three `dispop.*` (which serve only the contested chain) and
+   * announces them, and the advance after that puts them on duty, as
    * `SlashingScenario.plan` describes. The bootstrapped operators keep relaying the
    * contested chain until then, and the other chain for the whole run.
    */
-  export const BootstrapBatchOperatorCount =
-    DisputeOperatorCount * DisputeBatchOperatorGroupCount
+  export const BootstrapBatchOperatorCount = DisputeOperatorCount
   /**
    * Loosest VALID termination thresholds for the run. Termination CANNOT be
    * fully disabled — the depot contract (`sysio.opreg::setconfig`) caps
@@ -203,11 +199,11 @@ export namespace SlashingScenarioConstants {
    * Epochs budgeted, from the moment all three dispute operators are ACTIVE, for
    * the contested chain's advances to make them its sole active group: the
    * keep-due traffic the await gives it makes it due within one minimum of each
-   * epoch's start, so one advance seats them as the tail and the next, once the
-   * bootstrapped group ahead of them has relayed its epoch, brings them on duty;
-   * one more for the traffic's own landing.
+   * epoch's start, so one advance announces them and the next, once the
+   * bootstrapped group still on duty has relayed its epoch, puts them on duty
+   * ({@link GroupSeatingAdvances}); one more for the traffic's own landing.
    */
-  export const GroupEpochBudget = DisputeBatchOperatorGroupCount + 1
+  export const GroupEpochBudget = GroupSeatingAdvances + 1
   /** Epochs budgeted for the epoch index to settle (freeze) on the dispute-operators-owned epoch. */
   export const SettleEpochBudget = 6
   /**

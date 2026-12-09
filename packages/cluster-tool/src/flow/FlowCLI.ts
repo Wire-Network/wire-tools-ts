@@ -1,3 +1,4 @@
+import Assert from "node:assert"
 import Yargs, { type Argv } from "yargs"
 import {
   applyClusterBuildOptionsArgs,
@@ -5,6 +6,7 @@ import {
   mergeSignatureProviderSSM,
   toClusterBuildOptions
 } from "../cli/ClusterBuildOptionsArgs.js"
+import type { ClusterBuildOptions } from "../config/ClusterBuildOptions.js"
 import { ClusterManager } from "../cluster/ClusterManager.js"
 import { getLogger } from "../logging/Logger.js"
 import { ClusterBuildContext } from "../orchestration/ClusterBuildContext.js"
@@ -17,6 +19,28 @@ import {
 } from "./FlowScenario.js"
 
 const log = getLogger(__filename)
+
+/**
+ * Refuse a `--syndication-challenge-window-sec` that contradicts the scenario's
+ * pinned window: a flow's own `sysio.synd::setconfig` rows and approval budgets
+ * assume the pin, so an override would configure one window and wait on another.
+ *
+ * @param name - The flow's name (for the refusal message).
+ * @param defaults - The scenario's option defaults (the pin, when one is set).
+ * @param options - The argv-resolved options.
+ */
+function assertScenarioPinnedSyndicationChallengeWindow(
+  name: string,
+  defaults: ClusterBuildOptions,
+  options: ClusterBuildOptions
+): void {
+  const pinned = defaults.syndicationChallengeWindowSec,
+    requested = options.syndicationChallengeWindowSec
+  Assert.ok(
+    pinned == null || requested == null || requested === pinned,
+    `${name}: --syndication-challenge-window-sec is create-only — this flow pins ${pinned} s, got ${requested}`
+  )
+}
 
 /**
  * The runner for a `flow-*` executable — the SAME `cluster → phase → step →
@@ -80,8 +104,13 @@ export class FlowCLI<C extends ClusterBuildContext = ClusterBuildContext> {
           argv
         ),
         argv
-      ),
-      options =
+      )
+    assertScenarioPinnedSyndicationChallengeWindow(
+      this.scenario.name,
+      this.scenario.defaults,
+      resolved
+    )
+    const options =
         this.scenario.prepare != null
           ? await this.scenario.prepare(resolved)
           : resolved

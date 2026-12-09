@@ -5,13 +5,20 @@ import {
   SignatureProviderType
 } from "@wireio/cluster-tool-shared"
 import { Constants } from "@wireio/cluster-tool/Constants"
-import type { ClusterBuildOptions } from "@wireio/cluster-tool/config"
+import {
+  ClusterConfigProvider,
+  type ClusterBuildOptions
+} from "@wireio/cluster-tool/config"
 import { ClusterBuildDefaults } from "@wireio/cluster-tool/orchestration"
 import {
   fixtureResolveEnvironment,
   type ResolveEnvironment
 } from "../config/resolveEnvironmentFixture.js"
-import { collectPhaseNames } from "./clusterBuildFixture.js"
+import {
+  collectPhaseNames,
+  collectStepNames,
+  findPhase
+} from "./clusterBuildFixture.js"
 
 const mockSend = jest.fn()
 // An SSM cluster ADOPTS its genesis keys from their parameters during config
@@ -28,6 +35,14 @@ jest.mock("@aws-sdk/client-ssm", () => ({
   PutParameterCommand: jest
     .fn()
     .mockImplementation((input: unknown) => ({ kind: "PutParameter", input }))
+}))
+
+const mockKmsSend = jest.fn()
+// A KMS cluster's delegate keys are adopted or created by a reported step when the
+// build RUNS; composing it must never reach KMS.
+jest.mock("@aws-sdk/client-kms", () => ({
+  ...jest.requireActual("@aws-sdk/client-kms"),
+  KMSClient: jest.fn().mockImplementation(() => ({ send: mockKmsSend }))
 }))
 
 /** The captured command input — only the parameter id is read here. */
@@ -102,6 +117,60 @@ describe("ClusterBuildDefaults — SSM signature-provider key-publication gating
       }
     }
   }
+
+  /** {@link ssmOptions} with KMS settings for the outpost curves, naming the delegates' signers and admin. */
+  function kmsOptions(): ClusterBuildOptions {
+    const ssm = ssmOptions()
+    return {
+      ...ssm,
+      signatureProvider: {
+        ...ssm.signatureProvider,
+        kms: {
+          awsKeyAliasPattern: "alias/wire/{cluster}/{account}/{keyType}",
+          awsRegion: "us-east-1",
+          keyTypes: [KeyType.EM, KeyType.ED],
+          judgeSignerArn: "arn:aws:iam::123456789012:role/wire-judge-signer",
+          panicSignerArn: "arn:aws:iam::123456789012:role/wire-panic-signer",
+          delegateKeyAdminArn: "arn:aws:iam::123456789012:role/wire-governance-admin"
+        }
+      }
+    }
+  }
+
+  it("composes one delegate key step per unnamed delegate before the delegate accounts on a KMS cluster, calling KMS only when it runs", async () => {
+    mockKmsSend.mockReset()
+    const cluster = await ClusterBuildDefaults.create(kmsOptions()),
+      names = collectPhaseNames(cluster.children),
+      steps = collectStepNames(cluster.children)
+    expect(names.indexOf("DelegateKeys")).toBeGreaterThan(-1)
+    expect(names.indexOf("DelegateKeys")).toBeLessThan(names.indexOf("PanicAccount"))
+    expect(findPhase(cluster.children, "DelegateKeys").steps.map(step => step.input)).toEqual(
+      ClusterConfigProvider.custodiedDelegateAccounts(cluster.context.config).map(account => ({
+        kind: "KeySteps.AdoptOrCreateDelegateKeyInput",
+        account
+      }))
+    )
+    expect(steps.indexOf(`adopt-or-create-${Constants.PANIC_ACCOUNT}-key`)).toBeLessThan(
+      steps.indexOf("create-panic-account")
+    )
+    expect(steps.indexOf(`adopt-or-create-${Constants.JUDGE_ACCOUNT}-key`)).toBeLessThan(
+      steps.indexOf("create-judge-account")
+    )
+    expect(mockKmsSend).not.toHaveBeenCalled()
+  })
+
+  it("makes no KMS call for a launch configuration compose refuses", async () => {
+    mockKmsSend.mockReset()
+    await expect(
+      ClusterBuildDefaults.create({ ...kmsOptions(), terminateWindowMs: 1 })
+    ).rejects.toThrow(/terminate_window_ms 1/)
+    expect(mockKmsSend).not.toHaveBeenCalled()
+  })
+
+  it("composes no delegate key step on an SSM cluster without KMS settings", async () => {
+    const cluster = await ClusterBuildDefaults.create(ssmOptions())
+    expect(collectPhaseNames(cluster.children)).not.toContain("DelegateKeys")
+  })
 
   it("omits both publish phases under the default KEY provider", async () => {
     const cluster = await ClusterBuildDefaults.create(baseOptions())

@@ -76,10 +76,13 @@ export interface ClusterBuildOptions {
    * after the consensus genesis advance.
    */
   economicStartTime?: string
+  /**
+   * `sysio.synd::setconfig.window_sec` of every shadow pair — the syndication challenge
+   * window, seconds. Flows pin `ProtocolTiming.SyndicationChallengeWindowSec`.
+   */
+  syndicationChallengeWindowSec?: number
   /** `operators_per_epoch` (batch-op group SIZE) — omit to derive from `batchOperatorCount`. */
   operatorsPerEpoch?: number
-  /** `batch_op_groups` (group COUNT) — omit to derive from `batchOperatorCount`. */
-  batchOpGroups?: number
   /** `epoch_retention_envelope_log_count` — omit for the bootstrap default. */
   epochRetentionEnvelopeLogCount?: number
   warmupEpochs?: number
@@ -184,15 +187,21 @@ export interface ClusterBuildOptions {
   /**
    * The public key on `bond.judge`'s `owner` and `active` (`--judge-public-key`): whoever
    * holds it can rule any `sysio.bond` request, and keeps that reach after `sysio` is handed
-   * to governance. When omitted the judge takes the cluster's initial key. REQUIRED with
-   * `externalOutpostConfig`, where the development key is refused.
+   * to governance. When omitted, a cluster with `signatureProvider.kms` adopts or creates
+   * the judge's K1 key in KMS, signed only by `signatureProvider.kms.judgeSignerArn` and
+   * administered only by `delegateKeyAdminArn`; any other takes the cluster's initial key.
+   * REQUIRED with `externalOutpostConfig` without KMS (with KMS, the signer and admin ARNs
+   * are), and never the development key there.
    */
   judgePublicKey?: string
   /**
    * The public key on `andon.panic`'s `owner` and `active` (`--panic-public-key`): whoever
    * holds it can pull and clear the depot emergency stop, and keeps that reach after `sysio`
-   * is handed to governance. When omitted the panic account takes the cluster's initial key.
-   * REQUIRED with `externalOutpostConfig`, where the development key is refused.
+   * is handed to governance. When omitted, a cluster with `signatureProvider.kms` adopts
+   * or creates the panic account's K1 key in KMS, signed only by
+   * `signatureProvider.kms.panicSignerArn` and administered only by `delegateKeyAdminArn`;
+   * any other takes the cluster's initial key. REQUIRED with `externalOutpostConfig` without
+   * KMS (with KMS, the signer and admin ARNs are), and never the development key there.
    */
   panicPublicKey?: string
   // launch-data (LCO) import

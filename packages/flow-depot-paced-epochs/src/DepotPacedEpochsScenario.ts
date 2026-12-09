@@ -1,3 +1,5 @@
+import { SlugName } from "@wireio/sdk-core"
+
 import {
   OutpostChainCodename,
   OutpostChainCodenames
@@ -28,25 +30,27 @@ const { Actor } = Report
 
 /**
  * Each outpost chain's epochs are paced by the depot. Ethereum runs at a 60 s minimum and Solana at
- * 30 s, each with its default traffic wait and late window (half its minimum), nine bootstrapped
- * batch operators in three groups of three on each chain and the economic clock at 120 s. Three
+ * 30 s, each with its default traffic wait and late window (half its minimum), three bootstrapped
+ * batch operators in one group of three on each chain and the economic clock at 120 s. Three
  * phase groups each show their rules once, so a failure names its phase:
  *
  * 1. **IdleChainsStay** — with no traffic, over at least three of the longest minimum, no chain
  *    advances, takes traffic or ships an envelope and no outpost's inbound cursor moves, while the
  *    economic clock keeps opening epochs.
  * 2. **TrafficMakesDue** — a burst of three Ethereum syndications, reported as the outpost's
- *    backlog by a strict majority of the group on duty or of the next group, makes Ethereum due at
+ *    backlog by a strict majority of the group on duty or of the group it announced, makes Ethereum due at
  *    the later of its epoch start plus its minimum and its oldest message plus its traffic wait;
  *    Ethereum advances then, once, all three syndications land in that one depot inbound epoch,
  *    and Solana does not move. A desyndication to Solana, queued on the depot, then makes Solana
  *    due the same way, and it advances no sooner than that while Ethereum does not move.
- * 3. **MajorityAndLateDelivery** — with one member of Ethereum's next group stopped, the depot
- *    decides that epoch at its second delivery, two of three seats; restarted once the next epoch
- *    opens, the member delivers the epoch late, inside its late window, and the books, which close
- *    once that window has passed with no advance, credit its delivery. Two of the three seats of
- *    the group after it are held stopped meanwhile, so the outpost cannot emit the next epoch over
- *    the envelope the member reads late.
+ * 3. **MajorityAndLateDelivery** — with one member of Ethereum's group stopped before its epoch
+ *    opens, the depot decides that epoch at its second delivery, two of three seats, and Ethereum,
+ *    idle, stays in it. The group's other two seats are then held stopped, so no strict majority
+ *    can relay the next epoch to the outpost, which cannot emit it over the envelope the member
+ *    reads late. Given traffic, Ethereum falls due and the flow pushes the advance's `chkcons`;
+ *    restarted once the next epoch opens, the member delivers its epoch late, inside the late
+ *    window, and the books, which its own relay closes once that window has passed with no advance,
+ *    credit its delivery. The held seats are then relaunched.
  */
 export class DepotPacedEpochsScenario extends FlowScenario {
   readonly name = "flow-depot-paced-epochs"
@@ -57,6 +61,7 @@ export class DepotPacedEpochsScenario extends FlowScenario {
   override readonly defaults: ClusterBuildOptions = {
     outpostEpochDurationSec: Constants.OutpostEpochDurationSec,
     economicEpochDurationSec: Constants.EconomicEpochDurationSec,
+    syndicationChallengeWindowSec: ProtocolTiming.SyndicationChallengeWindowSec,
     batchOperatorCount: Constants.BatchOperatorCount,
     // The imported LIQSOL is what the redeemer desyndicates: the depot-queued traffic to Solana.
     enableMockSyndicationImport: true
@@ -243,7 +248,7 @@ export class DepotPacedEpochsScenario extends FlowScenario {
       DepotPacedEpochsSteps.planVerifyBacklogReports(
         Actor.BatchOperator,
         "ethereum-backlog-reported",
-        "a strict majority of the group on duty or the next group reported the outpost's backlog, dated by its " +
+        "a strict majority of the group on duty or the group it announced reported the outpost's backlog, dated by its " +
           "oldest message",
         {},
         ethereum
@@ -322,9 +327,11 @@ export class DepotPacedEpochsScenario extends FlowScenario {
 
   /**
    * Phase group 3: a strict majority decides at once, and a late delivery in the window is credited.
-   * A strict majority of the group on duty after the member's epoch is held stopped from the
-   * member's stop until the books credit it, so the outpost cannot emit that next epoch over the
-   * envelope the member delivers late.
+   * The chain runs one group, so its seats other than the member's are held stopped from the
+   * decision of the member's epoch, while the idle chain holds it, until the books credit the
+   * member: no strict majority can relay the epoch after it to the outpost, which cannot emit that
+   * epoch over the envelope the member delivers late. With every relay of the group down, the flow
+   * gives Ethereum traffic and pushes the advance's `chkcons` itself.
    */
   private planMajorityAndLateDelivery(cluster: ClusterBuild): void {
     const { config } = cluster.context,
@@ -333,11 +340,11 @@ export class DepotPacedEpochsScenario extends FlowScenario {
       [member] = NodeConfig.batchOperatorNodes(config),
       label = member.batchOperatorLabel,
       { operatorsPerEpoch } = BatchOperatorSchedule.resolve(config),
-      heldSeats = DepotPacedEpochsSteps.strictMajorityOf(operatorsPerEpoch),
+      heldSeats = DepotPacedEpochsSteps.heldSeatCount(operatorsPerEpoch),
       group = ClusterBuildPhaseGroup.create(
         cluster,
         "MajorityAndLateDelivery",
-        `With one member of ${chain}'s next group stopped, two of three seats decide the epoch at once; ` +
+        `With one member of ${chain}'s group stopped, two of three seats decide the epoch at once; ` +
           "the member, restarted inside the late window, is credited"
       )
 
@@ -350,7 +357,7 @@ export class DepotPacedEpochsScenario extends FlowScenario {
         Actor.Sysio,
         "member-next-on-duty",
         `kept due, ${chain} comes to a decided epoch whose next group seats ${label}, its advance a relay stop ` +
-          "away; record that group and the group after it",
+          "away; record that group and its other seats",
         ProtocolTiming.pollStepOptions(
           ProtocolTiming.effectiveEpochsMs(minimumSec, Constants.NextOnDutyBudgetEpochs)
         ),
@@ -368,30 +375,22 @@ export class DepotPacedEpochsScenario extends FlowScenario {
 
     ClusterBuildPhase.create(
       group,
-      "HoldFollowingGroup",
-      `Stop ${heldSeats} of the ${operatorsPerEpoch} seats of the ${chain} group on duty after ${label}'s epoch, ` +
-        `so the outpost cannot emit that next epoch over the envelope ${label} delivers late`
-    ).push(
-      ...Array.from({ length: heldSeats }, (_, seat) =>
-        DepotPacedEpochsSteps.planHoldFollowingSeat(
-          Actor.BatchOperator,
-          `hold-following-seat-${seat + 1}`,
-          `stop and reap the relay in seat ${seat + 1} of the group after ${label}'s, retaining its data`,
-          SyndicationScenario.VerifyOptions,
-          seat
-        )
-      )
-    )
-
-    ClusterBuildPhase.create(
-      group,
       "MajorityDecides",
-      "Kept due, the member's epoch is decided by two of its three seats at the second delivery"
+      "The member's epoch opens and is decided by two of its three seats at the second delivery; Ethereum, idle, stays in it"
     ).push(
+      DepotPacedEpochsSteps.planAwaitDutyEpochOpened(
+        Actor.Sysio,
+        "member-epoch-opens",
+        `kept due, ${chain} opens the epoch ${label} is on duty for, with no traffic`,
+        ProtocolTiming.pollStepOptions(
+          ProtocolTiming.effectiveEpochsMs(minimumSec, Constants.DutyEpochBudgetEpochs)
+        ),
+        chain
+      ),
       DepotPacedEpochsSteps.planAwaitMajorityDecision(
         Actor.BatchOperator,
         "majority-decides",
-        `the depot accepts the ${chain} epoch at its second delivery, ${label} absent`,
+        `the depot accepts the ${chain} epoch at its second delivery, ${label} absent, and ${chain} stays in it idle`,
         ProtocolTiming.pollStepOptions(
           ProtocolTiming.effectiveEpochsMs(minimumSec, Constants.MajorityBudgetEpochs)
         ),
@@ -402,14 +401,47 @@ export class DepotPacedEpochsScenario extends FlowScenario {
 
     ClusterBuildPhase.create(
       group,
-      "LateDeliveryCredited",
-      "Restarted once the next epoch opens, the member delivers its epoch inside the late window, " +
-        "and the books, closed once the window has passed with no advance, credit it"
+      "HoldGroup",
+      `Stop the ${heldSeats} other seats of the ${chain} group, so no strict majority relays the next epoch ` +
+        `and the outpost cannot emit it over the envelope ${label} delivers late`
     ).push(
+      ...Array.from({ length: heldSeats }, (_, seat) =>
+        DepotPacedEpochsSteps.planHoldSeat(
+          Actor.BatchOperator,
+          `hold-seat-${seat + 1}`,
+          `stop and reap the relay in held seat ${seat + 1} of the group, retaining its data`,
+          SyndicationScenario.VerifyOptions,
+          seat
+        )
+      )
+    )
+
+    ClusterBuildPhase.create(
+      group,
+      "LateDeliveryCredited",
+      "Given traffic, the next epoch opens on the flow's chkcons; restarted then, the member delivers its epoch " +
+        "inside the late window, and the books, closed once the window has passed with no advance, credit it"
+    ).push(
+      DepotPacedEpochsSteps.planAwaitDutyEpochDue(
+        Actor.Sysio,
+        "member-epoch-due",
+        `kept due, the decided ${chain} epoch falls due while every relay of its group is down`,
+        ProtocolTiming.pollStepOptions(
+          ProtocolTiming.effectiveEpochsMs(minimumSec, Constants.DutyEpochDueBudgetEpochs)
+        ),
+        chain
+      ),
+      Steps.contracts.sysio.msgch.planChkcons(
+        Actor.Sysio,
+        "advance-next-epoch",
+        `push sysio.msgch::chkcons, which advances the due ${chain} chain into the epoch after the member's`,
+        {},
+        { chain_code: SlugName.from(chain) }
+      ),
       DepotPacedEpochsSteps.planAwaitNextEpochOpened(
         Actor.Sysio,
         "next-epoch-opens",
-        `kept due, the ${chain} epoch after the member's opens, which opens its late window`,
+        `the ${chain} epoch after the member's opens, which opens its late window`,
         ProtocolTiming.pollStepOptions(
           ProtocolTiming.effectiveEpochsMs(minimumSec, Constants.NextEpochBudgetEpochs)
         ),
@@ -435,8 +467,8 @@ export class DepotPacedEpochsScenario extends FlowScenario {
       DepotPacedEpochsSteps.planAwaitDeliveryCredited(
         Actor.Sysio,
         "books-credit-member",
-        `once the late window has passed, chkcons from the next group's running seat closes the epoch's ` +
-          `books with no advance, recording ${label}'s delivery, not a miss`,
+        `once the late window has passed, ${label}'s own chkcons closes the epoch's books with no advance, ` +
+          `recording ${label}'s delivery, not a miss`,
         ProtocolTiming.pollStepOptions(
           ProtocolTiming.effectiveEpochsMs(minimumSec, Constants.BooksClosingBudgetEpochs)
         ),
@@ -447,14 +479,14 @@ export class DepotPacedEpochsScenario extends FlowScenario {
 
     ClusterBuildPhase.create(
       group,
-      "ReleaseFollowingGroup",
-      `Relaunch the held seats of the ${chain} group on duty after ${label}'s epoch once the books credit ${label}`
+      "ReleaseGroup",
+      `Relaunch the held seats of the ${chain} group once the books credit ${label}`
     ).push(
       ...Array.from({ length: heldSeats }, (_, seat) =>
-        DepotPacedEpochsSteps.planReleaseFollowingSeat(
+        DepotPacedEpochsSteps.planReleaseSeat(
           Actor.BatchOperator,
-          `release-following-seat-${seat + 1}`,
-          `relaunch the relay in seat ${seat + 1} of the group after ${label}'s with its retained data and keys`,
+          `release-seat-${seat + 1}`,
+          `relaunch the relay in held seat ${seat + 1} of the group with its retained data and keys`,
           SyndicationScenario.VerifyOptions,
           seat
         )

@@ -72,7 +72,8 @@ function epochState(
     current_batch_op_group: 0,
     batch_op_groups: [],
     is_paused: isPaused,
-    previous_group: []
+    previous_group: [],
+    next_group: []
   }
 }
 
@@ -529,6 +530,57 @@ describe("EpochAdvanceSteps", () => {
           )
         ).rejects.toThrow("Timed out waiting for: the never-arriving intake")
       )
+    })
+
+    it("hands the predicate and the read the snapshot the pump decides on", async () => {
+      const snapshot = states({ [ETHEREUM]: epochState(ETHEREUM, 3, Due) }),
+        stateRead = serveStates(snapshot)
+      stubNotetraffic()
+      const predicate = jest
+          .fn<Promise<boolean>, [PerOutpostChain<SysioContracts.SysioEpochEpochStateType>]>()
+          .mockResolvedValue(true),
+        read = jest
+          .fn<Promise<string>, [PerOutpostChain<SysioContracts.SysioEpochEpochStateType>]>()
+          .mockResolvedValue("row")
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.pollUntilKeepingDue(context(), [ETHEREUM], "snapshot", predicate, 1_000, 100, signal)
+        ).resolves.toBeUndefined()
+      )
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.pollForKeepingDue(context(), [ETHEREUM], "snapshot", read, 1_000, 100, signal)
+        ).resolves.toBe("row")
+      )
+      expect(stateRead).toHaveBeenCalledTimes(2)
+      expect(predicate.mock.calls[0][0]).toBe(snapshot)
+      expect(read.mock.calls[0][0]).toBe(snapshot)
+    })
+
+    it("hands the predicate and the read no snapshot when its read failed, and pumps nothing", async () => {
+      serveStates(new Error("rpc down"))
+      const notetraffic = stubNotetraffic(),
+        predicate = jest
+          .fn<Promise<boolean>, [PerOutpostChain<SysioContracts.SysioEpochEpochStateType>]>()
+          .mockResolvedValueOnce(false)
+          .mockResolvedValue(true),
+        read = jest
+          .fn<Promise<string>, [PerOutpostChain<SysioContracts.SysioEpochEpochStateType>]>()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValue("row")
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.pollUntilKeepingDue(context(), [ETHEREUM], "no snapshot", predicate, 10_000, 100, signal)
+        ).resolves.toBeUndefined()
+      )
+      await underFakeTimers(
+        expect(
+          Steps.epochAdvance.pollForKeepingDue(context(), [ETHEREUM], "no snapshot", read, 10_000, 100, signal)
+        ).resolves.toBe("row")
+      )
+      expect(predicate.mock.calls.map(([snapshot]) => snapshot)).toEqual([null, null])
+      expect(read.mock.calls.map(([snapshot]) => snapshot)).toEqual([null, null])
+      expect(notetraffic).not.toHaveBeenCalled()
     })
 
     it("pollForKeepingDue returns the first value and pumps only while there is none", async () => {
