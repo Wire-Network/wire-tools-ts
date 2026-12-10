@@ -87,6 +87,15 @@ export namespace EthereumProvider {
   export const ServerErrorCode = "SERVER_ERROR"
   /** ethers' code for a request that timed out. */
   export const TimeoutCode = "TIMEOUT"
+  /** ethers' code for a method the node does not have. */
+  export const UnsupportedOperationCode = "UNSUPPORTED_OPERATION"
+  /** The JSON-RPC codes of a method the node does not have: "method not found" and "method not supported". */
+  export const UnsupportedMethodCodes: readonly number[] = [-32_601, -32_004]
+  /** How nodes word that they do not have a method, or do not offer it. */
+  export const UnsupportedMethodPattern =
+    /\b(?:method|[a-z]+_[a-z]+)\b.*\b(?:does not exist|not (?:found|supported|available|allowed|enabled|whitelisted))|\bunsupported method\b/i
+  /** The HTTP statuses that refuse a request. */
+  export const ClientErrorStatuses = { first: 400, last: 499 } as const
   /** The most characters of a failed response's body an error shows. */
   export const MaxBodyLength = 200
   /** What replaces a part of the URL found in a response's body. */
@@ -118,11 +127,102 @@ export namespace EthereumProvider {
     return match(error)
       .when(
         candidate => ethers.isError(candidate, ServerErrorCode),
-        candidate => HttpError.isTransientStatus(Number.parseInt(String((candidate as ethers.ServerError).info?.responseStatus)))
+        candidate => HttpError.isTransientStatus(statusOf(candidate as ethers.ServerError))
       )
       .when(candidate => ethers.isError(candidate, TimeoutCode), () => true)
       .with({ code: P.string }, ({ code }) => Object.values<string>(ConnectionFailure).includes(code))
       .otherwise(() => false)
+  }
+
+  /**
+   * Whether a request failed because the node does not have the method, or
+   * does not offer it to this caller, so it will never answer it: as opposed
+   * to a failure of this one request.
+   *
+   * @param error - The failure.
+   * @returns `true` when the method is not available.
+   */
+  export function isUnsupportedMethod(error: unknown): boolean {
+    return match(error)
+      .when(candidate => ethers.isError(candidate, UnsupportedOperationCode), () => true)
+      .when(
+        candidate => ethers.isError(candidate, ServerErrorCode),
+        candidate => {
+          const status = statusOf(candidate as ethers.ServerError)
+          return status >= ClientErrorStatuses.first && status <= ClientErrorStatuses.last && !HttpError.isTransientStatus(status)
+        }
+      )
+      .with({ error: { code: P.number, message: P.string } }, ({ error: { code, message } }) => isUnsupportedAnswer(code, message))
+      .with({ message: P.string }, ({ message }) => isUnsupportedAnswer(undefined, message))
+      .otherwise(() => false)
+  }
+
+  /**
+   * A block the chain is known to have. Behind a public endpoint several nodes
+   * answer, and one of them may not have the newest block yet: the block is
+   * asked for again until one has it.
+   *
+   * @param provider - Reads the block.
+   * @param block - The block's number or tag.
+   * @param prefetchTransactions - Whether to read its transactions too.
+   * @param options - The tries and the wait between them.
+   * @returns The block.
+   * @throws When the node still has no such block after the last try.
+   */
+  export async function awaitBlock(
+    provider: ethers.Provider,
+    block: ethers.BlockTag,
+    prefetchTransactions = false,
+    options: EthereumRetryOptions = {}
+  ): Promise<ethers.Block> {
+    return awaitPresent(`block ${block}`, () => provider.getBlock(block, prefetchTransactions), options)
+  }
+
+  /**
+   * The receipt of a transaction known to be mined, asked for again (as
+   * {@link awaitBlock} is) until a node has it.
+   *
+   * @param provider - Reads the receipt.
+   * @param hash - The transaction's hash.
+   * @param options - The tries and the wait between them.
+   * @returns The receipt.
+   * @throws When the node still has no such receipt after the last try.
+   */
+  export async function awaitReceipt(
+    provider: ethers.Provider,
+    hash: string,
+    options: EthereumRetryOptions = {}
+  ): Promise<ethers.TransactionReceipt> {
+    return awaitPresent(`receipt of transaction ${hash}`, () => provider.getTransactionReceipt(hash), options)
+  }
+
+  /** What a read answers once it answers something; only its absence is tried again. */
+  async function awaitPresent<T>(name: string, read: () => Promise<T>, options: EthereumRetryOptions): Promise<T> {
+    const { transientAttempts = DefaultTransientAttempts, transientDelayMs = DefaultTransientDelayMs } = options,
+      missing = new Error(`the node has no ${name}`)
+    return retry(
+      async () => {
+        const found = await read()
+        if (found == null) throw missing
+        return found
+      },
+      {
+        maxAttempts: transientAttempts,
+        delayMs: transientDelayMs,
+        label: `[explorer] reading ${name}`,
+        checkResult: error => error !== missing
+      }
+    )
+  }
+
+  /** Whether a JSON-RPC error says the node does not have the method. */
+  function isUnsupportedAnswer(code: number, message: string): boolean {
+    return UnsupportedMethodCodes.includes(code) || UnsupportedMethodPattern.test(message)
+  }
+
+  /** The HTTP status of a failed response; `NaN` when it names none. */
+  function statusOf(error: ethers.ServerError): number {
+    return Number.parseInt(String(error.info?.responseStatus))
   }
 
   /**

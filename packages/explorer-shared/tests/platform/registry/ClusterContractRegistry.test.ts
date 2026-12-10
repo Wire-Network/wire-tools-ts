@@ -60,9 +60,9 @@ describe("ClusterContractRegistry", () => {
     const { clusterPath, bind } = fixture.config
     await expect(ClusterContractRegistry.createFromConfig(fixture.config)).rejects.toThrow(
       `cluster ${clusterPath} is not running: no node answers (` +
-        `EVM ${toURL(bind.anvil.port, Localhost)}, ` +
-        `SVM ${toURL(bind.solana.ports.http, Localhost)}, ` +
-        `WIRE ${toURL(bind.nodeop.ports.producers[0].http, Localhost)})`
+        `EVM ${Localhost}:${bind.anvil.port}, ` +
+        `SVM ${Localhost}:${bind.solana.ports.http}, ` +
+        `WIRE ${Localhost}:${bind.nodeop.ports.producers[0].http})`
     )
     expect(getStorage).not.toHaveBeenCalled()
     expect(links).not.toHaveBeenCalled()
@@ -83,14 +83,14 @@ describe("ClusterContractRegistry", () => {
     expect(partial.interfaces.addressBook.label(ChainKind.EVM, operator.address)).toBeUndefined()
     expect(partial.assertEndpoint(ChainKind.SVM)).toBe(toURL(fixture.config.bind.solana.ports.http, Localhost))
     expect(() => partial.assertEndpoint(ChainKind.EVM)).toThrow(
-      `the cluster's EVM node (${toURL(fixture.config.bind.anvil.port, Localhost)}) does not answer`
+      `the cluster's EVM node (${Localhost}:${fixture.config.bind.anvil.port}) does not answer`
     )
     expect(() => partial.assertEndpoint(ChainKind.WIRE)).toThrow("the cluster's WIRE node")
   })
 
-  it("describes a chain's node by its chain and endpoint", () => {
-    expect(ClusterContractRegistry.describeNode(ChainKind.SVM, "http://validator")).toBe(
-      "the cluster's SVM node (http://validator)"
+  it("describes a chain's node by its chain and host, without an external node's access key", () => {
+    expect(ClusterContractRegistry.describeNode(ChainKind.SVM, "https://user:pass@validator.example/v2/secret")).toBe(
+      "the cluster's SVM node (validator.example)"
     )
   })
 

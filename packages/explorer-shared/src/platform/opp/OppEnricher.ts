@@ -1,8 +1,9 @@
 import Assert from "node:assert"
 
 import { Either } from "@3fv/prelude-ts"
-import { AttestationType } from "@wireio/opp-typescript-models"
-import { SysioContracts } from "@wireio/sdk-core"
+import { OutpostChainCodename, OutpostChainCodenames, type PerOutpostChain } from "@wireio/cluster-tool-shared"
+import { AttestationType, ChainKind } from "@wireio/opp-typescript-models"
+import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { getLogger, getValue } from "@wireio/shared"
 import { identity } from "lodash"
 import { match, P } from "ts-pattern"
@@ -30,6 +31,13 @@ const log = getLogger(__filename)
 export namespace OppEnricher {
   /** Hex digits, optionally `0x`-prefixed: how byte arguments arrive on every chain. */
   export const HexPattern = /^(0x)?((?:[0-9a-f]{2})*)$/i
+
+  /** The chain each outpost chain's codename stands for. */
+  export const OutpostChainKinds: Readonly<PerOutpostChain<ChainKind>> = {
+    [OutpostChainCodename.ETHEREUM]: ChainKind.EVM,
+    [OutpostChainCodename.SOLANA]: ChainKind.SVM
+  }
+
   /** A decimal integer spelled as text. */
   export const DecimalPattern = /^\d+$/
 
@@ -183,5 +191,19 @@ export namespace OppEnricher {
       .otherwise(() => undefined)
     Assert.ok(type != null && AttestationType[type] != null, `not an attestation type: ${String(value)}`)
     return type as AttestationType
+  }
+
+  /**
+   * A `sysio.chains` code as the chain it stands for.
+   *
+   * @param value - The code argument's decoded value, a packed number.
+   * @returns The chain; `undefined` for any other value.
+   */
+  export function outpostChainOf(value: DecodedValue): ChainKind {
+    const code = match(value as unknown)
+      .with(P.union(P.number, P.bigint), Number)
+      .with(P.string.regex(DecimalPattern), Number)
+      .otherwise(() => undefined)
+    return OutpostChainKinds[OutpostChainCodenames.find(codename => SlugName.from(codename) === code)]
   }
 }

@@ -2,6 +2,7 @@ import {
   CallKind,
   OppEnricher,
   OppPayloadKind,
+  OppPayloadPassage,
   OppPayloadRule,
   OppValue,
   TransactionStatus,
@@ -9,7 +10,9 @@ import {
   type DecodedCall,
   type DecodedTransaction
 } from "@wireio/explorer-shared"
+import { OutpostChainCodename } from "@wireio/cluster-tool-shared"
 import { AttestationType, ChainKind, Envelope, Message, SyndicateLIQ } from "@wireio/opp-typescript-models"
+import { SlugName } from "@wireio/sdk-core"
 
 import { createEnvelope, createMessage, createSyndication, toHex } from "./oppFixtures.js"
 
@@ -130,7 +133,7 @@ describe("OppEnricher", () => {
   })
 
   it("takes its rules as a parameter", () => {
-    const rules = [{ chain: ChainKind.EVM, member: "custom", argument: "blob", kind: OppPayloadKind.envelope }],
+    const rules = [{ chain: ChainKind.EVM, member: "custom", argument: "blob", kind: OppPayloadKind.envelope, passage: OppPayloadPassage.arrived }],
       [call] = OppEnricher.enrich(createTransaction(ChainKind.EVM, [createCall("custom", [bytesArgument("blob", EnvelopeHex)])]), rules).calls
     expect(call.arguments[0].enrichment?.kind).toBe(OppValue.EnvelopeKind)
   })
@@ -176,6 +179,22 @@ describe("OppEnricher", () => {
     it("throws for anything else", () => {
       expect(() => OppEnricher.bytesOf("0xabc")).toThrow("not a hex byte string")
       expect(() => OppEnricher.bytesOf(5n)).toThrow("not a hex byte string")
+    })
+  })
+
+  describe("outpostChainOf", () => {
+    it("reads an outpost chain's packed code, as a number or as decimal text", () => {
+      const ethereum = SlugName.from(OutpostChainCodename.ETHEREUM),
+        solana = SlugName.from(OutpostChainCodename.SOLANA)
+      expect(OppEnricher.outpostChainOf(ethereum)).toBe(ChainKind.EVM)
+      expect(OppEnricher.outpostChainOf(BigInt(ethereum))).toBe(ChainKind.EVM)
+      expect(OppEnricher.outpostChainOf(String(solana))).toBe(ChainKind.SVM)
+    })
+
+    it("knows no chain for any other value", () => {
+      expect(OppEnricher.outpostChainOf(SlugName.from("OTHER"))).toBeUndefined()
+      expect(OppEnricher.outpostChainOf(OutpostChainCodename.ETHEREUM)).toBeUndefined()
+      expect(OppEnricher.outpostChainOf(undefined)).toBeUndefined()
     })
   })
 

@@ -382,15 +382,16 @@ const NegativeTestRevertPattern =
  * line directly followed by `Error: Execution error: execution reverted: …`.
  * A call changes no state — the deployer's probes during bootstrap, an
  * explorer reading every view of a contract (`wex inspect`) — so its revert
- * cannot stop OPP circulation: NOISE, never FATAL. Only the line directly
- * after an `EthCall` request qualifies: a reverted write (`EstimateGas`, a sent
- * transaction) and every plugin-tagged revert stay FATAL, and a freeze refusal
- * keeps its own class (FATAL unless --expect-freeze).
+ * cannot stop OPP circulation: NOISE, never FATAL. Only anvil's own line
+ * directly after an `EthCall` request qualifies: a reverted write
+ * (`EstimateGas`, a sent transaction) and every plugin-tagged revert stay
+ * FATAL, whatever line they follow, and a freeze refusal keeps its own class
+ * (FATAL unless --expect-freeze).
  */
 const ReadCallRequestPattern = String.raw`Request: EthCall\(`
 
-/** The failure line of a reverted read, from its revert reason on (what the NOISE tail quotes). */
-const ReadCallRevertPattern = "execution reverted.*"
+/** anvil's failure line of a reverted read; group 1 is its revert reason (what the NOISE tail quotes). */
+const ReadCallRevertPattern = String.raw`^\s*Error: Execution error: (execution reverted.*)`
 
 /** Exact freeze/recovery reasons, including raw Ethereum selectors. Longer
  * hex codes and containing identifiers do not match. These are only noise
@@ -1643,7 +1644,7 @@ export async function probeAggregateLog(clusterLogFile, expectFreeze = false) {
     const freeze = line.match(FreezeRefusalPattern)
     if (readCallRevert != null && freeze == null) {
       result.noiseCount++
-      result.noiseTail = quotableLine(readCallRevert[0]).slice(0, NoiseTailMaxLength)
+      result.noiseTail = quotableLine(readCallRevert[1]).slice(0, NoiseTailMaxLength)
       continue
     }
     const residual = expectFreeze ? line.replace(FreezeFailurePattern, "") : line

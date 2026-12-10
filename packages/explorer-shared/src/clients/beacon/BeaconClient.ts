@@ -180,6 +180,7 @@ export class BeaconClient {
 
   /** One node's response, retried after a transient failure. */
   private async requestNode<T>(node: BeaconClient.Node, path: string): Promise<T> {
+    NetworkEndpoint.assertFetchable(node.url)
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(`${node.url.replace(BeaconClient.TrailingSlash, "")}${path}`, {

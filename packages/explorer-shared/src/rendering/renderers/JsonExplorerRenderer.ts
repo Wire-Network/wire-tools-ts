@@ -15,9 +15,12 @@ import type {
   StakingValidatorDetail
 } from "../../model/index.js"
 import type { LiqEthCapture } from "../../staking/index.js"
-import { jsonUtils } from "../../utils/index.js"
+import { jsonUtils, textUtils } from "../../utils/index.js"
 import { OutputFormat } from "../OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig } from "../RenderOptions.js"
+
+/** The {@link textUtils.ControlCharacters} `JSON.stringify` does not escape: all but the first 32. */
+const UnescapedControlCharacters = /[\x7f-\x9f\p{Bidi_Control}]/gu
 
 /**
  * JSON: every value as the model holds it, bigints as decimal strings, times as
@@ -114,7 +117,14 @@ function namedTransaction(transaction: DecodedTransaction): object {
   return { ...transaction, chain: ChainKind[transaction.chain] }
 }
 
-/** A value as JSON, pretty or on one line. */
+/**
+ * A value as JSON, pretty or on one line. `JSON.stringify` leaves some of the
+ * characters a terminal obeys as they are; they are escaped here, which keeps
+ * the value the JSON spells.
+ */
 function stringify(value: object, config: RenderConfig): string {
-  return JSON.stringify(value, jsonUtils.bigintReplacer, config.pretty ? jsonUtils.PrettyIndent : undefined)
+  return JSON.stringify(value, jsonUtils.bigintReplacer, config.pretty ? jsonUtils.PrettyIndent : undefined).replace(
+    UnescapedControlCharacters,
+    textUtils.escapeCode
+  )
 }

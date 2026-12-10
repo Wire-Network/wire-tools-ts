@@ -81,4 +81,20 @@ export namespace NetworkEndpoint {
   export function describeUrl(url: string): string {
     return URL.canParse(url) ? new URL(url).host : InvalidUrlDescription
   }
+
+  /**
+   * Assert that a URL is one `fetch` takes. It refuses one that does not parse
+   * or that holds a user or a password, with an error that quotes the whole
+   * URL; this one shows no more than its host.
+   *
+   * @param url - The URL.
+   * @throws When `fetch` would refuse it.
+   */
+  export function assertFetchable(url: string): void {
+    if (!URL.canParse(url)) throw new Error(`${InvalidUrlDescription}: it cannot be dialled`)
+    const { username, password } = new URL(url)
+    if (username.length + password.length > 0) {
+      throw new Error(`${describeUrl(url)}: its URL holds a user or a password, which an HTTP request cannot carry`)
+    }
+  }
 }

@@ -208,6 +208,19 @@ describe("ExplorerRenderer", () => {
       expect(ExplorerRenderer.transaction(OutputFormat.text, createTransaction(), { fullValues: true })).toContain(LongHex)
     })
 
+    it("escapes the control characters of chain data, so it cannot forge what a terminal shows, colours on or off", () => {
+      const transaction = createTransaction()
+      transaction.calls = [createCall({ arguments: [{ name: "memo\x1b[1m", type: "string", value: "paid\x1b[2K\r\nWIRE forged\u202e" }] })]
+      ;[true, false].forEach(color => {
+        const text = stripVTControlCharacters(ExplorerRenderer.transaction(OutputFormat.text, transaction, { color }))
+        expect(text).toContain("memo\\u001b[1m")
+        expect(text).toContain("paid\\u001b[2K\\r\\nWIRE forged\\u202e")
+        expect(text).not.toMatch(/[^\P{Cc}\n]|\p{Bidi_Control}/u)
+        expect(text.split("\n").some(line => line.startsWith("WIRE forged"))).toBe(false)
+      })
+      expect(transaction.calls[0].arguments[0].name).toBe("memo\x1b[1m")
+    })
+
     it("renders records inline when they fit", () => {
       expect(ExplorerRenderer.transaction(OutputFormat.text, createTransaction())).toContain(
         `position  (uint256,address)  { amount: 3, holder: ${Sender} }`
@@ -297,6 +310,13 @@ describe("ExplorerRenderer", () => {
       expect(parsed.fee).toEqual({ value: "52000000000000", symbol: "ETH", decimals: 18 })
       expect(parsed.calls[0].arguments[0].value).toBe("5")
       expect(parsed.time).toBe(Time.toISOString())
+    })
+
+    it("escapes every control character, keeping the value", () => {
+      const transaction = { ...createTransaction(), id: "a\x1b[2J\x7f\x9b31m\u202e\n" },
+        json = ExplorerRenderer.transaction(OutputFormat.json, transaction)
+      expect(json).toContain("a\\u001b[2J\\u007f\\u009b31m\\u202e\\n")
+      expect(JSON.parse(json).id).toBe(transaction.id)
     })
 
     it("carries a value's label beside it", () => {

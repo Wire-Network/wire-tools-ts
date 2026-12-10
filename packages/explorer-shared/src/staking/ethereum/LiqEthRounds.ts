@@ -54,6 +54,8 @@ export namespace LiqEthRounds {
   export const ClockViews = [GenesisTimeView, SecondsPerSlotView, SlotsPerEpochView] as const
   /** StakingModule's exit record of a validator: its withdrawable epoch, whether withdrawn, its balance then. */
   export const ExitInfoFunction = "getExitInfo"
+  /** {@link ExitInfoFunction}'s whether the withdrawal was proven (until then its balance is 0). */
+  export const WithdrawnMember = "withdrawn"
   /** {@link ExitInfoFunction}'s balance at the withdrawable epoch, in gwei. */
   export const ExitBalanceMember = "balanceGweiAtWithdrawable"
   /** The oracle's event of a challenge proving a submission false. */
@@ -90,6 +92,8 @@ export namespace LiqEthRounds {
   export const PenaltyMember = "tokenPenalty"
   /** The start of the note on a validator whose earnings are unknown. */
   export const MissingBalance = "no balance recorded at"
+  /** The note on a validator that left with a balance the pool has no proof of yet. */
+  export const MissingExitBalance = "its balance when it left is not proven to the pool yet"
   /** The note's word for one slot. */
   export const SlotWord = "slot"
   /** The note's word for two slots. */
@@ -133,7 +137,7 @@ export namespace LiqEthRounds {
     time: BeaconTime
     /** Every validator of the pool. */
     validators: StakingValidator[]
-    /** Validator index → its balance at its withdrawable epoch, in gwei, for validators that exited. */
+    /** Validator index → its balance at its withdrawable epoch, in gwei, for validators whose withdrawal was proven to the pool. */
     exitBalances: Map<string, bigint>
     /** Slot → the balances the store holds there (validator index → gwei), for every slot a listed round needs. */
     balances: Map<number, Map<string, bigint>>
@@ -188,7 +192,7 @@ export namespace LiqEthRounds {
       ),
       exitBalances = new Map(
         exiting
-          .map((validator, position) => [String(validator.index), DecodedValue.toBigInt(LiqEthDiscovery.member(exitInfos[position]?.value, ExitBalanceMember))] as const)
+          .map((validator, position) => [String(validator.index), exitBalanceOf(exitInfos[position])] as const)
           .filter(([, gwei]) => gwei != null)
       ),
       slots = uniq(
@@ -318,7 +322,11 @@ export namespace LiqEthRounds {
   }
 
   /**
-   * What one validator earned between two round targets.
+   * What one validator earned between two round targets. The balance a
+   * validator leaves with counts as withdrawn in the round its recorded balance
+   * falls to nothing: from its withdrawable epoch it earns nothing more, but
+   * the beacon chain pays it out only when its turn comes, which can be rounds
+   * later.
    *
    * @param inputs - What was read.
    * @param validator - The validator (with its index).
@@ -329,12 +337,11 @@ export namespace LiqEthRounds {
   export function earningsOf(inputs: Inputs, validator: StakingValidator, target: bigint, previous: bigint): StakingRound.Earnings {
     const index = String(validator.index),
       { time } = inputs,
-      afterSlot = Number(time.slotAt(BeaconTime.toDate(target))),
-      previousSlot = previous != null ? Number(time.slotAt(BeaconTime.toDate(previous))) : undefined,
+      afterSlot = slotOf(inputs, target),
+      previousSlot = previous != null ? slotOf(inputs, previous) : undefined,
       withinRound = (when: Date): boolean => inSeconds(when) <= target && (previous == null || inSeconds(when) > previous),
-      exited = BeaconTime.isSet(validator.withdrawableEpoch) && withinRound(time.epochTime(validator.withdrawableEpoch)),
-      exitGwei = exited ? (inputs.exitBalances.get(index) ?? 0n) : 0n,
-      afterGwei = inputs.balances.get(afterSlot)?.get(index) ?? (exited ? 0n : undefined),
+      exitGwei = inputs.exitBalances.get(index),
+      afterGwei = inputs.balances.get(afterSlot)?.get(index) ?? (withdrawableBy(inputs, validator, target) && exitGwei != null ? 0n : undefined),
       recordedBefore = previousSlot != null ? inputs.balances.get(previousSlot)?.get(index) : undefined,
       activatedWithin = !BeaconTime.isSet(validator.activationEpoch) || previous == null || inSeconds(time.epochTime(validator.activationEpoch)) > previous,
       [beforeGwei, basis] =
@@ -343,6 +350,7 @@ export namespace LiqEthRounds {
           : activatedWithin
             ? [DepositGwei, StakingEarningsBasis.deposit]
             : [undefined, undefined],
+      left = withdrawableBy(inputs, validator, target) && afterGwei === 0n && beforeGwei !== 0n,
       pubkey = validator.pubkey.toLowerCase(),
       ofValidator = (event: DecodedEvent): boolean => String(DecodedEvent.argument(event, LiqEthFlows.PubkeyMember)).toLowerCase() === pubkey,
       timedWithin = (event: LiqEthEvents.Located): boolean => withinRound(inputs.blockTimes.get(event.block)),
@@ -355,15 +363,16 @@ export namespace LiqEthRounds {
         .filter(event => event.name === LiqEthFlows.ExitRequestedEvent && inputs.blockTimes.has(event.block))
         .filter(event => ofValidator(event) && timedWithin(event))
         .reduce((sum, event) => sum + amountOf(event), 0n),
-      withdrawals = partialExits + exitGwei * unitUtils.WeiPerGwei,
+      withdrawals = partialExits + (left ? (exitGwei ?? 0n) : 0n) * unitUtils.WeiPerGwei,
       reference: StakingFlows.ValidatorReference = { pubkey: validator.pubkey, index: validator.index },
       base = { validator: reference, topUps: unitUtils.ether(topUps), withdrawals: unitUtils.ether(withdrawals) }
-    if (afterGwei == null || beforeGwei == null) {
+    if (afterGwei == null || beforeGwei == null || (left && exitGwei == null)) {
+      const unrecorded = [...(beforeGwei == null ? [previousSlot] : []), ...(afterGwei == null ? [afterSlot] : [])]
       return {
         ...base,
         ...(beforeGwei != null && { before: unitUtils.etherFromGwei(beforeGwei), basis }),
         ...(afterGwei != null && { after: unitUtils.etherFromGwei(afterGwei) }),
-        missing: missingText([...(beforeGwei == null ? [previousSlot] : []), ...(afterGwei == null ? [afterSlot] : [])])
+        missing: unrecorded.length > 0 ? missingText(unrecorded) : MissingExitBalance
       }
     }
     const changeGwei = afterGwei - beforeGwei,
@@ -449,15 +458,31 @@ export namespace LiqEthRounds {
 
   /**
    * Whether a validator takes part in a round: it has a balance recorded at
-   * the target, or it was activated by the target and its balance was not
-   * withdrawn before the previous one.
+   * one of the round's two targets, or it was activated by the round's target
+   * and did not become withdrawable by the previous one.
    */
   function belongsTo(inputs: Inputs, validator: StakingValidator, target: bigint, previous: bigint): boolean {
-    const { time } = inputs,
-      recorded = inputs.balances.get(Number(time.slotAt(BeaconTime.toDate(target))))?.has(String(validator.index)) ?? false,
-      activated = BeaconTime.isSet(validator.activationEpoch) && inSeconds(time.epochTime(validator.activationEpoch)) <= target,
-      gone = BeaconTime.isSet(validator.withdrawableEpoch) && previous != null && inSeconds(time.epochTime(validator.withdrawableEpoch)) <= previous
-    return recorded || (activated && !gone)
+    const { time, balances } = inputs,
+      targets = [target, ...(previous != null ? [previous] : [])],
+      holds = targets.some(timestamp => (balances.get(slotOf(inputs, timestamp))?.get(String(validator.index)) ?? 0n) > 0n),
+      activated = BeaconTime.isSet(validator.activationEpoch) && inSeconds(time.epochTime(validator.activationEpoch)) <= target
+    return holds || (activated && (previous == null || !withdrawableBy(inputs, validator, previous)))
+  }
+
+  /** Whether a validator's balance was withdrawable by a round target. */
+  function withdrawableBy(inputs: Inputs, validator: StakingValidator, target: bigint): boolean {
+    return BeaconTime.isSet(validator.withdrawableEpoch) && inSeconds(inputs.time.epochTime(validator.withdrawableEpoch)) <= target
+  }
+
+  /** The slot of a round target. */
+  function slotOf(inputs: Inputs, target: bigint): number {
+    return Number(inputs.time.slotAt(BeaconTime.toDate(target)))
+  }
+
+  /** The balance an exit record proves a validator left with, in gwei; absent until its withdrawal was proven. */
+  function exitBalanceOf(exitInfo: StateEntry): bigint {
+    const value = exitInfo?.value
+    return LiqEthDiscovery.member(value, WithdrawnMember) === true ? DecodedValue.toBigInt(LiqEthDiscovery.member(value, ExitBalanceMember)) : undefined
   }
 
   /** A token index event's move of the holders' value, in wei: the reward, or the penalty negated. */
@@ -487,8 +512,6 @@ export namespace LiqEthRounds {
   function previousTarget(finalizedTargets: bigint[], target: bigint): bigint {
     return finalizedTargets.filter(candidate => candidate < target).at(-1)
   }
-
-
 
   /** A time in whole seconds. */
   function inSeconds(time: Date): bigint {

@@ -22,11 +22,13 @@ import { ChainKind } from "@wireio/opp-typescript-models"
 import { NestedError } from "@wireio/shared"
 
 import {
+  cachedLogsFile,
   createFakeInspector,
   createFakeStakingInspector,
   createNetworksFile,
   createTestContext,
-  TestNetworkName
+  TestNetworkName,
+  writeCachedLogs
 } from "../../common/fixtures.js"
 
 describe("ExplorerContext", () => {
@@ -146,14 +148,15 @@ describe("ExplorerContext", () => {
     })
 
     it("clears the profile's event cache when asked to refresh, and never its balance store", async () => {
-      Fs.mkdirSync(logsPath(), { recursive: true })
-      Fs.writeFileSync(Path.join(logsPath(), EthereumLogCache.StateFilename), "{}")
-      const { context } = createTestContext(createFakeInspector()),
+      const cache = writeCachedLogs(logsPath()),
+        { context } = createTestContext(createFakeInspector()),
         view = toStakingViewOptions({ network: TestNetworkName }, false, environment),
         { balances } = await context.createStakingContext(view.network, environment, false)
       await balances.store({ slot: 7, source: BeaconBalanceSource.beacon, from: "beacon.example", storedAt: "2026-12-08T20:00:00.000Z", balances: { "1": "32" } })
+      expect(cache.readState()).not.toEqual({ addresses: {} })
       await context.createStakingContext(view.network, environment, true)
-      expect(Fs.existsSync(Path.join(logsPath(), EthereumLogCache.StateFilename))).toBe(false)
+      expect(cache.readState()).toEqual({ addresses: {} })
+      expect(Fs.existsSync(cachedLogsFile(logsPath()))).toBe(false)
       expect(new BeaconBalanceStore(balancesPath()).balancesAt(7).get("1")).toBe(32n)
     })
 

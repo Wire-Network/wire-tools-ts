@@ -145,6 +145,7 @@ export namespace NetworkContractRegistry {
 
   /** One `eth_chainId` request. */
   async function requestChainId(endpoint: string): Promise<number> {
+    NetworkEndpoint.assertFetchable(endpoint)
     const response = await fetch(endpoint, {
       method: JsonRPCProtocol.HttpMethod,
       headers: JsonRPCProtocol.RequestHeaders,

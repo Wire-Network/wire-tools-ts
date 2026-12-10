@@ -22,7 +22,7 @@ import {
   type DecodedValueRecord,
   type StateEntry
 } from "../../model/index.js"
-import type { TimeWindow } from "../../time/index.js"
+import { TimeWindow } from "../../time/index.js"
 import {
   ChainInspector,
   type ActivityOptions,
@@ -90,25 +90,24 @@ export class ChainInspectorWIRE implements ChainInspector {
       targets = [],
       includeOnblock = false,
       pollIntervalMs = ChainInspector.DefaultPollIntervalMs,
+      arrivalGraceMs = ChainInspectorWIRE.ArrivalGraceMs,
       signal
     } = options
     let next = await this.firstBlockAtOrAfter(window.from)
     while (!signal?.aborted) {
-      const info = await this.client.v1.chain.get_info(),
+      const closed = TimeWindow.hasClosed(window, arrivalGraceMs),
+        info = await this.client.v1.chain.get_info(),
+        head = info.head_block_num.toNumber(),
         irreversible = info.last_irreversible_block_num.toNumber(),
-        last = Math.min(
-          info.head_block_num.toNumber(),
-          (await this.firstBlockAtOrAfter(
-            new Date(window.to.getTime() + ChainInspectorWIRE.InstantMs)
-          )) - 1
-        )
+        end = await this.firstBlockAtOrAfter(new Date(window.to.getTime() + ChainInspectorWIRE.InstantMs)),
+        last = Math.min(head, end - 1)
       if (next <= last) {
         const transactions = await this.transactionsIn(next, last, targets, includeOnblock)
         for (const transaction of transactions)
           yield await this.decode(transaction, irreversible)
         next = last + 1
       }
-      if (!window.follow || Date.now() > window.to.getTime()) return
+      if (closed || end <= head) return
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
         log.debug(`[explorer] WIRE follow wait ended: ${error}`)
       })
@@ -376,6 +375,8 @@ export namespace ChainInspectorWIRE {
   export const BlockTracePath = "/v1/trace_api/get_block"
   /** The trace API's transaction trace. */
   export const TransactionTracePath = "/v1/trace_api/get_transaction_trace"
+  /** How long after a following window's end its last blocks may still arrive, in milliseconds. */
+  export const ArrivalGraceMs = 2_000
   /** The first block of a WIRE chain. */
   export const FirstBlock = 1
   /** Separator between an action's contract and name. */

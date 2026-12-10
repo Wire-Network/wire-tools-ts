@@ -8,6 +8,7 @@ import {
   DecodedEvent,
   EthereumLogCache,
   EthereumLogScanner,
+  EthereumProvider,
   LiqEthCapture,
   LiqEthContract,
   LiqEthDiscovery,
@@ -143,7 +144,10 @@ describe("LiqEthCapture", () => {
     }
   })
 
-  afterEach(() => Fs.rmSync(directory, { recursive: true, force: true }))
+  afterEach(() => {
+    jest.useRealTimers()
+    Fs.rmSync(directory, { recursive: true, force: true })
+  })
 
   /** A written file, parsed. */
   function read(file: string): any {
@@ -227,6 +231,14 @@ describe("LiqEthCapture", () => {
     provider.getBlock.mockRejectedValue(new Error("node gone"))
     await expect(LiqEthCapture.run(context, outputPath)).rejects.toThrow("node gone")
     expect(fake.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("fails, naming the block, when the node does not have it", async () => {
+    provider.getBlock.mockResolvedValue(null)
+    jest.useFakeTimers()
+    const failure = expect(LiqEthCapture.run(context, outputPath, { block: 999_999 })).rejects.toThrow("the node has no block 999999")
+    await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientAttempts * EthereumProvider.DefaultTransientDelayMs)
+    await failure
   })
 
   it("never writes a keyed endpoint's path into the manifest", async () => {

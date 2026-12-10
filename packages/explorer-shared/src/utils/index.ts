@@ -1,4 +1,6 @@
 export * from "./asyncIterableUtils.js"
 export * from "./concurrencyUtils.js"
+export * from "./fileUtils.js"
 export * from "./jsonUtils.js"
+export * from "./textUtils.js"
 export * from "./unitUtils.js"

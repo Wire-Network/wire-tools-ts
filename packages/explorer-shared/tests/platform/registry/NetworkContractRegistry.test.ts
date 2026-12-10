@@ -3,7 +3,9 @@ import Path from "node:path"
 
 import { NetworkContractRegistry, type NetworkProfile } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
+import { NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
+import { identity } from "lodash"
 
 import {
   createRegistryFixture,
@@ -132,6 +134,14 @@ describe("NetworkContractRegistry", () => {
       fetchSpy.mockRejectedValue(new TypeError("fetch failed"))
       await expect(NetworkContractRegistry.readChainId(KeyedRpc, retries)).rejects.toThrow("fetch failed")
       expect(fetchSpy).toHaveBeenCalledTimes(3)
+    })
+
+    it("refuses a URL holding a password without showing it, in its message or its causes", async () => {
+      const endpoint = "https://someone:secret@node.example/v1",
+        failure = (await NetworkContractRegistry.assertChainId(endpoint, ChainId, "the node").catch(identity<unknown>)) as NestedError
+      expect(failure.message).toContain("the node does not answer")
+      expect(failure.stack).toContain("node.example: its URL holds a user or a password")
+      expect(failure.stack).not.toContain("secret")
     })
 
     it("fails on an HTTP error and on a JSON-RPC error", async () => {

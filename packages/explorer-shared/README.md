@@ -41,7 +41,9 @@ offers the same three reads:
 | `transaction(id)` | Transaction, receipt and call trace | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
 
 `activity` is an async iterable. When the window ends in the future (`follow`), it keeps
-polling (`pollIntervalMs`, default 2 s) until the window ends or the `signal` aborts.
+polling (`pollIntervalMs`, default 2 s) until the window ends or the `signal` aborts. It
+polls for `arrivalGraceMs` past the end (12 s on Ethereum, 3 s on Solana, 2 s on WIRE by
+default), because the window's last blocks can arrive after it.
 
 ### What a decoded transaction holds
 
@@ -137,11 +139,11 @@ address, aliases, interface and, for a proxy, its implementation).
 
 It first probes each chain's node (`ClusterContractRegistry.probeNodes`, one HTTP
 liveness check of each endpoint with the harness's `probeEndpoint`). A cluster none of
-whose nodes answers is refused: `cluster <path> is not running: no node answers (EVM <url>,
-SVM <url>, WIRE <url>)`. Nothing is read from a node that does not answer; one warning names
+whose nodes answers is refused: `cluster <path> is not running: no node answers (EVM <host>,
+SVM <host>, WIRE <host>)`. Nothing is read from a node that does not answer; one warning names
 it, and its chain's contracts come from the cluster's records alone (an Ethereum proxy is
 not resolved, and its artifact is matched by name). `assertEndpoint(chain)` gives a chain's
-endpoint to every reader and throws `the cluster's <chain> node (<url>) does not answer`
+endpoint to every reader and throws `the cluster's <chain> node (<host>) does not answer`
 for such a chain.
 
 | Chain | Contracts | Interfaces |
@@ -207,7 +209,9 @@ transactions that delivered it and, on Solana, dispatched it.
    OPP payloads, undecoded, with their member's other arguments. An envelope it delivers
    or emits is followed directly. An attestation or message it queued is looked up in the
    cluster's OPP store (`OppEnvelopeStore`, read from `<cluster>/data/opp-debugging/`) by
-   type and bytes, which gives the envelope that carried it.
+   type and bytes. The same bytes can cross more than once (a roster goes to each outpost,
+   every epoch), so the envelope taken is the first one the transaction's chain sent, to
+   the outpost the payload names, once the transaction had queued it.
 2. **Who delivered it.** An envelope is identified by its storage checksum, the leading
    16 hex digits of the sha256 of its bytes (`envelopeStorageChecksum` in
    `@wireio/debugging-shared`, the same key the debugging server files it under).

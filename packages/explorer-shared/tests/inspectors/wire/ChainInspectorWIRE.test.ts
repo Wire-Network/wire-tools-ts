@@ -346,8 +346,25 @@ describe("ChainInspectorWIRE", () => {
       }
       stubChain(fixture)
       const window: TimeWindow = { from: blockWindow(9, 9).from, to: new Date(now + 300), follow: true },
-        found = await collect(inspector.activity(window, { pollIntervalMs: 20 }))
+        found = await collect(inspector.activity(window, { pollIntervalMs: 20, arrivalGraceMs: 0 }))
       expect(found.map(transaction => transaction.id)).toEqual([idOf(10)])
+    })
+
+    it("waits after the window's end for its last blocks, and stops at once on a block past it", async () => {
+      const fixture = createFixture(),
+        now = Date.now()
+      fixture.head = 9
+      fixture.transactions.set(10, [createTransferTrace(10)])
+      stubChain(fixture)
+      setTimeout(() => (fixture.head = 10), 100)
+      const late: TimeWindow = { from: blockWindow(9, 9).from, to: new Date(now + 20), follow: true },
+        found = await collect(inspector.activity(late, { pollIntervalMs: 10, arrivalGraceMs: 300 }))
+      expect(found.map(transaction => transaction.id)).toEqual([idOf(10)])
+
+      const passed: TimeWindow = { ...blockWindow(9, 9), follow: true },
+        started = Date.now()
+      await collect(inspector.activity(passed, { pollIntervalMs: 10, arrivalGraceMs: Number.POSITIVE_INFINITY }))
+      expect(Date.now() - started).toBeLessThan(5_000)
     })
 
     it("stops following when aborted", async () => {

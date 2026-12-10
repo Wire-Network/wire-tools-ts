@@ -41,6 +41,12 @@ export interface ActivityOptions {
   includeOnblock?: boolean
   /** How often a following window polls for new blocks, in milliseconds. */
   pollIntervalMs?: number
+  /**
+   * How long after a following window's end the chain is still read for what
+   * happened in it, in milliseconds; each chain has its own default (about how
+   * late its blocks arrive).
+   */
+  arrivalGraceMs?: number
   /** Stops the scan and any following wait. */
   signal?: AbortSignal
 }

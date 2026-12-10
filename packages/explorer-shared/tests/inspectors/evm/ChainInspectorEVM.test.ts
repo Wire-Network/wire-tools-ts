@@ -1,8 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises"
+
 import { BindConfigProvider, toURL } from "@wireio/cluster-tool"
 import {
   CallKind,
   ContractInterface,
   DecodedEvent,
+  EthereumProvider,
   InterfaceResolver,
   StateEntryKind,
   TransactionStatus,
@@ -31,7 +34,9 @@ const PoolAbi = [
   BlockTime = 1_796_400_000,
   GasUsed = 52_000n,
   GasPrice = 1_000_000_000n,
-  pool = new ethers.Interface(PoolAbi)
+  pool = new ethers.Interface(PoolAbi),
+  NotesAbi = ["function note(string text)", "event Noted(string text)", "error Refused(string text)"],
+  notes = new ethers.Interface(NotesAbi)
 
 /** A resolver with the pool's ABI bound to the proxy address. */
 function createResolver(): InterfaceResolver {
@@ -109,6 +114,7 @@ describe("ChainInspectorEVM", () => {
   })
 
   afterEach(() => {
+    jest.useRealTimers()
     inspector.close()
     jest.restoreAllMocks()
   })
@@ -245,6 +251,77 @@ describe("ChainInspectorEVM", () => {
       stubProvider(createMined({ data: pool.encodeFunctionData("epoch") }))
       await Promise.all([inspector.transaction(Hash), inspector.transaction(Hash), inspector.transaction(Hash)])
       expect(unavailable("warn")).toHaveLength(1)
+    })
+
+    it("asks for the next transaction's trace after one the node could not trace", async () => {
+      const record = jest.spyOn(Logger.prototype, "log"),
+        send = stubProvider(createMined({ data: pool.encodeFunctionData("epoch") }), { type: "CALL", from: Sender, to: Pool, input: "0x" })
+      send.mockRejectedValueOnce(gatewayTimeout())
+      expect((await inspector.transaction(Hash)).calls[0].function).toBe("epoch")
+      expect((await inspector.transaction(Hash)).calls[0].function).toBe(ChainInspectorEVM.NativeTransferFunction)
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(record.mock.calls.filter(([level, message]) => level === "warn" && String(message).includes(`${Hash} was not traced`))).toHaveLength(1)
+    })
+
+    it("shows a placeholder for a failed inner creation's missing address, never the transaction's own contract", async () => {
+      stubProvider(createMined({ to: null, data: "0x6080", contractAddress: Implementation }), {
+        type: "CREATE",
+        from: Sender,
+        input: "0x6080",
+        calls: [{ type: "CREATE2", from: Implementation, input: "0x6080", output: "0xdeadbeef", error: "execution reverted" }]
+      })
+      const [root] = (await inspector.transaction(Hash)).calls
+      expect(root.to).toEqual({ address: Implementation })
+      expect(root.calls[0]).toMatchObject({
+        kind: CallKind.create2,
+        to: { address: ChainInspectorEVM.NoAddress },
+        error: { name: ChainInspectorEVM.UnknownErrorName, raw: "0xdeadbeef" }
+      })
+    })
+
+    it("shows a creation that failed without naming its contract", async () => {
+      stubProvider(createMined({ to: null, data: "0x6080", status: 0 }))
+      expect((await inspector.transaction(Hash)).calls[0]).toMatchObject({
+        kind: CallKind.create,
+        to: { address: ChainInspectorEVM.NoAddress }
+      })
+    })
+
+    it("reads the transaction's block again when the node answering does not have it yet", async () => {
+      const mined = createMined({ data: pool.encodeFunctionData("epoch") })
+      stubProvider(mined)
+      jest.spyOn(ethers.JsonRpcProvider.prototype, "getBlock").mockResolvedValueOnce(null)
+      jest.useFakeTimers()
+      const decoded = inspector.transaction(Hash)
+      await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientDelayMs)
+      expect((await decoded).time).toEqual(new Date(BlockTime * 1_000))
+    })
+
+    it("keeps the raw data of call data, events and errors whose text is not valid UTF-8", async () => {
+      const invalid = ["0xff"],
+        coder = ethers.AbiCoder.defaultAbiCoder(),
+        text = coder.encode(["bytes"], invalid),
+        input = `${notes.getFunction("note").selector}${text.slice(2)}`,
+        log = { address: Pool, topics: [notes.getEvent("Noted").topicHash], data: text },
+        refused = `${notes.getError("Refused").selector}${text.slice(2)}`,
+        reverted = `${ChainInspectorEVM.ErrorStringSelector}${text.slice(2)}`
+      inspector.interfaces.add(ContractInterface.createEVM({ contractName: "Notes", abi: NotesAbi }, "test", "Notes"), Implementation)
+      stubProvider(createMined({ data: input, status: 0 }), {
+        type: "CALL",
+        from: Sender,
+        to: Implementation,
+        input,
+        output: refused,
+        error: "execution reverted",
+        logs: [log],
+        calls: [{ type: "CALL", from: Implementation, to: Pool, input: "0x", output: reverted, error: "execution reverted" }]
+      })
+      const [root] = (await inspector.transaction(Hash)).calls,
+        unreadable = { name: ChainInspectorEVM.UnknownErrorName, message: "execution reverted", arguments: [] }
+      expect(root).toMatchObject({ function: input.slice(0, 10), arguments: [{ name: "data", type: "bytes", value: input }] })
+      expect(root.events).toEqual([expect.objectContaining({ name: DecodedEvent.UnknownName, raw: text })])
+      expect(root.error).toEqual({ ...unreadable, raw: refused })
+      expect(root.calls[0].error).toEqual({ ...unreadable, raw: reverted })
     })
 
     it("names a custom error a failed call reverted with", async () => {
@@ -548,6 +625,60 @@ describe("ChainInspectorEVM", () => {
       expect(await collect(inspector.activity(window(0, 5), { targets: [Pool] }))).toEqual([])
       expect(await collect(inspector.activity(window(0, 5), { targets: [Recipient.toLowerCase()] }))).toHaveLength(1)
     })
+
+    it("traces a transaction once when only its trace tells that it touches a target", async () => {
+      const send = stubChain(Recipient)
+      send.mockResolvedValue({
+        type: "CALL",
+        from: Sender,
+        to: Recipient,
+        input: "0x",
+        calls: [{ type: "CALL", from: Recipient, to: Pool, input: pool.encodeFunctionData("epoch") }]
+      })
+      const [found] = await collect(inspector.activity(window(0, 5), { targets: [Pool] }))
+      expect(found.calls[0].calls[0].function).toBe("epoch")
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it("reads a block and a receipt again when the node answering does not have them yet", async () => {
+      stubChain(Pool)
+      const block = jest.mocked(ethers.JsonRpcProvider.prototype.getBlock),
+        read = block.getMockImplementation(),
+        missing = new Set([3])
+      block.mockImplementation(async (number, prefetch) => (prefetch && missing.delete(Number(number)) ? null : read.call(inspector.provider, number, prefetch)))
+      jest.mocked(ethers.JsonRpcProvider.prototype.getTransactionReceipt).mockResolvedValueOnce(null)
+      jest.useFakeTimers({ doNotFake: ["nextTick"] })
+      const found = collect(inspector.activity(window(0, 5)))
+      await jest.advanceTimersByTimeAsync(2 * EthereumProvider.DefaultTransientDelayMs)
+      expect(await found).toHaveLength(1)
+    })
+
+    it("reads what was mined up to a followed window's end while its last pass ran", async () => {
+      stubChain(Pool)
+      const heads = [2, 5]
+      jest.mocked(ethers.JsonRpcProvider.prototype.getBlockNumber).mockImplementation(async () => heads.at(0))
+      const block = jest.mocked(ethers.JsonRpcProvider.prototype.getBlock),
+        read = block.getMockImplementation(),
+        to = new Date(Date.now() + 100)
+      block.mockImplementation(async (number, prefetch) => {
+        if (prefetch && Number(number) === 2) {
+          await delay(150)
+          heads.shift()
+        }
+        return read.call(inspector.provider, number, prefetch)
+      })
+      const scan = inspector.activity({ from: window(2, 5).from, to, follow: true }, { pollIntervalMs: 10, arrivalGraceMs: 0 })
+      expect((await collect(scan)).map(found => found.id)).toEqual([Hash])
+    })
+
+    it("waits after a followed window's end for the last block to arrive", async () => {
+      stubChain(Pool)
+      const heads = jest.mocked(ethers.JsonRpcProvider.prototype.getBlockNumber).mockResolvedValue(2),
+        to = new Date(Date.now() + 50)
+      setTimeout(() => heads.mockResolvedValue(5), 150)
+      const scan = inspector.activity({ from: window(2, 5).from, to, follow: true }, { pollIntervalMs: 10, arrivalGraceMs: 400 })
+      expect((await collect(scan)).map(found => found.id)).toEqual([Hash])
+    })
   })
 
   describe("namespace", () => {
@@ -674,6 +805,21 @@ describe("ChainInspectorEVM", () => {
         "7"
       ])
       expect(() => ChainInspectorEVM.parseCallArguments(fragment, ["[1,", "false", "x", "1"])).toThrow(NestedError)
+    })
+
+    it("throws for an event, a custom error or a built-in error whose data is not what it declares", () => {
+      const contractInterface = ContractInterface.createEVM({ contractName: "Notes", abi: NotesAbi }, "test", "Notes"),
+        text = ethers.AbiCoder.defaultAbiCoder().encode(["bytes"], ["0xff"])
+      expect(() => ChainInspectorEVM.parseEvent(contractInterface, { address: Pool, topics: [notes.getEvent("Noted").topicHash], data: text })).toThrow()
+      expect(() => ChainInspectorEVM.customError(contractInterface, notes.getError("Refused").selector + text.slice(2), "reverted")).toThrow()
+      expect(() => ChainInspectorEVM.errorString(text)).toThrow()
+      expect(() => ChainInspectorEVM.panic("0x", "reverted")).toThrow()
+    })
+
+    it("finds no event or custom error an interface does not declare", () => {
+      const contractInterface = ContractInterface.createEVM({ contractName: "Notes", abi: NotesAbi }, "test", "Notes")
+      expect(ChainInspectorEVM.parseEvent(contractInterface, syndicatedLog())).toBeNull()
+      expect(ChainInspectorEVM.customError(contractInterface, pool.encodeErrorResult("InsufficientBalance", [1n, 5n]), "reverted")).toBeNull()
     })
 
     it("finds the revert data an RPC error carries", () => {

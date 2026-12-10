@@ -5,6 +5,8 @@ import Path from "node:path"
 import {
   BeaconBalanceSource,
   CallKind,
+  EthereumLogCache,
+  EthereumLogCacheStateCodec,
   InterfaceResolver,
   StakingEarningsBasis,
   StakingRoundState,
@@ -35,6 +37,22 @@ import { ChainKind } from "@wireio/opp-typescript-models"
 
 /** An Ethereum pool contract's address. */
 export const Pool = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+
+/** Where an event cache in `path` keeps {@link Pool}'s logs. */
+export function cachedLogsFile(path: string): string {
+  return Path.join(path, `${Pool.toLowerCase()}${EthereumLogCache.LogsExtension}`)
+}
+
+/** An event cache in `path` holding {@link Pool}'s logs to block 12, of which there are none. */
+export function writeCachedLogs(path: string): EthereumLogCache {
+  Fs.mkdirSync(path, { recursive: true })
+  Fs.writeFileSync(
+    Path.join(path, EthereumLogCache.StateFilename),
+    EthereumLogCacheStateCodec.serialize({ addresses: { [Pool.toLowerCase()]: { fromBlock: 1, scannedTo: 12 } } })
+  )
+  Fs.writeFileSync(cachedLogsFile(path), "")
+  return new EthereumLogCache(path)
+}
 
 /** A minimal Ethereum ABI. */
 export const PoolAbi = ["function epoch() view returns (uint32)"]

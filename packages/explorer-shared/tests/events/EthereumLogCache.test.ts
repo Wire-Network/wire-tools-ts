@@ -115,9 +115,63 @@ describe("EthereumLogCache", () => {
 
   it("forgets everything on clear", async () => {
     await cache.logs(createScanner(logs).scanner, [pool], 100, 200, 200)
-    cache.clear()
-    expect(Fs.existsSync(cache.path)).toBe(false)
+    await cache.clear()
+    expect(Fs.readdirSync(cache.path)).toEqual([EthereumLogCache.StateFilename])
     expect(cache.readState()).toEqual({ addresses: {} })
+    const { scanner, scans } = createScanner(logs)
+    await cache.logs(scanner, [pool], 100, 200, 200)
+    expect(scans).toEqual([{ addresses: [pool], from: 100, to: 200 }])
+  })
+
+  it("clears a cache that holds nothing yet", async () => {
+    await cache.clear()
+    expect(cache.readState()).toEqual({ addresses: {} })
+  })
+
+  it("scans again from the start when another run empties the cache while it is filled", async () => {
+    await cache.logs(createScanner(logs).scanner, [pool], 100, 150, 150)
+    const { scanner, scans } = createScanner(logs),
+      windows = jest.mocked(scanner.windows),
+      answer = windows.getMockImplementation()
+    windows.mockImplementationOnce(async function* (...args) {
+      await new EthereumLogCache(cache.path).clear()
+      yield* answer.apply(scanner, args)
+    })
+    const found = await cache.logs(scanner, [pool], 100, 200, 200)
+    expect(found.map(entry => Number(entry.blockNumber))).toEqual([105, 180])
+    expect(scans).toEqual([
+      { addresses: [pool], from: 151, to: 200 },
+      { addresses: [pool], from: 100, to: 200 }
+    ])
+    expect(cache.readState()).toEqual({ addresses: { [pool]: { fromBlock: 100, scannedTo: 200 } } })
+  })
+
+  it("fails, rather than leave logs out, when the cache keeps being emptied while it is filled", async () => {
+    await cache.logs(createScanner(logs).scanner, [pool], 100, 150, 150)
+    const { scanner } = createScanner(logs),
+      windows = jest.mocked(scanner.windows),
+      answer = windows.getMockImplementation()
+    windows.mockImplementation(async function* (...args) {
+      yield* answer.apply(scanner, args)
+      await cache.clear()
+    })
+    await expect(cache.logs(scanner, [pool], 100, 200, 200)).rejects.toThrow("emptied again and again")
+    expect(windows).toHaveBeenCalledTimes(EthereumLogCache.MaxScans)
+  })
+
+  it("goes on after a run that died while it appended a log", async () => {
+    await cache.logs(createScanner(logs).scanner, [pool], 100, 150, 150)
+    Fs.appendFileSync(Path.join(cache.path, `${pool}.jsonl`), JSON.stringify(createLog(pool, 180)).slice(0, 40))
+    expect((await cache.logs(createScanner(logs).scanner, [pool], 100, 150, 150)).map(entry => Number(entry.blockNumber))).toEqual([105])
+    expect((await cache.logs(createScanner(logs).scanner, [pool], 100, 200, 200)).map(entry => Number(entry.blockNumber))).toEqual([105, 180])
+  })
+
+  it("gives each log once after a run that died between appending logs and recording them", async () => {
+    await cache.logs(createScanner(logs).scanner, [pool], 100, 150, 150)
+    const state = cache.readState()
+    await cache.logs(createScanner(logs).scanner, [pool], 100, 200, 200)
+    Fs.writeFileSync(Path.join(cache.path, EthereumLogCache.StateFilename), JSON.stringify(state))
+    expect((await cache.logs(createScanner(logs).scanner, [pool], 100, 200, 200)).map(entry => Number(entry.blockNumber))).toEqual([105, 180])
   })
 
   it("keeps the windows answered before a scan fails, and continues after them on the next run", async () => {

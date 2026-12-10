@@ -184,6 +184,21 @@ export namespace TimeWindow {
     return at >= window.from.getTime() && at <= window.to.getTime()
   }
 
+  /**
+   * Whether a window's activity can be read in full now: it was already over
+   * when it was resolved, or it has ended since and what happened in its last
+   * moments has had time to arrive. Ask before reading, not after: what is
+   * read once it is over is complete.
+   *
+   * @param window - The window.
+   * @param graceMs - How long after the window's end its last activity may still arrive, in milliseconds.
+   * @param now - The current time, in milliseconds since the Unix epoch.
+   * @returns `true` when nothing more arrives in it.
+   */
+  export function hasClosed(window: TimeWindow, graceMs = 0, now: number = Date.now()): boolean {
+    return !window.follow || now > window.to.getTime() + graceMs
+  }
+
   /** A `±<duration>` spelling against `now`. */
   function parseRelative(spelling: string, now: Date): Date {
     const [, sign, duration] = RelativePattern.exec(spelling),

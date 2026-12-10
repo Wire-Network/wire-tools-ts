@@ -5,6 +5,7 @@ import { withFileLock } from "@wireio/cluster-tool"
 import { getLogger } from "@wireio/shared"
 import { min, pickBy, sortBy, sortedUniq, uniqBy } from "lodash"
 
+import { fileUtils } from "../utils/index.js"
 import { type BeaconBalanceReading, BeaconBalanceReadingCodec, type BeaconBalanceSource } from "./BeaconBalanceReading.js"
 
 const log = getLogger(__filename)
@@ -114,11 +115,9 @@ export class BeaconBalanceStore {
       const newBalances = pickBy(reading.balances, (_gwei, index) => !stored.has(index)),
         indexes = Object.keys(newBalances)
       if (indexes.length > 0) {
-        Fs.mkdirSync(this.path, { recursive: true })
-        Fs.appendFileSync(
-          this.shardFile(reading.slot),
-          `${BeaconBalanceReadingCodec.serializeCompact({ ...reading, balances: newBalances })}\n`
-        )
+        fileUtils.appendLines(this.shardFile(reading.slot), [
+          BeaconBalanceReadingCodec.serializeCompact({ ...reading, balances: newBalances })
+        ])
       }
       return indexes
     })
@@ -148,12 +147,7 @@ export class BeaconBalanceStore {
 
   /** Every reading a shard file holds, in the order they were stored; none when the file does not exist. */
   private readingsIn(file: string): BeaconBalanceReading[] {
-    return Fs.existsSync(file)
-      ? Fs.readFileSync(file, "utf8")
-          .split("\n")
-          .filter(line => line.length > 0)
-          .map(line => BeaconBalanceReadingCodec.deserialize(line))
-      : []
+    return fileUtils.readLines(file).map(line => BeaconBalanceReadingCodec.deserialize(line))
   }
 
   /** The file holding a slot's readings. */

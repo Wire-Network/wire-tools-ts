@@ -264,6 +264,38 @@ describe("LiqEthRounds", () => {
       expect(earnings.earned.value).toBe(43_243_278n * Gwei - 10n ** 18n + 2n * Gwei)
     })
 
+    it("does not count a full exit as withdrawn while the recorded balance still holds it, and counts it in the round it is paid out", () => {
+      const exited = validator(first, { withdrawableEpoch: Time.epochAt(BeaconTime.toDate(Round12)) - 1n }),
+        exitGwei = 32_039_680_301n,
+        balances = new Map([
+          [slotOf(Round11), new Map([[first, 32_039_484_923n]])],
+          [slotOf(Round12), new Map([[first, exitGwei]])],
+          [slotOf(Round13), new Map([[first, 0n]])]
+        ]),
+        read = inputs({ validators: [exited], balances, exitBalances: new Map([[first, exitGwei]]), earningsTargets: [Round12, Round13] }),
+        { rounds } = LiqEthRounds.build(read),
+        [before, paidOut] = [Round12, Round13].map(target => rounds.find(round => round.slot === BigInt(slotOf(target))).earnings)
+      expect(before).toMatchObject([{ after: { value: exitGwei * Gwei }, withdrawals: { value: 0n }, earned: { value: 195_378n * Gwei } }])
+      expect(paidOut).toMatchObject([{ after: { value: 0n }, withdrawals: { value: exitGwei * Gwei }, earned: { value: 0n } }])
+      expect(rounds.at(-1).state).toBe(StakingRoundState.open)
+      expect(LiqEthRounds.build({ ...read, earningsTargets: [Open] }).rounds.at(-1).earnings).toEqual([])
+    })
+
+    it("does not know what a validator that was paid out earned until its exit balance is proven to the pool", () => {
+      const exited = validator(first, { withdrawableEpoch: Time.epochAt(BeaconTime.toDate(Round13)) - 1n }),
+        balances = new Map([
+          [slotOf(Round12), new Map([[first, 32_039_680_301n]])],
+          [slotOf(Round13), new Map([[first, 0n]])]
+        ]),
+        earnings = LiqEthRounds.earningsOf(inputs({ balances }), exited, Round13, Round12)
+      expect(earnings).toMatchObject({ before: { value: 32_039_680_301n * Gwei }, after: { value: 0n }, missing: LiqEthRounds.MissingExitBalance })
+      expect(earnings).not.toHaveProperty("earned")
+      balances.delete(slotOf(Round13))
+      const unrecorded = LiqEthRounds.earningsOf(inputs({ balances }), exited, Round13, Round12)
+      expect(unrecorded.missing).toBe(LiqEthRounds.missingText([slotOf(Round13)]))
+      expect(unrecorded).not.toHaveProperty("after")
+    })
+
     it("counts a full exit's balance as withdrawn when its withdrawable epoch falls in the round", () => {
       const exited = validator(first, { withdrawableEpoch: Time.epochAt(BeaconTime.toDate(Round13)) - 1n }),
         balances = new Map([[slotOf(Round12), new Map([[first, 32_039_680_301n]])]]),
@@ -406,14 +438,17 @@ describe("LiqEthRounds", () => {
           },
           4
         ),
-        { inspector } = createFakeInspector((_contract, name): FakeAnswer => {
+        { inspector } = createFakeInspector((_contract, name, [index]): FakeAnswer => {
           const answers: Record<string, FakeAnswer> = {
             GENESIS_TIME: Time.genesisTime,
             SECONDS_PER_SLOT: Time.secondsPerSlot,
             SLOTS_PER_EPOCH: Time.slotsPerEpoch,
             curMeta: { firstSubmissionTs: 0n, ts: Open, beaconRoot: ethers.ZeroHash, finalized: false, round: 2n },
             prevMeta: { firstSubmissionTs: 0n, ts: Round13, beaconRoot: ethers.ZeroHash, finalized: true, round: 1n },
-            getExitInfo: { withdrawableEpoch: 9n, withdrawn: true, balanceGweiAtWithdrawable: 32_003_000_000n }
+            getExitInfo:
+              index === 1_607_642n
+                ? { withdrawableEpoch: 9n, withdrawn: true, balanceGweiAtWithdrawable: 32_003_000_000n }
+                : { withdrawableEpoch: 9n, withdrawn: false, balanceGweiAtWithdrawable: 0n }
           }
           return answers[name]
         }),
@@ -430,7 +465,7 @@ describe("LiqEthRounds", () => {
         storedAt: new Date().toISOString(),
         balances: { [Indexes[0]]: String(Balances[String(Round13)][0]) }
       })
-      const validators = [validator(Indexes[0]), validator("1607642", { withdrawableEpoch: 9n })],
+      const validators = [validator(Indexes[0]), validator("1607642", { withdrawableEpoch: 9n }), validator("1607643", { withdrawableEpoch: 9n })],
         read = await LiqEthRounds.read(
           new LiqEthReader(inspector, fixture.deployment, 1_000, 2),
           inspector,

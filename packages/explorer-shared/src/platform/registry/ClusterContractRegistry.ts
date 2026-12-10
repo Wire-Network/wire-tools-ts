@@ -7,6 +7,7 @@ import { getLogger } from "@wireio/shared"
 
 import { InterfaceResolver } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
+import { NetworkEndpoint } from "../../profiles/index.js"
 import { ClusterContractDiscovery } from "./ClusterContractDiscovery.js"
 import { ContractRegistry } from "./ContractRegistry.js"
 
@@ -105,7 +106,7 @@ export class ClusterContractRegistry extends ContractRegistry {
    * How messages name one of the cluster's nodes.
    *
    * @param chain - The chain.
-   * @returns `the cluster's <chain> node (<endpoint>)`.
+   * @returns `the cluster's <chain> node (<host>)`.
    */
   describeNode(chain: ChainKind): string {
     return ClusterContractRegistry.describeNode(chain, this.endpoints.get(chain))
@@ -142,7 +143,7 @@ export namespace ClusterContractRegistry {
     answering: ReadonlySet<ChainKind>
   ): void {
     if (answering.size > 0) return
-    const nodes = Chains.map(chain => `${ChainKind[chain]} ${endpoints.get(chain)}`).join(", ")
+    const nodes = Chains.map(chain => `${ChainKind[chain]} ${NetworkEndpoint.describeUrl(endpoints.get(chain))}`).join(", ")
     throw new Error(`cluster ${config.clusterPath} is not running: no node answers (${nodes})`)
   }
 
@@ -151,9 +152,9 @@ export namespace ClusterContractRegistry {
    *
    * @param chain - The chain.
    * @param endpoint - Its node's RPC endpoint.
-   * @returns `the cluster's <chain> node (<endpoint>)`.
+   * @returns `the cluster's <chain> node (<host>)`: an external node's URL may hold an access key.
    */
   export function describeNode(chain: ChainKind, endpoint: string): string {
-    return `the cluster's ${ChainKind[chain]} node (${endpoint})`
+    return `the cluster's ${ChainKind[chain]} node (${NetworkEndpoint.describeUrl(endpoint)})`
   }
 }

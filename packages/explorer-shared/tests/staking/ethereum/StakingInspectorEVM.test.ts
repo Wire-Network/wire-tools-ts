@@ -10,6 +10,7 @@ import {
   BeaconValidatorStatus,
   EthereumLogCache,
   EthereumLogScanner,
+  EthereumProvider,
   LiqEthContract,
   LiqEthDiscovery,
   LiqEthPendingKeys,
@@ -255,6 +256,7 @@ describe("StakingInspectorEVM", () => {
   })
 
   afterEach(() => {
+    jest.useRealTimers()
     jest.restoreAllMocks()
     Fs.rmSync(directory, { recursive: true, force: true })
   })
@@ -292,6 +294,15 @@ describe("StakingInspectorEVM", () => {
       expect(list.block).toBe(777)
       expect(list.validators.map(validator => validator.id)).toEqual([DepositedDigest])
       expect(fake.provider.getBlockNumber).not.toHaveBeenCalled()
+    })
+
+    it("fails, naming the block, when the node does not have it", async () => {
+      jest.mocked(fake.provider.getBlock).mockResolvedValue(null)
+      jest.useFakeTimers()
+      const inspector = new StakingInspectorEVM(context, { block: 999_999 }),
+        failures = [inspector.validators(), inspector.record()].map(read => expect(read).rejects.toThrow("the node has no block 999999"))
+      await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientAttempts * EthereumProvider.DefaultTransientDelayMs)
+      await Promise.all(failures)
     })
 
     it("leaves the beacon columns out when the profile names no beacon node", async () => {

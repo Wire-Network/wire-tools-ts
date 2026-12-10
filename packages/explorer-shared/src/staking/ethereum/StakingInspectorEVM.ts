@@ -3,7 +3,7 @@ import Assert from "node:assert"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
 
-import { BeaconClient, BeaconTime, BeaconUnavailableError } from "../../clients/index.js"
+import { BeaconClient, BeaconTime, BeaconUnavailableError, EthereumProvider } from "../../clients/index.js"
 import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
 import type { ChainInspector } from "../../inspectors/index.js"
 import {
@@ -138,7 +138,7 @@ export class StakingInspectorEVM implements StakingInspector {
   async record(): Promise<StakingBalanceRecord.List> {
     const block = await this.pinnedBlock(),
       { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
-      pinned = await this.inspector.provider.getBlock(block),
+      pinned = await EthereumProvider.awaitBlock(this.inspector.provider, block),
       deployment = LiqEthDeployment.create(this.context.registry)
     Assert.ok(
       deployment.has(LiqEthContract.StakingModule),
@@ -189,7 +189,7 @@ export class StakingInspectorEVM implements StakingInspector {
   private async readSnapshots(deployment: LiqEthDeployment, block: number): Promise<LiqEthBalanceRecorder.Snapshots> {
     const { yieldSnapshotsPath: path } = this.context.network.profile.ethereum
     if (path == null) return undefined
-    const finalized = await this.inspector.provider.getBlock(StakingInspectorEVM.FinalizedTag),
+    const finalized = await EthereumProvider.awaitBlock(this.inspector.provider, StakingInspectorEVM.FinalizedTag),
       events = await LiqEthEvents.read(this.context, this.inspector, block, finalized.number),
       rounds = deployment.has(LiqEthContract.YieldOracle)
         ? LiqEthYieldRounds.finalizedRounds(events.decoded, deployment.assert(LiqEthContract.YieldOracle).registered.address)
@@ -301,7 +301,8 @@ export class StakingInspectorEVM implements StakingInspector {
     const { provider } = this.inspector,
       block = await this.pinnedBlock(),
       { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
-      [pinned, finalized] = [await provider.getBlock(block), await provider.getBlock(StakingInspectorEVM.FinalizedTag)],
+      pinned = await EthereumProvider.awaitBlock(provider, block),
+      finalized = await EthereumProvider.awaitBlock(provider, StakingInspectorEVM.FinalizedTag),
       deployment = LiqEthDeployment.create(this.context.registry)
     StakingInspectorEVM.RequiredContracts.forEach(contract =>
       Assert.ok(deployment.has(contract), `${this.context.network.name} has no ${contract} with a known interface`)

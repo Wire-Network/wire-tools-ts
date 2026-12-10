@@ -7,7 +7,7 @@ import {
   type Envelope
 } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
-import { identity } from "lodash"
+import { identity, sortBy } from "lodash"
 import { match, P } from "ts-pattern"
 
 const log = getLogger(__filename)
@@ -72,20 +72,40 @@ export class OppEnvelopeStore {
   }
 
   /**
-   * The envelopes that carried an attestation.
+   * The envelopes that carried an attestation. The same bytes can cross more
+   * than once (a roster goes to each outpost, every epoch), so `crossing`
+   * says which of them to look for.
    * @param type - The attestation's type.
    * @param data - Its payload bytes.
-   * @returns Every stored envelope with an attestation of that type and those bytes, in epoch order.
+   * @param crossing - Where and when it crossed (default anywhere, at any time).
+   * @returns Every such stored envelope with an attestation of that type and those bytes, in time order.
    */
-  containing(type: AttestationType, data: Uint8Array): OppStoredEnvelope[] {
-    const encoded = Buffer.from(data).toString(OppEnvelopeStore.DataEncoding)
-    return this.envelopes
-      .filter(envelope => envelope.attestations.some(attestation => attestation.type === type && attestation.data === encoded))
-      .sort((left, right) => left.epochIndex - right.epochIndex)
+  containing(type: AttestationType, data: Uint8Array, crossing: OppEnvelopeStore.Crossing = {}): OppStoredEnvelope[] {
+    const encoded = Buffer.from(data).toString(OppEnvelopeStore.DataEncoding),
+      { from, to, notBefore, notAfter } = crossing
+    return sortBy(
+      this.envelopes
+        .filter(envelope => (from == null || envelope.from === from) && (to == null || envelope.to === to))
+        .filter(({ time }) => (notBefore == null || time >= notBefore) && (notAfter == null || time <= notAfter))
+        .filter(envelope => envelope.attestations.some(attestation => attestation.type === type && attestation.data === encoded)),
+      ({ time }) => time.getTime()
+    )
   }
 }
 
 export namespace OppEnvelopeStore {
+  /** Where and when an envelope crossed; whatever is left out does not matter. */
+  export interface Crossing {
+    /** The chain it left. */
+    from?: ChainKind
+    /** The chain it was sent to. */
+    to?: ChainKind
+    /** The earliest its epoch timestamp can be. */
+    notBefore?: Date
+    /** The latest its epoch timestamp can be. */
+    notAfter?: Date
+  }
+
   /** How a stored record carries bytes (`plainify`'s encoding). */
   export const DataEncoding = "base64"
 

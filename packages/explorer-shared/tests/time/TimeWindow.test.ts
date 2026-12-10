@@ -139,6 +139,28 @@ describe("TimeWindow", () => {
     })
   })
 
+  describe("hasClosed", () => {
+    const window = { from: today(18, 35), to: today(18, 45), follow: true },
+      end = window.to.getTime()
+
+    it("is true only past a followed window's end and grace", () => {
+      expect(TimeWindow.hasClosed(window, 0, end)).toBe(false)
+      expect(TimeWindow.hasClosed(window, 0, end + 1)).toBe(true)
+      expect(TimeWindow.hasClosed(window, 12_000, end + 12_000)).toBe(false)
+      expect(TimeWindow.hasClosed(window, 12_000, end + 12_001)).toBe(true)
+    })
+
+    it("is always true of a window that had ended when it was resolved", () => {
+      expect(TimeWindow.hasClosed({ ...window, follow: false }, 12_000, end - 1)).toBe(true)
+    })
+
+    it("takes the current time when none is given", () => {
+      const now = Date.now()
+      expect(TimeWindow.hasClosed({ ...window, to: new Date(now - 1_000) })).toBe(true)
+      expect(TimeWindow.hasClosed({ ...window, to: new Date(now + 60_000) })).toBe(false)
+    })
+  })
+
   describe("units", () => {
     it("knows the length of every duration unit", () => {
       expect(Object.keys(TimeWindow.DurationUnitMs).toSorted()).toEqual(

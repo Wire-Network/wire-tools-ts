@@ -107,6 +107,21 @@ describe("BeaconClient", () => {
       expect(failure.causes.map(({ message }) => message)).toEqual(["connect ECONNREFUSED", "HTTP 404 Error"])
     })
 
+    it("refuses a URL holding a password without showing it, and asks the next node", async () => {
+      const stub = stubFetch(respond({ genesis_time: "1742213400" })),
+        client = BeaconClient.create([{ url: "https://someone:secret@node.example" }, { url: PublicUrl }])
+      await expect(client.genesis()).resolves.toEqual({ genesis_time: "1742213400" })
+      expect(stub).toHaveBeenCalledTimes(1)
+      stub.mockReset()
+      const failure = (await BeaconClient.create([{ url: "https://someone:secret@node.example" }])
+        .genesis()
+        .catch(identity<unknown>)) as BeaconUnavailableError
+      expect(failure.causes.map(({ message }) => message)).toEqual([
+        "node.example: its URL holds a user or a password, which an HTTP request cannot carry"
+      ])
+      expect(failure.stack).not.toContain("secret")
+    })
+
     it("fails with no node configured", async () => {
       await expect(BeaconClient.create([]).genesis()).rejects.toThrow(`beacon unavailable: no node answered /eth/v1/beacon/genesis (${BeaconClient.NoNodesDescription})`)
     })

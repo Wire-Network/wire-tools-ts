@@ -158,7 +158,7 @@ export class ExplorerContext {
       cachePath = ExplorerPaths.profileCachePath(network.name, { environment }),
       logs = new EthereumLogCache(Path.join(cachePath, EthereumLogCache.LogsSubpath)),
       balances = new BeaconBalanceStore(Path.join(cachePath, BeaconBalanceStore.BalancesSubpath))
-    if (refresh) logs.clear()
+    if (refresh) await logs.clear()
     return { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs, balances }
   }
 

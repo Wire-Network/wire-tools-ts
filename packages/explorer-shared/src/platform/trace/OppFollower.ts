@@ -5,7 +5,7 @@ import { envelopeStorageChecksum } from "@wireio/debugging-shared"
 import { AttestationType, ChainKind, Envelope, Message, type AttestationEntry } from "@wireio/opp-typescript-models"
 import { Either } from "@3fv/prelude-ts"
 import { getLogger, getValue } from "@wireio/shared"
-import { groupBy, identity, range, sortBy, uniqBy } from "lodash"
+import { groupBy, identity, range, sortBy, takeRight, uniqBy } from "lodash"
 import { match } from "ts-pattern"
 
 import { ChainInspector } from "../../inspectors/index.js"
@@ -26,6 +26,7 @@ import {
   OppEnvelopeStore,
   OppPayload,
   OppPayloadKind,
+  OppPayloadPassage,
   type OppChunking,
   type OppDeliveryRoute,
   type OppDispatch,
@@ -38,8 +39,8 @@ const log = getLogger(__filename)
 /**
  * Follows a transaction's data through OPP. From the transaction's OPP
  * payloads it finds each envelope that carried them — an envelope the
- * transaction delivered or emitted, or the stored envelope that carried an
- * attestation or message it queued — then that envelope's deliveries on the
+ * transaction delivered or emitted, or the stored envelope that took an
+ * attestation or message it queued off its chain — then that envelope's deliveries on the
  * destination chain (matched by the sha256 of the bytes, chunks reassembled)
  * and, where a chain dispatches separately, its dispatch transactions. Each
  * further hop starts from the transactions the hop before found.
@@ -147,7 +148,8 @@ export namespace OppFollower {
   /**
    * The envelopes one transaction's OPP payloads were carried by: an envelope
    * it delivers or emits (a whole chunk counts), the stored envelope of a
-   * chunk, and the stored envelopes carrying an attestation or message it queued.
+   * chunk, and the stored envelope that took each attestation or message it
+   * queued off its chain.
    * @param transaction - The transaction.
    * @param depth - The hop the transaction belongs to.
    * @param store - The cluster's OPP store.
@@ -199,17 +201,19 @@ export namespace OppFollower {
     unresolvedAs: (kind: string, reason: string) => Sources
   ): Sources {
     const bytes = () => OppEnricher.bytesOf(OppPayload.value(payload)),
-      delivered = routes.some(route => route.chain === transaction.chain && route.rule === payload.rule),
-      direction: Direction = delivered
-        ? { from: ChainKind.UNKNOWN, to: transaction.chain }
-        : { from: transaction.chain, to: ChainKind.UNKNOWN },
+      direction: Direction =
+        payload.rule.passage === OppPayloadPassage.arrived
+          ? { from: ChainKind.UNKNOWN, to: transaction.chain }
+          : { from: transaction.chain, to: ChainKind.UNKNOWN },
       entrySources = (entries: AttestationEntry[]) =>
-        mergeSources(entries.map(({ type, data }) => attestationSources(type, data, store, unresolvedAs)))
+        mergeSources(entries.map(({ type, data }) => attestationSources(transaction, payload, type, data, store, unresolvedAs)))
     return match(payload.rule.kind)
       .with(OppPayloadKind.envelope, () => ({ envelopes: [summaryOf(bytes(), store, direction)], unresolved: [] }))
       .with(OppPayloadKind.envelopeChunk, () => chunkSources(transaction, payload, bytes(), store, routes, unresolvedAs))
       .with(OppPayloadKind.attestation, () =>
         attestationSources(
+          transaction,
+          payload,
           OppEnricher.attestationTypeOf(OppPayload.argument(payload, payload.rule.typeArgument)),
           bytes(),
           store,
@@ -225,17 +229,45 @@ export namespace OppFollower {
       .exhaustive()
   }
 
-  /** The stored envelopes carrying one attestation, or why there are none. */
+  /** The stored envelope one attestation of a payload crossed in, or why there is none. */
   function attestationSources(
+    transaction: DecodedTransaction,
+    payload: OppPayload,
     type: AttestationType,
     data: Uint8Array,
     store: OppEnvelopeStore,
     unresolvedAs: (kind: string, reason: string) => Sources
   ): Sources {
-    const carriers = store.containing(type, data)
+    const carriers = carriersOf(transaction, payload, type, data, store)
     return carriers.length === 0
       ? unresolvedAs(AttestationType[type] ?? String(type), NotStoredReason)
       : { envelopes: carriers.map(summaryOfStored), unresolved: [] }
+  }
+
+  /**
+   * The stored envelope one attestation of a transaction's payload crossed in:
+   * of those with its bytes, the first its chain sent once the transaction
+   * queued it (to each outpost, when the payload does not name the one it is
+   * sent to), the last its chain closed before the transaction published it,
+   * or the last sent to its chain before it arrived there.
+   */
+  function carriersOf(
+    transaction: DecodedTransaction,
+    payload: OppPayload,
+    type: AttestationType,
+    data: Uint8Array,
+    store: OppEnvelopeStore
+  ): OppStoredEnvelope[] {
+    const { chain, time } = transaction,
+      { passage, destinationArgument } = payload.rule
+    return match(passage)
+      .with(OppPayloadPassage.queued, () => {
+        const to = destinationArgument == null ? undefined : OppEnricher.outpostChainOf(OppPayload.argument(payload, destinationArgument))
+        return uniqBy(store.containing(type, data, { from: chain, to, notBefore: time }), envelope => envelope.to)
+      })
+      .with(OppPayloadPassage.published, () => takeRight(store.containing(type, data, { from: chain, notAfter: time }), 1))
+      .with(OppPayloadPassage.arrived, () => takeRight(store.containing(type, data, { to: chain, notAfter: time }), 1))
+      .exhaustive()
   }
 
   /** A chunk's envelope: itself when whole, else the stored envelope of its epoch sent to its chain. */

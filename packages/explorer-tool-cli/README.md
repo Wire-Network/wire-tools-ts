@@ -10,7 +10,9 @@ fees, events, errors and the inner call tree.
   line around it.
 - **Writes nothing.** Every command is a read. `wex` never signs or sends a transaction.
 - **Output:** command data goes to stdout and diagnostics to stderr, so
-  `wex … --json | jq` works.
+  `wex … --json | jq` works. Control characters in data read from a chain (which could
+  otherwise move the cursor or rewrite what a terminal shows) print escaped: `\n`,
+  `\u001b`.
 
 ---
 
@@ -161,7 +163,9 @@ A window takes any two of `--from`, `--to` and `--for`:
 | Length (`--for`) | `30s`, `5m`, `1h30m` |
 
 `--for` alone is the next stretch from now. A window that ends in the future is
-**followed**: new transactions print as their blocks arrive until the window ends.
+**followed**: new transactions print as their blocks arrive until the window ends. The
+chain is read a little longer (12 s on Ethereum, 3 s on Solana, 2 s on WIRE), so a block
+made in the window's last moments is not missed for arriving after it.
 Ctrl-C stops a followed window and exits 130; a second Ctrl-C exits at once.
 
 | Flag | Chain | Meaning |
@@ -221,13 +225,13 @@ whose nodes answers, such as a flow's cluster after the flow has ended, fails at
 one line:
 
 ```
-[wex] contracts failed: cluster /tmp/wire-flow is not running: no node answers (EVM http://127.0.0.1:10545, SVM http://127.0.0.1:10899, WIRE http://127.0.0.1:10888)
+[wex] contracts failed: cluster /tmp/wire-flow is not running: no node answers (EVM 127.0.0.1:10545, SVM 127.0.0.1:10899, WIRE 127.0.0.1:10888)
 ```
 
 When only some nodes answer, `wex` warns once for each chain whose node does not, and
 lists that chain's contracts from the cluster's records only (an Ethereum proxy matched to
 its artifact by name). A command that has to read that chain fails with
-`the cluster's EVM node (http://127.0.0.1:10545) does not answer`.
+`the cluster's EVM node (127.0.0.1:10545) does not answer`.
 
 ### `wex contracts` — the cluster's contracts
 
@@ -314,7 +318,7 @@ hop 1  OPP envelope  epoch 1  WIRE → EVM  dd7030ca7c861fd0  2026-12-04 22:30:0
 
 | Flag | Meaning |
 |---|---|
-| `--follow` | Follow the transaction's data through OPP: the envelope that carried it (one it delivered or emitted, or the stored envelope of an attestation it queued) and the destination chain's transactions that delivered it. On Solana, the epoch's `dispatch_attestations` cranks are listed as well. |
+| `--follow` | Follow the transaction's data through OPP: the envelope that carried it (one it delivered or emitted, or the first stored envelope that took an attestation it queued off its chain) and the destination chain's transactions that delivered it. On Solana, the epoch's `dispatch_attestations` cranks are listed as well. |
 | `--hops <n>` | How many hops to follow (default 1). Each hop starts from the transactions the hop before found. Requires `--follow`. |
 
 Envelopes are matched by the sha256 of their bytes, the key the cluster's OPP store
@@ -646,8 +650,10 @@ A validator's **earnings** come from the balances `wex` recorded at the two roun
 - **earned** = change − top-ups + withdrawals in the round;
 - a validator activated during the round starts from its 32 ETH deposit
   (note `from its 32 ETH deposit`);
-- a validator that left during the round counts its balance at its withdrawable epoch
-  as withdrawn;
+- a validator that left counts the balance it left with as withdrawn in the round that
+  balance was paid out (its recorded balance fell to nothing), which can be rounds after
+  its withdrawable epoch; until that payout is proven to the pool, the note says so and
+  its earnings are unknown;
 - **ORACLE** appears only when the winning report's balances differ from the ones `wex`
   recorded;
 - a missing balance is named in the note (`no balance recorded at slot …`): run the

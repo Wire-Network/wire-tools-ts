@@ -15,6 +15,7 @@ import {
   type DecodedCall,
   type DecodedTransaction
 } from "@wireio/explorer-shared"
+import { OutpostChainCodename } from "@wireio/cluster-tool-shared"
 import {
   AttestationType,
   ChainKind,
@@ -23,6 +24,7 @@ import {
   Message,
   SyndicateLIQ
 } from "@wireio/opp-typescript-models"
+import { SlugName } from "@wireio/sdk-core"
 
 import {
   BatchOperator,
@@ -63,9 +65,10 @@ function deliver(envelope: Envelope): DecodedCall {
   return createCall("sysio.msgch::deliver", [bytesArgument("data", toHex(Envelope.toBinary(envelope), ""))])
 }
 
-/** A WIRE `sysio.msgch::queueout` of the fixture syndication numbered `sequence`. */
-function queueout(sequence?: bigint): DecodedCall {
+/** A WIRE `sysio.msgch::queueout` of the fixture syndication numbered `sequence`, naming the outpost it is sent to when given. */
+function queueout(sequence?: bigint, destination?: OutpostChainCodename): DecodedCall {
   return createCall("sysio.msgch::queueout", [
+    ...(destination != null ? [{ name: "chain_code", type: "uint64", value: String(SlugName.from(destination)) }] : []),
     { name: "attest_type", type: "AttestationType", value: AttestationType.SYNDICATE_LIQ },
     bytesArgument("data", toHex(SyndicateLIQ.toBinary(createSyndication(sequence)), ""))
   ])
@@ -343,8 +346,55 @@ describe("OppFollower", () => {
       })
     })
 
+    it("follows an attestation whose bytes cross every epoch, to every chain, through the envelope it crossed in", async () => {
+      const epochs = [1, 2, 3, 4],
+        epochOffset = (epoch: number) => (epoch - 1) * 60,
+        directions = [
+          DebugOutpostEndpointsType.DEPOT_OUTPOST_ETHEREUM,
+          DebugOutpostEndpointsType.DEPOT_OUTPOST_SOLANA,
+          DebugOutpostEndpointsType.OUTPOST_ETHEREUM_DEPOT
+        ]
+      epochs.forEach(epochIndex =>
+        directions.forEach(direction =>
+          writeStoredEnvelope(
+            storePath,
+            createEnvelope({ epochIndex, epochTimestamp: BigInt(EpochTimestampMs + epochOffset(epochIndex) * 1_000) }),
+            direction
+          )
+        )
+      )
+      const store = await OppEnvelopeStore.load(storePath),
+        payload = toHex(SyndicateLIQ.toBinary(createSyndication())),
+        followed = (transaction: DecodedTransaction) =>
+          OppFollower.sourcesOf(transaction, 1, store).envelopes.map(({ epochIndex, from, to }) => [epochIndex, from, to]),
+        onEthereum = (member: string, seconds: number) =>
+          at(ChainKind.EVM, member, seconds, [
+            createCall(member, [{ name: "attestationType", type: "uint16", value: BigInt(AttestationType.SYNDICATE_LIQ) }, bytesArgument("data", payload)])
+          ]),
+        published = at(ChainKind.EVM, "publish", epochOffset(2) + 5, [
+          createCall("publishOutboundEnvelope", [{ name: "messages", type: "bytes[]", value: [toHex(Message.toBinary(createMessage()))] }])
+        ])
+      expect(followed(at(ChainKind.WIRE, "queue", epochOffset(3) - 20, [queueout(undefined, OutpostChainCodename.SOLANA)]))).toEqual([
+        [3, ChainKind.WIRE, ChainKind.SVM]
+      ])
+      expect(followed(at(ChainKind.WIRE, "queue", epochOffset(3), [queueout(undefined, OutpostChainCodename.ETHEREUM)]))).toEqual([
+        [3, ChainKind.WIRE, ChainKind.EVM]
+      ])
+      expect(followed(at(ChainKind.WIRE, "queue", epochOffset(3), [queueout()]))).toEqual([
+        [3, ChainKind.WIRE, ChainKind.EVM],
+        [3, ChainKind.WIRE, ChainKind.SVM]
+      ])
+      expect(followed(onEthereum("addAttestation", epochOffset(1) + 1))).toEqual([[2, ChainKind.EVM, ChainKind.WIRE]])
+      expect(followed(published)).toEqual([[2, ChainKind.EVM, ChainKind.WIRE]])
+      expect(followed(onEthereum("handleInternalAttestation", epochOffset(2) + 5))).toEqual([[2, ChainKind.WIRE, ChainKind.EVM]])
+      expect(followed(onEthereum("addAttestation", epochOffset(4) + 1))).toEqual([])
+      expect(OppFollower.sourcesOf(onEthereum("addAttestation", epochOffset(4) + 1), 1, store).unresolved).toMatchObject([
+        { reason: OppFollower.NotStoredReason }
+      ])
+    })
+
     it("follows the attestations of published messages, and an emitted envelope from the chain that emitted it", async () => {
-      writeStoredEnvelope(storePath, createEnvelope(), DebugOutpostEndpointsType.DEPOT_OUTPOST_ETHEREUM)
+      writeStoredEnvelope(storePath, createEnvelope(), DebugOutpostEndpointsType.OUTPOST_ETHEREUM_DEPOT)
       const store = await OppEnvelopeStore.load(storePath),
         messageHex = toHex(Message.toBinary(createMessage())),
         published = at(ChainKind.EVM, "publish", 0, [

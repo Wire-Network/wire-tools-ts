@@ -76,6 +76,20 @@ describe("BeaconBalanceStore", () => {
     expect(store.balancesAt(501).get("1")).toBe(12n)
   })
 
+  it("goes on after a run that died while it stored a reading", async () => {
+    await store.store(reading(500, { "1": "10" }))
+    Fs.appendFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), '{"slot":501,"sou')
+    expect(store.balancesAt(500).get("1")).toBe(10n)
+    expect(await store.store(reading(501, { "1": "12" }))).toEqual(["1"])
+    expect(store.history("1").map(entry => entry.slot)).toEqual([500, 501])
+  })
+
+  it("fails on a whole line that is not a reading, rather than leave it out", async () => {
+    await store.store(reading(500, { "1": "10" }))
+    Fs.appendFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), '{"slot":501,"sou\n')
+    expect(() => store.balancesAt(500)).toThrow()
+  })
+
   describe("history", () => {
     it("gives one validator's balances across every file, oldest slot first, with where each came from", async () => {
       await store.store(reading(4_545_760, { "1657045": "32083000000", "1657046": "32178000000" }))

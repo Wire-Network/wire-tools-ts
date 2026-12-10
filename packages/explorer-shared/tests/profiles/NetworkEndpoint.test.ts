@@ -46,6 +46,19 @@ describe("NetworkEndpoint", () => {
     })
   })
 
+  it("accepts a URL fetch takes, and refuses the others without quoting them", async () => {
+    expect(() => NetworkEndpoint.assertFetchable("https://node.example/v1/secret?key=secret")).not.toThrow()
+    const refused = {
+      "https://someone:secret@node.example/v1": "node.example: its URL holds a user or a password, which an HTTP request cannot carry",
+      "https://secret@node.example/v1": "node.example: its URL holds a user or a password, which an HTTP request cannot carry",
+      "not a url/secret": `${NetworkEndpoint.InvalidUrlDescription}: it cannot be dialled`
+    }
+    for (const [url, message] of Object.entries(refused)) {
+      expect(() => NetworkEndpoint.assertFetchable(url)).toThrow(new Error(message))
+      await expect(fetch(url)).rejects.toThrow("secret")
+    }
+  })
+
   it("describes an unparsable URL without echoing it", () => {
     expect(NetworkEndpoint.describeUrl("not a url/secret")).toBe(NetworkEndpoint.InvalidUrlDescription)
   })

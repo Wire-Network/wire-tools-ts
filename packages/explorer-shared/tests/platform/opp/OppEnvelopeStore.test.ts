@@ -58,9 +58,13 @@ describe("OppEnvelopeStore", () => {
     expect(store.find("0000000000000000")).toBeUndefined()
   })
 
-  it("finds the envelopes that carried an attestation, by its type and bytes, in epoch order", async () => {
+  it("finds the envelopes that carried an attestation, by its type and bytes, in time order", async () => {
     writeStoredEnvelope(storePath, createEnvelope({ epochIndex: 3 }), DebugOutpostEndpointsType.DEPOT_OUTPOST_ETHEREUM)
-    writeStoredEnvelope(storePath, createEnvelope({ epochIndex: 2 }), DebugOutpostEndpointsType.DEPOT_OUTPOST_SOLANA)
+    writeStoredEnvelope(
+      storePath,
+      createEnvelope({ epochIndex: 2, epochTimestamp: BigInt(EpochTimestampMs - 1_000) }),
+      DebugOutpostEndpointsType.DEPOT_OUTPOST_SOLANA
+    )
     writeStoredEnvelope(
       storePath,
       createEnvelope({ epochIndex: 4, messages: [createMessage(8n)] }),
@@ -73,6 +77,32 @@ describe("OppEnvelopeStore", () => {
     ])
     expect(store.containing(AttestationType.SYNDICATE_LIQ, syndicationBytes(8n)).map(({ epochIndex }) => epochIndex)).toEqual([4])
     expect(store.containing(AttestationType.DESYNDICATE_LIQ, syndicationBytes())).toEqual([])
+  })
+
+  it("finds only those that crossed where and when they are looked for", async () => {
+    const times = [0, 60_000, 120_000].map(offset => new Date(EpochTimestampMs + offset)),
+      directions = [
+        DebugOutpostEndpointsType.DEPOT_OUTPOST_ETHEREUM,
+        DebugOutpostEndpointsType.DEPOT_OUTPOST_SOLANA,
+        DebugOutpostEndpointsType.OUTPOST_ETHEREUM_DEPOT
+      ]
+    times.forEach((time, position) =>
+      directions.forEach(direction =>
+        writeStoredEnvelope(storePath, createEnvelope({ epochIndex: position + 1, epochTimestamp: BigInt(time.getTime()) }), direction)
+      )
+    )
+    const store = await OppEnvelopeStore.load(storePath),
+      found = (crossing: OppEnvelopeStore.Crossing) =>
+        store.containing(AttestationType.SYNDICATE_LIQ, syndicationBytes(), crossing).map(({ epochIndex, from, to }) => [epochIndex, from, to])
+    expect(found({})).toHaveLength(9)
+    expect(found({ from: ChainKind.EVM, notBefore: times[1] })).toEqual([
+      [2, ChainKind.EVM, ChainKind.WIRE],
+      [3, ChainKind.EVM, ChainKind.WIRE]
+    ])
+    expect(found({ from: ChainKind.WIRE, to: ChainKind.SVM, notAfter: times[0] })).toEqual([[1, ChainKind.WIRE, ChainKind.SVM]])
+    expect(found({ to: ChainKind.EVM, notBefore: new Date(times[0].getTime() + 1), notAfter: new Date(times[2].getTime() - 1) })).toEqual([
+      [2, ChainKind.WIRE, ChainKind.EVM]
+    ])
   })
 
   it("is empty when the cluster has no store yet", async () => {

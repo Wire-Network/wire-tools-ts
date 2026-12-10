@@ -13,7 +13,7 @@ import {
   toStakingCaptureCommandOptions
 } from "@wireio/explorer-tool-cli"
 
-import { createFakeInspector, createNetworksFile, createTestContext, TestNetworkName } from "../../common/fixtures.js"
+import { cachedLogsFile, createFakeInspector, createNetworksFile, createTestContext, TestNetworkName, writeCachedLogs } from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
 /** A manifest the capture returns. */
@@ -108,14 +108,14 @@ describe("StakingCaptureCommand", () => {
 
   it("clears the profile's event cache first with --refresh", async () => {
     const logsPath = Path.join(cachePath, "wex", TestNetworkName, EthereumLogCache.LogsSubpath),
+      cache = writeCachedLogs(logsPath),
       { context } = createTestContext(createFakeInspector())
-    Fs.mkdirSync(logsPath, { recursive: true })
-    Fs.writeFileSync(Path.join(logsPath, EthereumLogCache.StateFilename), "{}")
     await runStakingCapture(
       context,
       toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, refresh: true }, false, environment)
     )
-    expect(Fs.existsSync(Path.join(logsPath, EthereumLogCache.StateFilename))).toBe(false)
+    expect(cache.readState()).toEqual({ addresses: {} })
+    expect(Fs.existsSync(cachedLogsFile(logsPath))).toBe(false)
   })
 
   it("runs as staking capture, failing usage without a network", async () => {

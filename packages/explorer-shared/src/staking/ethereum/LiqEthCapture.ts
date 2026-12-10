@@ -7,7 +7,7 @@ import { getLogger } from "@wireio/shared"
 import type { ethers } from "ethers"
 import { defaults } from "lodash"
 
-import { BeaconClient, BeaconUnavailableError } from "../../clients/index.js"
+import { BeaconClient, BeaconUnavailableError, EthereumProvider } from "../../clients/index.js"
 import type { EthereumLogCache } from "../../events/index.js"
 import type { ChainInspector } from "../../inspectors/index.js"
 import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
@@ -235,7 +235,8 @@ export namespace LiqEthCapture {
       { provider } = inspector,
       config = defaults({ ...options }, await createLiqEthCaptureDefaultOptions(provider)) as LiqEthCaptureConfig,
       { block } = config,
-      [pinned, finalized] = [await provider.getBlock(block), await provider.getBlock(FinalizedTag)],
+      pinned = await EthereumProvider.awaitBlock(provider, block),
+      finalized = await EthereumProvider.awaitBlock(provider, FinalizedTag),
       deployment = LiqEthDeployment.create(registry),
       write = (file: string, value: unknown) => writeFile(outputPath, file, jsonUtils.toDocument(value))
     log.info(`[explorer] capturing ${network.name} at block ${block} into ${outputPath}`)

@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises"
+
 import { BN, BorshCoder, LangErrorCode, utils, type Idl } from "@coral-xyz/anchor"
 import {
   ComputeBudgetProgram,
@@ -493,6 +495,26 @@ describe("ChainInspectorSVM", () => {
         ChainInspectorSVM.SignaturePageSize
       )
       expect(list.mock.calls[1][1]).toMatchObject({ before: `p${ChainInspectorSVM.SignaturePageSize - 1}` })
+    })
+
+    it("reads what was confirmed up to a followed window's end while its last pass ran, and what is confirmed after", async () => {
+      const now = Date.now(),
+        seconds = Math.floor(now / 1_000) - BlockTime,
+        listed = [info("a", 10, seconds)]
+      jest.spyOn(Connection.prototype, "getSignaturesForAddress").mockImplementation(async (_address, options) =>
+        options.until == null ? [...listed] : listed.slice(0, listed.findIndex(({ signature }) => signature === options.until))
+      )
+      jest.spyOn(Connection.prototype, "getParsedTransaction").mockImplementation(async signature => {
+        if (signature === "a") {
+          await delay(150)
+          listed.unshift(info("b", 20, seconds))
+          setTimeout(() => listed.unshift(info("c", 30, seconds)), 50)
+        }
+        return createParsed()
+      })
+      const following = { from: new Date(now - 10_000), to: new Date(now + 100), follow: true },
+        found = await collect(inspector.activity(following, { targets: [Program], pollIntervalMs: 10, arrivalGraceMs: 300 }))
+      expect(found.map(transaction => transaction.id)).toEqual(["a", "b", "c"])
     })
 
     it("needs a target", async () => {

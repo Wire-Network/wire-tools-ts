@@ -144,6 +144,15 @@ test("a reverted write, a plugin revert and a revert not directly after a read s
   }
 })
 
+test("a plugin revert logged directly after a read stays fatal, and is quoted whole", async () => {
+  const [, request] = failedRequestLines("EthCall", "custom error 0xe07c8dba"),
+    revert = "error outpost_ethereum_client: eth_call failed: execution reverted: OPP_InvalidEnvelope()",
+    result = await probe([request, revert], false)
+  Assert.equal(result.fatalCount, 1)
+  Assert.deepEqual(result.fatalTail, [revert])
+  Assert.equal(result.noiseCount, 0)
+})
+
 test("a read reverted by a freeze refusal keeps the freeze classing", async () => {
   const lines = failedRequestLines("EthCall", "EnforcedPause()"),
     expected = await probe(lines, true),

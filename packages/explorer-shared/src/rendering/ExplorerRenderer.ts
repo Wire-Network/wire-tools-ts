@@ -16,6 +16,7 @@ import type {
   StakingValidatorDetail
 } from "../model/index.js"
 import type { LiqEthCapture } from "../staking/index.js"
+import { textUtils } from "../utils/index.js"
 import { OutputFormat } from "./OutputFormat.js"
 import type { ExplorerRendererBackend, RenderConfig, RenderOptions } from "./RenderOptions.js"
 import { JsonExplorerRenderer } from "./renderers/JsonExplorerRenderer.js"
@@ -45,7 +46,7 @@ export namespace ExplorerRenderer {
     transaction: DecodedTransaction,
     options: RenderOptions = {}
   ): string {
-    return backendFor(format).transaction(transaction, resolve(options))
+    return backendFor(format).transaction(shown(format, transaction), resolve(options))
   }
 
   /**
@@ -61,7 +62,7 @@ export namespace ExplorerRenderer {
     state: ContractState,
     options: RenderOptions = {}
   ): string {
-    return backendFor(format).state(state, resolve(options))
+    return backendFor(format).state(shown(format, state), resolve(options))
   }
 
   /**
@@ -77,7 +78,7 @@ export namespace ExplorerRenderer {
     contracts: RegisteredContract[],
     options: RenderOptions = {}
   ): string {
-    return backendFor(format).contracts(contracts, resolve(options))
+    return backendFor(format).contracts(shown(format, contracts), resolve(options))
   }
 
   /**
@@ -89,7 +90,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered trace.
    */
   export function trace(format: OutputFormat, trace: OppTrace, options: RenderOptions = {}): string {
-    return backendFor(format).trace(trace, resolve(options))
+    return backendFor(format).trace(shown(format, trace), resolve(options))
   }
 
   /**
@@ -101,7 +102,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered text.
    */
   export function capture(format: OutputFormat, manifest: LiqEthCapture.Manifest, options: RenderOptions = {}): string {
-    return backendFor(format).capture(manifest, resolve(options))
+    return backendFor(format).capture(shown(format, manifest), resolve(options))
   }
 
   /**
@@ -113,7 +114,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered list.
    */
   export function validators(format: OutputFormat, list: StakingValidator.List, options: RenderOptions = {}): string {
-    return backendFor(format).validators(list, resolve(options))
+    return backendFor(format).validators(shown(format, list), resolve(options))
   }
 
   /**
@@ -125,7 +126,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered validator.
    */
   export function validator(format: OutputFormat, detail: StakingValidatorDetail, options: RenderOptions = {}): string {
-    return backendFor(format).validator(detail, resolve(options))
+    return backendFor(format).validator(shown(format, detail), resolve(options))
   }
 
   /**
@@ -137,7 +138,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered list.
    */
   export function operators(format: OutputFormat, list: StakingOperator.List, options: RenderOptions = {}): string {
-    return backendFor(format).operators(list, resolve(options))
+    return backendFor(format).operators(shown(format, list), resolve(options))
   }
 
   /**
@@ -149,7 +150,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered run.
    */
   export function balances(format: OutputFormat, list: StakingBalanceRecord.List, options: RenderOptions = {}): string {
-    return backendFor(format).balances(list, resolve(options))
+    return backendFor(format).balances(shown(format, list), resolve(options))
   }
 
   /**
@@ -161,7 +162,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered flows.
    */
   export function flows(format: OutputFormat, flows: StakingFlows, options: RenderOptions = {}): string {
-    return backendFor(format).flows(flows, resolve(options))
+    return backendFor(format).flows(shown(format, flows), resolve(options))
   }
 
   /**
@@ -173,7 +174,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered rounds.
    */
   export function rounds(format: OutputFormat, list: StakingRound.List, options: RenderOptions = {}): string {
-    return backendFor(format).rounds(list, resolve(options))
+    return backendFor(format).rounds(shown(format, list), resolve(options))
   }
 
   /**
@@ -185,7 +186,7 @@ export namespace ExplorerRenderer {
    * @returns The rendered yield.
    */
   export function yieldOf(format: OutputFormat, yieldRead: StakingYield, options: RenderOptions = {}): string {
-    return backendFor(format).yield(yieldRead, resolve(options))
+    return backendFor(format).yield(shown(format, yieldRead), resolve(options))
   }
 
   /**
@@ -197,7 +198,15 @@ export namespace ExplorerRenderer {
    * @returns The rendered summary.
    */
   export function summary(format: OutputFormat, summary: StakingSummary, options: RenderOptions = {}): string {
-    return backendFor(format).summary(summary, resolve(options))
+    return backendFor(format).summary(shown(format, summary), resolve(options))
+  }
+
+  /** What a format renders of a model: text goes to a terminal, so the control characters chain data holds are escaped. */
+  function shown<T>(format: OutputFormat, model: T): T {
+    return match(format)
+      .with(OutputFormat.text, () => textUtils.printable(model))
+      .with(OutputFormat.json, () => model)
+      .exhaustive()
   }
 
   /** Options over their defaults. */

@@ -66,7 +66,7 @@ import {
   type NativeAmount,
   type StateEntry
 } from "../../model/index.js"
-import type { TimeWindow } from "../../time/index.js"
+import { TimeWindow } from "../../time/index.js"
 import {
   ChainInspector,
   type ActivityOptions,
@@ -138,6 +138,7 @@ export class ChainInspectorSVM implements ChainInspector {
     const {
       targets = [],
       pollIntervalMs = ChainInspector.DefaultPollIntervalMs,
+      arrivalGraceMs = ChainInspectorSVM.ArrivalGraceMs,
       signal
     } = options
     Assert.ok(
@@ -147,21 +148,19 @@ export class ChainInspectorSVM implements ChainInspector {
     const keys = targets.map(target => new PublicKey(target)),
       newest = new Map<string, string>(),
       seen = new Set<string>()
-    let infos = (
-      await Promise.all(keys.map(key => this.signaturesInWindow(key, window, newest)))
-    ).flat()
+    let read = (key: PublicKey) => this.signaturesInWindow(key, window, newest)
     while (!signal?.aborted) {
+      const closed = TimeWindow.hasClosed(window, arrivalGraceMs),
+        infos = (await Promise.all(keys.map(read))).flat()
       for (const info of ChainInspectorSVM.oldestFirst(infos, seen)) {
         seen.add(info.signature)
         yield await this.transaction(info.signature)
       }
-      if (!window.follow || Date.now() > window.to.getTime()) return
+      if (closed) return
+      read = key => this.signaturesSince(key, window, newest)
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
         log.debug(`[explorer] Solana follow wait ended: ${error}`)
       })
-      infos = (
-        await Promise.all(keys.map(key => this.signaturesSince(key, window, newest)))
-      ).flat()
     }
   }
 
@@ -656,6 +655,8 @@ export namespace ChainInspectorSVM {
   export const MaxTransactionVersion = 0
   /** Milliseconds per second (block times are seconds). */
   export const MsPerSecond = 1_000
+  /** How long after a following window's end its last transactions may still be confirmed, in milliseconds. */
+  export const ArrivalGraceMs = 3_000
   /** Signatures per `getSignaturesForAddress` page (the RPC maximum). */
   export const SignaturePageSize = 1_000
   /** The most signature pages one window scan reads per address. */

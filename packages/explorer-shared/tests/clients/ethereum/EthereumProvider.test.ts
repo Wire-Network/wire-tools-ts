@@ -134,6 +134,70 @@ describe("EthereumProvider", () => {
     expect(told.requests).toEqual([])
   })
 
+  describe("awaitBlock and awaitReceipt", () => {
+    /** A provider whose reads answer `answers` in turn. */
+    function readerOf(...answers: unknown[]) {
+      const read = jest.fn(async (..._args: unknown[]) => answers.shift())
+      return { read, provider: { getBlock: read, getTransactionReceipt: read } as unknown as ethers.Provider }
+    }
+
+    it("ask again while the node has no such block or receipt", async () => {
+      const blocks = readerOf(null, null, { number: 7 }),
+        receipts = readerOf(null, { hash: Word })
+      await expect(EthereumProvider.awaitBlock(blocks.provider, 7, true, { transientDelayMs: 0 })).resolves.toEqual({ number: 7 })
+      await expect(EthereumProvider.awaitReceipt(receipts.provider, Word, { transientDelayMs: 0 })).resolves.toEqual({ hash: Word })
+      expect(blocks.read.mock.calls).toEqual([[7, true], [7, true], [7, true]])
+      expect(receipts.read.mock.calls).toEqual([[Word], [Word]])
+    })
+
+    it("fail, naming what is missing, once their tries are used up", async () => {
+      const options = { transientAttempts: 2, transientDelayMs: 0 },
+        { read, provider } = readerOf()
+      await expect(EthereumProvider.awaitBlock(provider, "finalized", false, options)).rejects.toThrow("the node has no block finalized")
+      await expect(EthereumProvider.awaitReceipt(provider, Word, options)).rejects.toThrow(`the node has no receipt of transaction ${Word}`)
+      expect(read).toHaveBeenCalledTimes(4)
+    })
+
+    it("pass on a read that fails, without asking again", async () => {
+      const read = jest.fn().mockRejectedValue(new Error("node gone"))
+      await expect(EthereumProvider.awaitBlock({ getBlock: read } as unknown as ethers.Provider, 7)).rejects.toThrow("node gone")
+      expect(read).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("isUnsupportedMethod", () => {
+    it("is true when the node says it does not have, or does not offer, the method", async () => {
+      const answers = [
+        { code: -32_601, message: "nope" },
+        { code: -32_004, message: "nope" },
+        { code: -32_600, message: "the method debug_traceTransaction does not exist/is not available" },
+        { code: -32_000, message: "debug_traceTransaction is not available on the Free tier" },
+        { code: 35, message: "Method is not whitelisted" },
+        { code: -32_000, message: "Unsupported method: debug_traceTransaction" }
+      ]
+      for (const error of answers) {
+        const failure = await failureOf(node([], { error }).provider.send("debug_traceTransaction", [Word]))
+        expect([error.message, EthereumProvider.isUnsupportedMethod(failure)]).toEqual([error.message, true])
+      }
+      expect(EthereumProvider.isUnsupportedMethod(serverError("403 Forbidden"))).toBe(true)
+      expect(EthereumProvider.isUnsupportedMethod(new Error("the method debug_traceTransaction does not exist"))).toBe(true)
+    })
+
+    it("is false for a failure of the one request", async () => {
+      const answers = [
+        { code: -32_000, message: "transaction not found" },
+        { code: -32_000, message: "required historical state unavailable" },
+        { code: -32_000, message: "execution timeout" }
+      ]
+      for (const error of answers) {
+        const failure = await failureOf(node([], { error }).provider.send("debug_traceTransaction", [Word]))
+        expect([error.message, EthereumProvider.isUnsupportedMethod(failure)]).toEqual([error.message, false])
+      }
+      const others = [serverError("504 Gateway Timeout"), serverError("429 Too Many Requests"), connectionError("ECONNRESET"), undefined]
+      expect(others.map(error => EthereumProvider.isUnsupportedMethod(error))).toEqual([false, false, false, false])
+    })
+  })
+
   describe("isTransient", () => {
     it("is true for a server failure, a rate limit, a timeout and a dropped connection", () => {
       expect(EthereumProvider.isTransient(serverError("504 Gateway Timeout"))).toBe(true)

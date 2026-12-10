@@ -1,4 +1,4 @@
-import { OppPayloadKind, OppPayloadRule, OppPayloadRules } from "@wireio/explorer-shared"
+import { OppPayloadKind, OppPayloadPassage, OppPayloadRule, OppPayloadRules } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { uniqBy } from "lodash"
 
@@ -32,7 +32,14 @@ describe("OppPayloadRules", () => {
     ])
   })
 
-  it("identifies payload kinds by their own names", () => {
-    Object.entries(OppPayloadKind).forEach(([key, value]) => expect(value).toBe(key))
+  it("says how each payload stands to its envelope", () => {
+    const membersOf = (passage: OppPayloadPassage) => OppPayloadRules.filter(rule => rule.passage === passage).map(({ member }) => member)
+    expect(membersOf(OppPayloadPassage.queued)).toEqual(["OutboundMessage", "addAttestation", "sysio.msgch::queueout"])
+    expect(membersOf(OppPayloadPassage.published)).toEqual(["OPPEnvelope", "publishOutboundEnvelope"])
+    expect(membersOf(OppPayloadPassage.arrived)).toEqual(["epochIn", "handleInternalAttestation", "epoch_in", "sysio.msgch::deliver"])
+  })
+
+  it("identifies payload kinds and passages by their own names", () => {
+    ;[OppPayloadKind, OppPayloadPassage].flatMap(Object.entries).forEach(([key, value]) => expect(value).toBe(key))
   })
 })

@@ -14,6 +14,16 @@ export enum OppPayloadKind {
   attestation = "attestation"
 }
 
+/** How a payload stands to the envelope it crosses in, when a transaction carries it. */
+export enum OppPayloadPassage {
+  /** It waits for a later envelope to take it off the transaction's chain. */
+  queued = "queued",
+  /** The envelope taking it off the transaction's chain is closed already. */
+  published = "published",
+  /** An envelope has brought it to the transaction's chain. */
+  arrived = "arrived"
+}
+
 /**
  * Where an OPP payload travels as an opaque byte argument: a function, event,
  * instruction or action of one chain, and the argument that carries it. The
@@ -29,8 +39,12 @@ export interface OppPayloadRule {
   argument: string
   /** What the payload is. */
   kind: OppPayloadKind
+  /** How it stands to the envelope it crosses in. */
+  passage: OppPayloadPassage
   /** For {@link OppPayloadKind.attestation}: the argument holding its `AttestationType`. */
   typeArgument?: string
+  /** For a payload on the depot: the argument holding the `sysio.chains` code of the outpost it is sent to. */
+  destinationArgument?: string
   /** For {@link OppPayloadKind.envelopeChunk}: the argument holding the whole envelope's length in bytes. */
   totalBytesArgument?: string
 }
@@ -41,7 +55,8 @@ export namespace OppPayloadRule {
     chain: ChainKind.EVM,
     member: "epochIn",
     argument: "envelopeData",
-    kind: OppPayloadKind.envelope
+    kind: OppPayloadKind.envelope,
+    passage: OppPayloadPassage.arrived
   }
 
   /** Solana: one chunk of a batch operator's inbound envelope delivery to `liqsol_core`. */
@@ -50,6 +65,7 @@ export namespace OppPayloadRule {
     member: "epoch_in",
     argument: "chunk_data",
     kind: OppPayloadKind.envelopeChunk,
+    passage: OppPayloadPassage.arrived,
     totalBytesArgument: "total_bytes"
   }
 
@@ -58,7 +74,8 @@ export namespace OppPayloadRule {
     chain: ChainKind.WIRE,
     member: "sysio.msgch::deliver",
     argument: "data",
-    kind: OppPayloadKind.envelope
+    kind: OppPayloadKind.envelope,
+    passage: OppPayloadPassage.arrived
   }
 }
 
@@ -70,14 +87,33 @@ export namespace OppPayloadRule {
  */
 export const OppPayloadRules: readonly OppPayloadRule[] = [
   OppPayloadRule.EthereumEpochIn,
-  { chain: ChainKind.EVM, member: "OPPEnvelope", argument: "data", kind: OppPayloadKind.envelope },
-  { chain: ChainKind.EVM, member: "OutboundMessage", argument: "message", kind: OppPayloadKind.message },
-  { chain: ChainKind.EVM, member: "publishOutboundEnvelope", argument: "messages", kind: OppPayloadKind.messageList },
+  {
+    chain: ChainKind.EVM,
+    member: "OPPEnvelope",
+    argument: "data",
+    kind: OppPayloadKind.envelope,
+    passage: OppPayloadPassage.published
+  },
+  {
+    chain: ChainKind.EVM,
+    member: "OutboundMessage",
+    argument: "message",
+    kind: OppPayloadKind.message,
+    passage: OppPayloadPassage.queued
+  },
+  {
+    chain: ChainKind.EVM,
+    member: "publishOutboundEnvelope",
+    argument: "messages",
+    kind: OppPayloadKind.messageList,
+    passage: OppPayloadPassage.published
+  },
   {
     chain: ChainKind.EVM,
     member: "addAttestation",
     argument: "data",
     kind: OppPayloadKind.attestation,
+    passage: OppPayloadPassage.queued,
     typeArgument: "attestationType"
   },
   {
@@ -85,6 +121,7 @@ export const OppPayloadRules: readonly OppPayloadRule[] = [
     member: "handleInternalAttestation",
     argument: "data",
     kind: OppPayloadKind.attestation,
+    passage: OppPayloadPassage.arrived,
     typeArgument: "attestationType"
   },
   OppPayloadRule.SolanaEpochIn,
@@ -94,6 +131,8 @@ export const OppPayloadRules: readonly OppPayloadRule[] = [
     member: "sysio.msgch::queueout",
     argument: "data",
     kind: OppPayloadKind.attestation,
-    typeArgument: "attest_type"
+    passage: OppPayloadPassage.queued,
+    typeArgument: "attest_type",
+    destinationArgument: "chain_code"
   }
 ]
