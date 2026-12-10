@@ -62,11 +62,15 @@ interface MinedFields {
   status?: number
   logs?: ChainInspectorEVM.LogEntry[]
   contractAddress?: string
+  /** The blob gas a blob-carrying transaction used. */
+  blobGasUsed?: bigint
+  /** The blob gas price it paid. */
+  blobGasPrice?: bigint
 }
 
 /** A mined transaction's response, receipt and block, as the provider returns them. */
 function createMined(fields: MinedFields) {
-  const { to = Pool, data = "0x", value = 0n, status = 1, logs = [], contractAddress = null } = fields
+  const { to = Pool, data = "0x", value = 0n, status = 1, logs = [], contractAddress = null, blobGasUsed = null, blobGasPrice = null } = fields
   return {
     transaction: { hash: Hash, from: Sender, to, data, value, gasLimit: 60_000n, nonce: 7 },
     receipt: {
@@ -76,6 +80,8 @@ function createMined(fields: MinedFields) {
       logs,
       gasUsed: GasUsed,
       gasPrice: GasPrice,
+      blobGasUsed,
+      blobGasPrice,
       blockNumber: 12,
       index: 0
     },
@@ -189,6 +195,20 @@ describe("ChainInspectorEVM", () => {
           }
         ]
       })
+    })
+
+    it("counts a blob-carrying transaction's blob gas in its fee", async () => {
+      const blobGasUsed = 262_144n,
+        blobGasPrice = 7n
+      stubProvider(createMined({ blobGasUsed, blobGasPrice }), { type: "CALL", from: Sender, to: Pool, input: "0x" })
+      const { fee, details } = await inspector.transaction(Hash)
+      expect(fee.value).toBe(GasUsed * GasPrice + blobGasUsed * blobGasPrice)
+      expect(details).toEqual(
+        expect.arrayContaining([
+          { name: "blobGasUsed", type: "gas", value: blobGasUsed },
+          { name: "blobGasPrice", type: "wei", value: blobGasPrice }
+        ])
+      )
     })
 
     it("labels addresses the address book knows wherever they appear as values", async () => {
@@ -618,6 +638,20 @@ describe("ChainInspectorEVM", () => {
       expect(await collect(inspector.activity(window(4, 5)))).toEqual([])
     })
 
+    it("leaves out a block mined earlier in the second the window starts in", async () => {
+      stubChain(Pool)
+      expect(await collect(inspector.activity(window(3, 5)))).toHaveLength(1)
+      expect(await collect(inspector.activity(window(3.5, 5)))).toEqual([])
+    })
+
+    it("leaves out what is mined before a window that starts in the future", async () => {
+      stubChain(Pool)
+      const heads = jest.mocked(ethers.JsonRpcProvider.prototype.getBlockNumber).mockResolvedValue(2),
+        later: TimeWindow = { from: window(4, 5).from, to: new Date(Date.now() + 200), follow: true }
+      setTimeout(() => heads.mockResolvedValue(5), 50)
+      expect(await collect(inspector.activity(later, { pollIntervalMs: 10, arrivalGraceMs: 0 }))).toEqual([])
+    })
+
     it("keeps only transactions touching a target, tracing indirect ones unless direct-only", async () => {
       const send = stubChain(Recipient)
       expect(await collect(inspector.activity(window(0, 5), { targets: [Pool], directOnly: true }))).toEqual([])
@@ -682,6 +716,10 @@ describe("ChainInspectorEVM", () => {
   })
 
   describe("namespace", () => {
+    it("reads a block's timestamp as a time", () => {
+      expect(ChainInspectorEVM.blockTime(BlockTime)).toEqual(new Date(BlockTime * 1_000))
+    })
+
     it("finds a function by name and argument count", () => {
       const contractInterface = createResolver().forAddress(ChainKind.EVM, Pool)
       expect(ChainInspectorEVM.assertFunctionArity(contractInterface, "balanceOf", 1).name).toBe("balanceOf")

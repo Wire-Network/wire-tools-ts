@@ -39,17 +39,20 @@ export class NetworkContractRegistry extends ContractRegistry {
 
   /**
    * Read a network profile's deployment. The RPC node must answer and report
-   * the profile's chain id; proxies are resolved against it.
+   * the profile's chain id; proxies are resolved against it, at the block the
+   * deployment is read at.
    *
    * @param network - The profile (paths absolute, as {@link NetworkProfiles.assert} returns it).
    * @param environment - Where endpoint variables are read (default `process.env`).
+   * @param block - The block (default the latest).
    * @returns The registry.
    * @throws When the RPC variable is unset, the node does not answer or reports
    *   another chain, or the address book cannot be read.
    */
   static async create(
     network: NetworkProfile.Named,
-    environment: NodeJS.ProcessEnv = process.env
+    environment: NodeJS.ProcessEnv = process.env,
+    block?: number
   ): Promise<NetworkContractRegistry> {
     const { name, profile } = network,
       { rpc, chainId, addressBook, artifactsPath, labels } = profile.ethereum,
@@ -58,7 +61,7 @@ export class NetworkContractRegistry extends ContractRegistry {
     await NetworkContractRegistry.assertChainId(endpoint, chainId, node)
     const discovered = await ClusterContractDiscovery.discoverEthereum(
         [NetworkContractRegistry.readAddressBook(addressBook, name)],
-        { ethereumPath: artifactsPath, endpoint, nodeAnswers: true, chainId }
+        { ethereumPath: artifactsPath, endpoint, nodeAnswers: true, chainId, block }
       ),
       interfaces = ContractRegistry.register(new InterfaceResolver(), discovered)
     Object.entries(labels).forEach(([address, label]) => interfaces.addressBook.setDefault(ChainKind.EVM, address, label))

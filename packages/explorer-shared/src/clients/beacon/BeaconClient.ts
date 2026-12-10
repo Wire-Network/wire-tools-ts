@@ -1,5 +1,5 @@
 import { getLogger } from "@wireio/shared"
-import { chunk } from "lodash"
+import { chunk, compact } from "lodash"
 import { match, P } from "ts-pattern"
 
 import { NetworkEndpoint } from "../../profiles/index.js"
@@ -183,7 +183,7 @@ export class BeaconClient {
     NetworkEndpoint.assertFetchable(node.url)
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await fetch(`${node.url.replace(BeaconClient.TrailingSlash, "")}${path}`, {
+        const response = await fetch(BeaconClient.requestUrl(node.url, path), {
           headers: { accept: BeaconClient.JsonContentType },
           signal: AbortSignal.timeout(this.config.timeoutMs)
         })
@@ -220,8 +220,12 @@ export namespace BeaconClient {
   export const StatesPath = "/eth/v1/beacon/states"
   /** The content type requested. */
   export const JsonContentType = "application/json"
-  /** Removed from a node URL before a path is appended. */
+  /** Removed from a node URL's path before a request's is appended. */
   export const TrailingSlash = /\/+$/
+  /** Separates a path from its query. */
+  export const QueryMark = "?"
+  /** Separates a query's parameters. */
+  export const QuerySeparator = "&"
 
   /** A state or block named by the API's keyword. */
   export enum NamedState {
@@ -398,12 +402,29 @@ export namespace BeaconClient {
   }
 
   /**
+   * The URL of a request to a node: the request's path after the node URL's
+   * own, and both their queries, since a node may take its access key in one.
+   *
+   * @param base - The node's URL.
+   * @param path - The request's path and query.
+   * @returns The URL.
+   */
+  export function requestUrl(base: string, path: string): string {
+    const url = new URL(base),
+      [requestPath, requestQuery] = path.split(QueryMark)
+    url.pathname = `${url.pathname.replace(TrailingSlash, "")}${requestPath}`
+    url.search = compact([url.search.replace(QueryMark, ""), requestQuery]).join(QuerySeparator)
+    url.hash = ""
+    return url.href
+  }
+
+  /**
    * A request path without its query, for messages (a query names validator ids, not secrets, but can be long).
    *
    * @param path - The path and query.
    * @returns The path.
    */
   export function pathOnly(path: string): string {
-    return path.split("?")[0]
+    return path.split(QueryMark)[0]
   }
 }

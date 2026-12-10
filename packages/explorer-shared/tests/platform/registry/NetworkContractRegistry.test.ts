@@ -10,7 +10,9 @@ import { identity } from "lodash"
 import {
   createRegistryFixture,
   PoolAddress,
+  PoolFirstImplementation,
   PoolImplementation,
+  PoolUpgradeBlock,
   stubEthereumNode,
   TokenAddress,
   type RegistryFixture
@@ -68,6 +70,16 @@ describe("NetworkContractRegistry", () => {
     expect(addressBook.label(ChainKind.EVM, Wallet)).toBe("deployer")
     expect(addressBook.label(ChainKind.EVM, PoolAddress)).toBe("Pool")
     expect(registry.assertEndpoint(ChainKind.EVM)).toBe(KeyedRpc)
+  })
+
+  it("matches its contracts to the code they ran at a block", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }, PoolUpgradeBlock - 1),
+      { interfaces } = registry
+    expect(registry.find("Pool")[0]).toMatchObject({ interfaceName: "Pool", implementation: PoolFirstImplementation })
+    expect(interfaces.forAddress(ChainKind.EVM, PoolFirstImplementation)).toBeDefined()
+    expect(interfaces.forAddress(ChainKind.EVM, PoolImplementation)).toBeUndefined()
   })
 
   it("names its node by the profile and the endpoint's variable, never the URL", async () => {

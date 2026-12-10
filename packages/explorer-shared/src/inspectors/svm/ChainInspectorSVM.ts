@@ -67,6 +67,7 @@ import {
   type StateEntry
 } from "../../model/index.js"
 import { TimeWindow } from "../../time/index.js"
+import { collectAsyncIterable } from "../../utils/index.js"
 import {
   ChainInspector,
   type ActivityOptions,
@@ -180,50 +181,58 @@ export class ChainInspectorSVM implements ChainInspector {
     window: TimeWindow,
     newest: Map<string, string>
   ): Promise<ConfirmedSignatureInfo[]> {
-    const collected: ConfirmedSignatureInfo[] = [],
-      fromSec = window.from.getTime() / ChainInspectorSVM.MsPerSecond,
-      toSec = window.to.getTime() / ChainInspectorSVM.MsPerSecond
-    let before: string
-    for (let page = 0; page < ChainInspectorSVM.MaxSignaturePages; page++) {
-      const infos = await this.connection.getSignaturesForAddress(
-        key,
-        { limit: ChainInspectorSVM.SignaturePageSize, ...(before != null && { before }) },
-        ChainInspectorSVM.Commitment
-      )
-      if (page === 0 && infos.length > 0) newest.set(key.toBase58(), infos[0].signature)
+    const collected: ConfirmedSignatureInfo[] = []
+    let pages = 0
+    for await (const infos of this.signaturePages(key)) {
+      pages++
+      if (pages === 1) newest.set(key.toBase58(), infos[0].signature)
       collected.push(
-        ...infos.filter(info => info.blockTime != null && info.blockTime >= fromSec && info.blockTime <= toSec)
+        ...infos.filter(info => info.blockTime != null && TimeWindow.contains(window, ChainInspectorSVM.blockTime(info.blockTime)))
       )
       const oldest = infos.at(-1)
-      if (
-        infos.length < ChainInspectorSVM.SignaturePageSize ||
-        oldest?.blockTime == null ||
-        oldest.blockTime < fromSec
-      )
+      if (oldest.blockTime == null || ChainInspectorSVM.blockTime(oldest.blockTime) < window.from) return collected
+      if (pages === ChainInspectorSVM.MaxSignaturePages) {
+        log.warn(
+          `[explorer] ${key.toBase58()}: window history runs past ${ChainInspectorSVM.MaxSignaturePages} pages; showing the newest`
+        )
         return collected
-      before = oldest.signature
+      }
     }
-    log.warn(
-      `[explorer] ${key.toBase58()}: window history runs past ${ChainInspectorSVM.MaxSignaturePages} pages; showing the newest`
-    )
     return collected
   }
 
-  /** The signatures of `key` newer than the newest already seen, inside `window`. */
+  /** The signatures of `key` newer than the newest already seen, inside `window`, recording the newest seen. */
   private async signaturesSince(
     key: PublicKey,
     window: TimeWindow,
     newest: Map<string, string>
   ): Promise<ConfirmedSignatureInfo[]> {
-    const until = newest.get(key.toBase58()),
-      toSec = window.to.getTime() / ChainInspectorSVM.MsPerSecond,
+    const infos = (await collectAsyncIterable(this.signaturePages(key, newest.get(key.toBase58())))).flat()
+    if (infos.length > 0) newest.set(key.toBase58(), infos[0].signature)
+    return infos.filter(
+      info => info.blockTime == null || TimeWindow.contains(window, ChainInspectorSVM.blockTime(info.blockTime))
+    )
+  }
+
+  /**
+   * The signatures of `key`, newest first, a page at a time: all of them, or
+   * those newer than `until`.
+   */
+  private async *signaturePages(key: PublicKey, until?: string): AsyncGenerator<ConfirmedSignatureInfo[]> {
+    let before: string, infos: ConfirmedSignatureInfo[]
+    do {
       infos = await this.connection.getSignaturesForAddress(
         key,
-        { limit: ChainInspectorSVM.SignaturePageSize, ...(until != null && { until }) },
+        {
+          limit: ChainInspectorSVM.SignaturePageSize,
+          ...(until != null && { until }),
+          ...(before != null && { before })
+        },
         ChainInspectorSVM.Commitment
       )
-    if (infos.length > 0) newest.set(key.toBase58(), infos[0].signature)
-    return infos.filter(info => info.blockTime == null || info.blockTime <= toSec)
+      if (infos.length > 0) yield infos
+      before = infos.at(-1)?.signature
+    } while (infos.length === ChainInspectorSVM.SignaturePageSize)
   }
 
   /** A parsed transaction, decoded. */
@@ -241,7 +250,7 @@ export class ChainInspectorSVM implements ChainInspector {
       chain: ChainKind.SVM,
       id,
       block: slot,
-      time: new Date((blockTime ?? 0) * ChainInspectorSVM.MsPerSecond),
+      time: ChainInspectorSVM.blockTime(blockTime ?? 0),
       status: error == null ? TransactionStatus.success : TransactionStatus.failed,
       sender: this.reference(accountKeys[0]),
       fee: ChainInspectorSVM.sol(BigInt(meta.fee)),
@@ -854,6 +863,16 @@ export namespace ChainInspectorSVM {
     type?: string
     /** Its fields. */
     info?: Record<string, unknown>
+  }
+
+  /**
+   * A block's time as a `Date`.
+   *
+   * @param seconds - The block's time, in seconds since the Unix epoch.
+   * @returns The instant.
+   */
+  export function blockTime(seconds: number): Date {
+    return new Date(seconds * MsPerSecond)
   }
 
   /**

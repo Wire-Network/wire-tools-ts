@@ -19,7 +19,10 @@ export class LiqEthDeployment {
 
   /**
    * The liqETH contracts of a registry: for each {@link LiqEthContract}, the
-   * Ethereum contract labelled or aliased with its name whose interface was found.
+   * Ethereum contract labelled or aliased with its name whose interface was
+   * found and is a version of it. An address keeps every name it ever had, so
+   * one read before an upgrade may be another contract (KeyBondManager's was
+   * `Accounting`).
    *
    * @param registry - The registry (a network profile's or a cluster's).
    * @returns The deployment; a contract the registry lacks is absent.
@@ -29,7 +32,7 @@ export class LiqEthDeployment {
       const registered = registry.find(contract).find(candidate => candidate.chain === ChainKind.EVM),
         contractInterface =
           registered == null ? undefined : registry.interfaces.forAddress(ChainKind.EVM, registered.address)
-      return registered == null || contractInterface == null
+      return contractInterface == null || EthereumArtifactIndex.baseName(registered.interfaceName ?? "") !== contract
         ? []
         : [[contract, { contract, registered, contractInterface, version: LiqEthDeployment.versionOf(registered.interfaceName) }] as const]
     })

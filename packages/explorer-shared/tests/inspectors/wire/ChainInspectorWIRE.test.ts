@@ -10,7 +10,7 @@ import {
 } from "@wireio/explorer-shared"
 import { ChainInspectorWIRE } from "@wireio/explorer-shared/inspectors/wire"
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { ABI, APIClient, Serializer, TimePoint, UInt32, type APICallOptions } from "@wireio/sdk-core"
+import { ABI, APIClient, APIError, Serializer, TimePoint, UInt32, type APICallOptions } from "@wireio/sdk-core"
 
 const TokenAccount = "sysio.token",
   /** A token contract: `transfer`, `issue` (inheriting `base_issue`) and one table. */
@@ -129,12 +129,19 @@ interface ChainFixture {
   tables: Map<string, unknown[]>
   /** Called with each block trace served. */
   onBlockTrace?: (block: number) => void
+  /** The last block the trace API has for a request with these parameters (default: every one). */
+  tracedThrough?: (params: Record<string, unknown>) => number
 }
 
-/** The records `get_actions` returns for the filtered blocks, two blocks per page. */
+/** The last block a fixture's trace API has for a request. */
+function tracedThrough(fixture: ChainFixture, params: Record<string, unknown>): number {
+  return fixture.tracedThrough?.(params) ?? Number.POSITIVE_INFINITY
+}
+
+/** The records `get_actions` returns for the filtered blocks, two blocks per page, none past what is traced. */
 function actionRecords(fixture: ChainFixture, params: Record<string, unknown>): WireClient.GetActionsResponse {
   const start = Number(params.block_num_start),
-    end = Math.min(Number(params.block_num_end), start + 1),
+    end = Math.max(start - 1, Math.min(Number(params.block_num_end), start + 1, tracedThrough(fixture, params))),
     { account, receiver } = params
   return {
     block_num_start: start,
@@ -149,6 +156,11 @@ function actionRecords(fixture: ChainFixture, params: Record<string, unknown>): 
         )
       )
   } as WireClient.GetActionsResponse
+}
+
+/** The error of a block the trace API has no trace of. */
+function missingTrace(status = 404): APIError {
+  return new APIError(ChainInspectorWIRE.BlockTracePath, { status, headers: {}, text: "", json: undefined })
 }
 
 /** Route each RPC to the fixture, by path. */
@@ -176,6 +188,7 @@ function stubChain(fixture: ChainFixture) {
     if (args.path === ChainInspectorWIRE.BlockTracePath) {
       const block = Number(params.block_num)
       fixture.onBlockTrace?.(block)
+      if (block > tracedThrough(fixture, params)) return Promise.reject(missingTrace())
       return {
         number: block,
         status: WireClient.BlockTraceStatus.irreversible,
@@ -367,6 +380,75 @@ describe("ChainInspectorWIRE", () => {
       expect(Date.now() - started).toBeLessThan(5_000)
     })
 
+    it("resumes at the first block the trace API had not scanned, for every target search", async () => {
+      const fixture = createFixture()
+      fixture.head = 5
+      fixture.transactions.set(5, [createTransferTrace(5)])
+      // The searches by receiver scan block 5 only once the trace store reaches it; those by contract already have.
+      let traced = 4
+      fixture.tracedThrough = ({ receiver }) => (receiver != null ? traced : Number.POSITIVE_INFINITY)
+      stubChain(fixture)
+      setTimeout(() => (traced = 5), 60)
+      const following: TimeWindow = { from: blockWindow(4, 4).from, to: new Date(Date.now() + 300), follow: true },
+        found = await collect(inspector.activity(following, { targets: [TokenAccount], pollIntervalMs: 10, arrivalGraceMs: 0 }))
+      expect(found.map(({ id }) => id)).toEqual([idOf(4), idOf(5)])
+    })
+
+    it("keeps reading a window the chain has passed until the trace API reaches its last block", async () => {
+      const fixture = createFixture()
+      fixture.transactions.set(5, [createTransferTrace(5)])
+      let traced = 4
+      fixture.tracedThrough = () => traced
+      stubChain(fixture)
+      setTimeout(() => (traced = 5), 60)
+      const passed: TimeWindow = { ...blockWindow(4, 5), follow: true },
+        found = await collect(
+          inspector.activity(passed, { targets: [TokenAccount], pollIntervalMs: 10, arrivalGraceMs: Number.POSITIVE_INFINITY })
+        )
+      expect(found.map(({ id }) => id)).toEqual([idOf(4), idOf(5)])
+    })
+
+    it("waits for a block whose trace is not stored yet when reading every transaction", async () => {
+      const fixture = createFixture()
+      fixture.head = 5
+      fixture.transactions.set(5, [createTransferTrace(5)])
+      let traced = 4
+      fixture.tracedThrough = () => traced
+      stubChain(fixture)
+      setTimeout(() => (traced = 5), 60)
+      const following: TimeWindow = { from: blockWindow(4, 4).from, to: new Date(Date.now() + 300), follow: true },
+        found = await collect(inspector.activity(following, { pollIntervalMs: 10, arrivalGraceMs: 0 }))
+      expect(found.map(({ id }) => id)).toEqual([idOf(4), idOf(5)])
+    })
+
+    it("ends once the window is over although the trace API never reached its last blocks", async () => {
+      const fixture = createFixture()
+      fixture.tracedThrough = () => 4
+      stubChain(fixture)
+      expect((await collect(inspector.activity(blockWindow(3, 6)))).map(({ id }) => id)).toEqual([idOf(4)])
+      expect((await collect(inspector.activity(blockWindow(3, 6), { targets: ["alice"] }))).map(({ id }) => id)).toEqual([idOf(4)])
+    })
+
+    it("fails on a block read that fails for any other reason", async () => {
+      const fixture = createFixture(),
+        call = stubChain(fixture),
+        route = call.getMockImplementation()
+      call.mockImplementation((async (args: APICallOptions) =>
+        args.path === ChainInspectorWIRE.BlockTracePath ? Promise.reject(missingTrace(500)) : (route as (args: APICallOptions) => Promise<unknown>)(args)) as never)
+      await expect(collect(inspector.activity(blockWindow(3, 5)))).rejects.toThrow(/HTTP 500/)
+    })
+
+    it("leaves out what runs before a window that starts in the future", async () => {
+      const fixture = createFixture()
+      fixture.head = 9
+      fixture.transactions.set(10, [createTransferTrace(10)]).set(12, [createTransferTrace(12)])
+      stubChain(fixture)
+      setTimeout(() => (fixture.head = 12), 50)
+      const later: TimeWindow = { from: blockWindow(12, 12).from, to: new Date(Date.now() + 300), follow: true },
+        found = await collect(inspector.activity(later, { pollIntervalMs: 10, arrivalGraceMs: 0 }))
+      expect(found.map(({ id }) => id)).toEqual([idOf(12)])
+    })
+
     it("stops following when aborted", async () => {
       stubChain(createFixture())
       const controller = new AbortController(),
@@ -410,6 +492,12 @@ describe("ChainInspectorWIRE", () => {
       expect(ChainInspectorWIRE.blockTime("2026-12-04T18:35:00.500").getTime()).toBe(GenesisMs + 500)
       expect(ChainInspectorWIRE.blockTime("2026-12-04T18:35:00.000Z").getTime()).toBe(GenesisMs)
       expect(ChainInspectorWIRE.blockTime("2026-12-04T20:35:00.000+02:00").getTime()).toBe(GenesisMs)
+    })
+
+    it("tells a missing block trace from any other failure", () => {
+      expect(ChainInspectorWIRE.isMissingTrace(missingTrace())).toBe(true)
+      expect(ChainInspectorWIRE.isMissingTrace(missingTrace(500))).toBe(false)
+      expect(ChainInspectorWIRE.isMissingTrace(new Error("HTTP 404"))).toBe(false)
     })
 
     it("recognizes the onblock transaction", () => {

@@ -3,12 +3,22 @@ import Os from "node:os"
 import Path from "node:path"
 
 import { EthereumArtifactIndex, type EthereumArtifact } from "@wireio/explorer-shared"
+import { ethers } from "ethers"
 
 import { writeArtifact } from "./registryFixtures.js"
 
-/** An artifact with nothing but a name and code. */
-function artifact(contractName: string, deployedBytecode: string): EthereumArtifact {
-  return { contractName, file: `${contractName}.json`, abi: [], deployedBytecode }
+const OwnerFunction = "owner()",
+  MintFunction = "mint(uint256)",
+  BurnFunction = "burn(uint256)"
+
+/** An artifact with a name, code, and an ABI of functions. */
+function artifact(contractName: string, deployedBytecode: string, functions: string[] = []): EthereumArtifact {
+  return { contractName, file: `${contractName}.json`, abi: functions.map(signature => `function ${signature}`), deployedBytecode }
+}
+
+/** Code whose dispatcher names functions, as no artifact's bytecode does. */
+function dispatcher(...functions: string[]): string {
+  return `0x6080${functions.map(signature => `8063${ethers.id(signature).slice(2, 10)}14`).join("")}`
 }
 
 describe("EthereumArtifactIndex", () => {
@@ -112,5 +122,35 @@ describe("EthereumArtifactIndex", () => {
     expect(EthereumArtifactIndex.choose([v3, v4], nearlyV3)).toBe(v3)
     expect(EthereumArtifactIndex.choose([v3, v4])).toBe(v4)
     expect(EthereumArtifactIndex.choose([v3, v4], `0x${"dd".repeat(20)}`)).toBe(v4)
+  })
+
+  it("lists the selectors of an artifact's functions, without those no call can encode", () => {
+    const unencodable = { type: "function", name: "check", inputs: [{ name: "pool", type: "IPool" }] },
+      pool = { ...artifact("Pool", "0x01"), abi: ["function owner() view returns (address)", "event Minted()", unencodable] },
+      printed = jest.spyOn(console, "log").mockImplementation()
+    expect(EthereumArtifactIndex.functionSelectors(pool as EthereumArtifact)).toEqual(["8da5cb5b"])
+    // ethers prints each fragment it cannot read.
+    expect(printed).not.toHaveBeenCalled()
+    printed.mockRestore()
+  })
+
+  it("chooses by functions when the code is no artifact's bytecode: the version whose functions are nearest the code's", () => {
+    const v1 = artifact("Token", "0x01", [OwnerFunction, MintFunction]),
+      v2 = artifact("TokenV2", "0x02", [OwnerFunction, MintFunction, BurnFunction]),
+      v3 = artifact("TokenV3", "0x03", [OwnerFunction, BurnFunction]),
+      choose = (code: string) => EthereumArtifactIndex.choose([v1, v2, v3], code)
+    expect(choose(dispatcher(OwnerFunction, MintFunction))).toBe(v1)
+    expect(choose(dispatcher(OwnerFunction, MintFunction, BurnFunction))).toBe(v2)
+    expect(choose(dispatcher(OwnerFunction, BurnFunction).toUpperCase())).toBe(v3)
+    expect(choose(dispatcher("absent()"))).toBe(v3)
+  })
+
+  it("chooses by bytecode before functions, and the newest of versions with the same functions", () => {
+    const functions = [OwnerFunction, MintFunction],
+      code = dispatcher(...functions),
+      v1 = artifact("Token", code, functions),
+      v2 = artifact("TokenV2", "0x02", functions)
+    expect(EthereumArtifactIndex.choose([v1, v2], code)).toBe(v1)
+    expect(EthereumArtifactIndex.choose([v1, v2], `${code}00`)).toBe(v2)
   })
 })

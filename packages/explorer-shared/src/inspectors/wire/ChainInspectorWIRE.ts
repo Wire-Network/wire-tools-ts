@@ -3,9 +3,9 @@ import { setTimeout as delay } from "node:timers/promises"
 
 import { mapSeries, WireClient } from "@wireio/cluster-tool"
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { ABI, ABICache, APIClient, type AbiProvider } from "@wireio/sdk-core"
+import { ABI, ABICache, APIClient, APIError, type AbiProvider } from "@wireio/sdk-core"
 import { getLogger } from "@wireio/shared"
-import { range, sortBy, uniq } from "lodash"
+import { sortBy, uniq } from "lodash"
 import { match, P } from "ts-pattern"
 
 import { ContractInterface, type InterfaceResolver } from "../../interfaces/index.js"
@@ -102,12 +102,17 @@ export class ChainInspectorWIRE implements ChainInspector {
         end = await this.firstBlockAtOrAfter(new Date(window.to.getTime() + ChainInspectorWIRE.InstantMs)),
         last = Math.min(head, end - 1)
       if (next <= last) {
-        const transactions = await this.transactionsIn(next, last, targets, includeOnblock)
-        for (const transaction of transactions)
-          yield await this.decode(transaction, irreversible)
-        next = last + 1
+        const { found, through } = await this.transactionsIn(next, last, targets, includeOnblock)
+        for (const transaction of found)
+          if (TimeWindow.contains(window, ChainInspectorWIRE.blockTime(transaction.block_time)))
+            yield await this.decode(transaction, irreversible)
+        next = through + 1
       }
-      if (closed || end <= head) return
+      if (closed || (end <= head && next >= end)) {
+        if (next <= last)
+          log.warn(`[explorer] the node has no trace of WIRE blocks ${next} through ${last}; their transactions are not shown`)
+        return
+      }
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
         log.debug(`[explorer] WIRE follow wait ended: ${error}`)
       })
@@ -129,75 +134,96 @@ export class ChainInspectorWIRE implements ChainInspector {
 
   /**
    * The transactions of blocks `[start, end]` that touch a target (every
-   * transaction when there are none), oldest first.
+   * transaction when there are none), oldest first, as far as the node has
+   * traced.
    */
   private async transactionsIn(
     start: number,
     end: number,
     targets: string[],
     includeOnblock: boolean
-  ): Promise<WireClient.TraceTransaction[]> {
-    const matches =
-        targets.length === 0
-          ? undefined
-          : await this.matchingTransactions(start, end, targets),
-      blocks =
-        matches == null
-          ? range(start, end + 1)
-          : Array.from(matches.blocks).toSorted((left, right) => left - right),
-      traces = await mapSeries(blocks, block =>
-        this.client.call<WireClient.GetBlockTraceResponse>({
-          path: ChainInspectorWIRE.BlockTracePath,
-          params: { block_num: block }
-        })
-      )
-    return traces
-      .flatMap(trace => trace?.transactions ?? [])
-      .filter(
-        transaction =>
-          (matches == null || matches.transactions.has(transaction.id)) &&
-          (includeOnblock || !ChainInspectorWIRE.isOnblock(transaction))
-      )
+  ): Promise<ChainInspectorWIRE.BlockScan<WireClient.TraceTransaction>> {
+    const { found, through } =
+      targets.length === 0 ? await this.allTransactions(start, end) : await this.targetTransactions(start, end, targets)
+    return {
+      found: found.filter(transaction => includeOnblock || !ChainInspectorWIRE.isOnblock(transaction)),
+      through
+    }
   }
 
-  /** The transactions (and their blocks) in `[start, end]` with an action of or to a target. */
-  private async matchingTransactions(
+  /** Every transaction of blocks `[start, end]`, up to the first block the node has no trace of. */
+  private async allTransactions(
+    start: number,
+    end: number
+  ): Promise<ChainInspectorWIRE.BlockScan<WireClient.TraceTransaction>> {
+    const found: WireClient.TraceTransaction[] = []
+    for (let block = start; block <= end; block++) {
+      const trace = await this.blockTrace(block).catch(error => {
+        if (!ChainInspectorWIRE.isMissingTrace(error)) throw error
+        log.debug(`[explorer] the node has no trace of WIRE block ${block}: ${error.message}`)
+        return undefined
+      })
+      if (trace == null) return { found, through: block - 1 }
+      found.push(...(trace.transactions ?? []))
+    }
+    return { found, through: end }
+  }
+
+  /**
+   * The transactions of blocks `[start, end]` with an action of or to a target,
+   * up to the last block every target's search scanned.
+   */
+  private async targetTransactions(
     start: number,
     end: number,
     targets: string[]
-  ): Promise<ChainInspectorWIRE.MatchingTransactions> {
-    const records = (
-      await Promise.all(
+  ): Promise<ChainInspectorWIRE.BlockScan<WireClient.TraceTransaction>> {
+    const scans = await Promise.all(
         targets.flatMap(target => [
           this.actionsInRange(start, end, { account: target, include_notifications: true }),
           this.actionsInRange(start, end, { receiver: target, include_notifications: true })
         ])
-      )
-    ).flat()
+      ),
+      through = Math.min(...scans.map(scan => scan.through)),
+      records = scans.flatMap(scan => scan.found).filter(record => record.block_num <= through),
+      ids = new Set(records.map(record => record.trx_id)),
+      blocks = uniq(records.map(record => record.block_num)).toSorted((left, right) => left - right),
+      traces = await mapSeries(blocks, block => this.blockTrace(block))
     return {
-      transactions: new Set(records.map(record => record.trx_id)),
-      blocks: new Set(records.map(record => record.block_num))
+      found: traces.flatMap(trace => trace?.transactions ?? []).filter(transaction => ids.has(transaction.id)),
+      through
     }
   }
 
-  /** Every `get_actions` record in `[start, end]` matching `filter`, paging as the node clamps. */
+  /** A block's trace. */
+  private blockTrace(block: number): Promise<WireClient.GetBlockTraceResponse> {
+    return this.client.call<WireClient.GetBlockTraceResponse>({
+      path: ChainInspectorWIRE.BlockTracePath,
+      params: { block_num: block }
+    })
+  }
+
+  /**
+   * Every `get_actions` record in `[start, end]` matching `filter`, paging as
+   * the node clamps, up to the last block it has traced.
+   */
   private async actionsInRange(
     start: number,
     end: number,
     filter: Partial<WireClient.GetActionsRequest>
-  ): Promise<WireClient.TraceActionRecord[]> {
-    const records: WireClient.TraceActionRecord[] = []
+  ): Promise<ChainInspectorWIRE.BlockScan<WireClient.TraceActionRecord>> {
+    const found: WireClient.TraceActionRecord[] = []
     let from = start
     while (from <= end) {
       const page = await this.client.call<WireClient.GetActionsResponse>({
         path: ChainInspectorWIRE.ActionsPath,
         params: { ...filter, block_num_start: from, block_num_end: end }
       })
-      records.push(...page.actions)
-      if (page.block_num_end < from) return records
+      found.push(...page.actions)
+      if (page.block_num_end < from) break
       from = page.block_num_end + 1
     }
-    return records
+    return { found, through: from - 1 }
   }
 
   /** The first block at or after `time` (head + 1 when none is yet). */
@@ -450,12 +476,26 @@ export namespace ChainInspectorWIRE {
   /** One millisecond: the instant after a window's end. */
   export const InstantMs = 1
 
-  /** The transactions (and their blocks) a target search matched. */
-  export interface MatchingTransactions {
-    /** Matching transaction ids. */
-    transactions: Set<string>
-    /** Blocks holding a match. */
-    blocks: Set<number>
+  /** The HTTP status of a block the trace API has no trace of. */
+  export const MissingTraceStatus = 404
+
+  /** What reading a range of blocks found, and how far the node could be read. */
+  export interface BlockScan<T> {
+    /** What was found, oldest first. */
+    found: T[]
+    /** The last block read in full; the one before the range when none was. */
+    through: number
+  }
+
+  /**
+   * Whether a block read failed only because the node has no trace of that
+   * block: not yet, when its trace store is behind its head.
+   *
+   * @param error - The error a `get_block` request threw.
+   * @returns `true` when the trace is missing.
+   */
+  export function isMissingTrace(error: unknown): boolean {
+    return error instanceof APIError && error.response.status === MissingTraceStatus
   }
 
   /**

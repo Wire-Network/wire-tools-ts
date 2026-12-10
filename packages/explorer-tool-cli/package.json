@@ -16,6 +16,7 @@
   "files": [
     "bin",
     "lib/cjs",
+    "etc/systemd",
     "README.md"
   ],
   "scripts": {

@@ -134,10 +134,15 @@ export class ExplorerContext {
    * The contracts of a network profile, for a network command.
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables are read.
+   * @param block - The block its proxies are resolved at (default the latest).
    * @returns Its contracts, with their interfaces and endpoint.
    */
-  createNetworkRegistry(network: NetworkProfile.Named, environment: NodeJS.ProcessEnv): Promise<NetworkContractRegistry> {
-    return this.config.createNetworkRegistry(network, environment)
+  createNetworkRegistry(
+    network: NetworkProfile.Named,
+    environment: NodeJS.ProcessEnv,
+    block?: number
+  ): Promise<NetworkContractRegistry> {
+    return this.config.createNetworkRegistry(network, environment, block)
   }
 
   /**
@@ -147,14 +152,16 @@ export class ExplorerContext {
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables and the cache directory's base are read.
    * @param refresh - Whether to rebuild the event cache from the deploy block.
+   * @param block - The block the deployment is read at (default the latest).
    * @returns The staking context.
    */
   async createStakingContext(
     network: NetworkProfile.Named,
     environment: NodeJS.ProcessEnv,
-    refresh: boolean
+    refresh: boolean,
+    block?: number
   ): Promise<StakingInspector.Context> {
-    const registry = await this.createNetworkRegistry(network, environment),
+    const registry = await this.createNetworkRegistry(network, environment, block),
       cachePath = ExplorerPaths.profileCachePath(network.name, { environment }),
       logs = new EthereumLogCache(Path.join(cachePath, EthereumLogCache.LogsSubpath)),
       balances = new BeaconBalanceStore(Path.join(cachePath, BeaconBalanceStore.BalancesSubpath))
@@ -189,7 +196,7 @@ export class ExplorerContext {
     StakingInspector.assertSupported(view.chain)
     const inspector = this.createStakingInspector(
       view.chain,
-      await this.createStakingContext(view.network, view.environment, view.refresh),
+      await this.createStakingContext(view.network, view.environment, view.refresh, view.read.block),
       view.read
     )
     try {

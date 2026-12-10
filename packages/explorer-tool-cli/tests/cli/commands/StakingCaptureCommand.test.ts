@@ -44,7 +44,8 @@ const Manifest: LiqEthCapture.Manifest = {
     beaconRecords: 0
   },
   skippedCalls: [],
-  beaconErrors: []
+  beaconErrors: [],
+  files: []
 }
 
 describe("StakingCaptureCommand", () => {
@@ -95,7 +96,7 @@ describe("StakingCaptureCommand", () => {
     const { context, written, createNetworkRegistry, networkRegistry } = createTestContext(createFakeInspector()),
       options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: Path.join(directory, "out") }, false, environment)
     await runStakingCapture(context, options)
-    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, undefined)
     const [captureContext, outputPath, captureOptions] = run.mock.calls[0]
     expect(captureContext).toMatchObject({ network: options.network, registry: networkRegistry, environment })
     expect(captureContext.beacon.configured).toBe(true)
@@ -104,6 +105,13 @@ describe("StakingCaptureCommand", () => {
     expect(captureOptions).toEqual({ block: undefined, concurrency: undefined })
     expect(written).toHaveLength(1)
     expect(written[0]).toContain(`${TestNetworkName}  block 777`)
+  })
+
+  it("resolves the profile's contracts at the block it captures", async () => {
+    const { context, createNetworkRegistry } = createTestContext(createFakeInspector()),
+      options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: 777 }, false, environment)
+    await runStakingCapture(context, options)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, 777)
   })
 
   it("clears the profile's event cache first with --refresh", async () => {

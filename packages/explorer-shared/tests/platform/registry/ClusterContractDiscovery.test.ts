@@ -21,7 +21,9 @@ import {
   createSolanaLink,
   LibAddress,
   PoolAddress,
+  PoolFirstImplementation,
   PoolImplementation,
+  PoolUpgradeBlock,
   stubEthereumNode,
   stubWireNode,
   TokenAddress,
@@ -119,6 +121,48 @@ describe("ClusterContractDiscovery", () => {
         pool = contracts.find(({ contract }) => contract.address === PoolAddress).contract
       expect(contracts).toHaveLength(2)
       expect(pool).toMatchObject({ label: "Pool", aliases: ["PoolV2"], interfaceName: "PoolV2", implementation: PoolImplementation })
+    })
+
+    it("matches a proxy to the implementation it had at a block, upgraded since or not", async () => {
+      stubEthereumNode()
+      const poolAt = async (block: number) => {
+        const { contracts, labels } = await ClusterContractDiscovery.discoverEthereum([{ Pool: PoolAddress, PoolV2: PoolAddress }], {
+          ethereumPath: fixture.config.ethereumPath,
+          endpoint: toURL(fixture.config.bind.anvil.port, Localhost),
+          nodeAnswers: true,
+          chainId: 31_337,
+          block
+        })
+        return { ...contracts[0].contract, implementationLabels: labels.map(({ address }) => address) }
+      }
+      expect(await poolAt(PoolUpgradeBlock - 1)).toMatchObject({
+        label: "Pool",
+        interfaceName: "Pool",
+        implementation: PoolFirstImplementation,
+        implementationLabels: [PoolFirstImplementation]
+      })
+      expect(await poolAt(PoolUpgradeBlock)).toMatchObject({ interfaceName: "PoolV2", implementation: PoolImplementation })
+    })
+
+    it("fails at a block the node cannot read, rather than match a version that may be newer", async () => {
+      const { getStorage, getCode } = stubEthereumNode(),
+        discoverAt = (block?: number) =>
+          ClusterContractDiscovery.discoverEthereum([{ Pool: PoolAddress, PoolV2: PoolAddress }], {
+            ethereumPath: fixture.config.ethereumPath,
+            endpoint: toURL(fixture.config.bind.anvil.port, Localhost),
+            nodeAnswers: true,
+            chainId: 31_337,
+            block
+          })
+      getStorage.mockRejectedValue(new Error("historical state is not available"))
+      await expect(discoverAt(7)).rejects.toMatchObject({
+        message: expect.stringContaining(`${PoolAddress}: proxy slot not readable at block 7`),
+        cause: expect.objectContaining({ message: "historical state is not available" })
+      })
+      getStorage.mockResolvedValue(ethers.ZeroHash)
+      getCode.mockRejectedValue(new Error("historical state is not available"))
+      await expect(discoverAt(7)).rejects.toThrow(`${PoolAddress}: code not readable at block 7`)
+      expect((await discoverAt()).contracts[0].contract.interfaceName).toBe("PoolV2")
     })
 
     it("labels a proxy's implementation after the proxy", () => {

@@ -84,6 +84,18 @@ describe("BeaconClient", () => {
       expect(calledUrl(stub, 1)).toBe("https://lodestar.example/eth/v1/beacon/genesis")
     })
 
+    it("sends a node's own query with each request, showing it in no failure", async () => {
+      const stub = stubFetch(respond({ genesis_time: "1742213400" }), respond([Validator]), respond(null, 404)),
+        client = BeaconClient.create([{ url: "https://node.example/beacon?key=sample" }])
+      await client.genesis()
+      await client.validators(BeaconClient.NamedState.head, ["1", "2"])
+      expect(calledUrl(stub, 0)).toBe("https://node.example/beacon/eth/v1/beacon/genesis?key=sample")
+      expect(calledUrl(stub, 1)).toBe("https://node.example/beacon/eth/v1/beacon/states/head/validators?key=sample&id=1,2")
+      const failure = (await client.spec().catch(identity<unknown>)) as BeaconUnavailableError
+      expect(failure.message).toContain("(node.example)")
+      expect(failure.stack).not.toContain("sample")
+    })
+
     it("retries a node after a transient failure, but not after a refusal", async () => {
       const stub = stubFetch(respond(null, 503), respond({ SECONDS_PER_SLOT: "12" })),
         client = BeaconClient.create([{ url: PublicUrl }])
@@ -172,6 +184,13 @@ describe("BeaconClient", () => {
       expect(BeaconClient.isTransient(new HttpError(429, "Too Many Requests"))).toBe(true)
       expect(BeaconClient.isTransient(new HttpError(502, "Bad Gateway"))).toBe(true)
       expect(BeaconClient.isTransient(new HttpError(404, "Not Found"))).toBe(false)
+    })
+
+    it("builds a request's URL from the node's path and both queries, as they are written", () => {
+      const path = "/eth/v1/beacon/states/head/validators"
+      expect(BeaconClient.requestUrl("https://node.example", path)).toBe(`https://node.example${path}`)
+      expect(BeaconClient.requestUrl("https://node.example/beacon//", `${path}?id=1,2`)).toBe(`https://node.example/beacon${path}?id=1,2`)
+      expect(BeaconClient.requestUrl("http://node.example:5052/?a=x%2Fy%3D&b=1#top", path)).toBe(`http://node.example:5052${path}?a=x%2Fy%3D&b=1`)
     })
 
     it("builds state paths and drops a query from a path", () => {

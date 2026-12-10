@@ -45,6 +45,10 @@ export namespace FixedRegistry {
 export const PoolAddress = ethers.getAddress("0x5fbdb2315678afecb367f032d93f642f64180aa3")
 /** The pool proxy's implementation. */
 export const PoolImplementation = ethers.getAddress("0xe7f1725e7734ce288f8367e1bb143e90bb3f0512")
+/** The pool proxy's implementation before block {@link PoolUpgradeBlock}. */
+export const PoolFirstImplementation = ethers.getAddress("0xdc64a140aa3e981100a9beca4e685f962f0cf6c9")
+/** The block the pool proxy was upgraded in. */
+export const PoolUpgradeBlock = 500
 /** A library, recorded once. */
 export const LibAddress = ethers.getAddress("0x9fe46736679d2d9a65f0992f71272de9f3c7fa6c")
 /** A contract the deploy records name but no artifact describes. */
@@ -156,25 +160,34 @@ export interface EthereumNodeStubs {
 
 /**
  * Stub the Ethereum node: the pool is an EIP-1967 proxy of
- * {@link PoolImplementation}, whose code is `PoolV2`'s.
+ * {@link PoolImplementation}, whose code is `PoolV2`'s; before
+ * {@link PoolUpgradeBlock} it was one of {@link PoolFirstImplementation}, whose
+ * code is `PoolV1`'s. No other address has an implementation or any code.
  *
- * @returns The stubs, restored by `jest.restoreAllMocks()`.
+ * @returns The stubs (restored by `jest.restoreAllMocks`).
  */
 export function stubEthereumNode(): EthereumNodeStubs {
-  const { prototype } = ethers.JsonRpcProvider
+  const { prototype } = ethers.JsonRpcProvider,
+    implementationAt = (block: ethers.BlockTag = PoolUpgradeBlock) =>
+      Number(block) < PoolUpgradeBlock ? PoolFirstImplementation : PoolImplementation,
+    codes = new Map([
+      [PoolImplementation, PoolV2Code],
+      [PoolFirstImplementation, PoolV1Code]
+    ])
   return {
     getStorage: jest
       .spyOn(prototype, "getStorage")
-      .mockImplementation(async address =>
-        String(address).toLowerCase() === PoolAddress.toLowerCase()
-          ? ethers.zeroPadValue(PoolImplementation, 32)
+      .mockImplementation(async (address, _slot, block) =>
+        ethers.getAddress(String(address)) === PoolAddress
+          ? ethers.zeroPadValue(implementationAt(block), 32)
           : ethers.ZeroHash
       ),
     getCode: jest
       .spyOn(prototype, "getCode")
-      .mockImplementation(async address =>
-        String(address).toLowerCase() === PoolImplementation.toLowerCase() ? PoolV2Code : "0x"
-      )
+      .mockImplementation(async (address, block) => {
+        const code = ethers.getAddress(String(address))
+        return code === implementationAt(block) ? codes.get(code) : "0x"
+      })
   }
 }
 

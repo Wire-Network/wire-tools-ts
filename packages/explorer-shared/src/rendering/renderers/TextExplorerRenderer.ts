@@ -456,6 +456,7 @@ const BalanceRecordReasonNames: Record<StakingBalanceRecordReason, string> = {
 const BalanceRecordOutcomeNames: Record<StakingBalanceRecordOutcome, string> = {
   [StakingBalanceRecordOutcome.stored]: "stored",
   [StakingBalanceRecordOutcome.alreadyStored]: "already stored",
+  [StakingBalanceRecordOutcome.incomplete]: "incomplete",
   [StakingBalanceRecordOutcome.notFinalized]: "not finalized yet",
   [StakingBalanceRecordOutcome.unavailable]: "unavailable",
   [StakingBalanceRecordOutcome.unconfirmed]: "unconfirmed",
@@ -466,6 +467,7 @@ const BalanceRecordOutcomeNames: Record<StakingBalanceRecordOutcome, string> = {
 const BalanceRecordOutcomeStyles: Record<StakingBalanceRecordOutcome, StyleFormat> = {
   [StakingBalanceRecordOutcome.stored]: Styles.success,
   [StakingBalanceRecordOutcome.alreadyStored]: Styles.muted,
+  [StakingBalanceRecordOutcome.incomplete]: Styles.failure,
   [StakingBalanceRecordOutcome.notFinalized]: Styles.label,
   [StakingBalanceRecordOutcome.unavailable]: Styles.failure,
   [StakingBalanceRecordOutcome.unconfirmed]: Styles.label,

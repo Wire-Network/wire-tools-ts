@@ -510,7 +510,8 @@ describe("ExplorerRenderer", () => {
         beaconRecords: 8
       },
       skippedCalls: ["KeyBondManager.retiredPubkeys/1"],
-      beaconErrors: []
+      beaconErrors: [],
+      files: ["contracts.json"]
     }
 
     it("prints the block, the contracts with their versions, and what was captured", () => {

@@ -38,7 +38,7 @@ offers the same three reads:
 |---|---|---|---|
 | `state(target, options)` | Calls every view function without arguments, or one call: `{ call: "balanceOf(0x…)" }` | Decodes every account the program owns (at most `limit` of each type), or one account | Reads every table in the contract's ABI, or one (`table`, `scope`) |
 | `activity(window, options)` | Scans the window's blocks; traces each transaction (`debug_traceTransaction`, `callTracer`) to find those that reach a target through an inner call or an event. `directOnly` skips the tracing | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
-| `transaction(id)` | Transaction, receipt and call trace | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
+| `transaction(id)` | Transaction, receipt and call trace; the fee includes a blob transaction's blob gas | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
 
 `activity` is an async iterable. When the window ends in the future (`follow`), it keeps
 polling (`pollIntervalMs`, default 2 s) until the window ends or the `signal` aborts. It
@@ -148,7 +148,7 @@ for such a chain.
 
 | Chain | Contracts | Interfaces |
 |---|---|---|
-| Ethereum | The deployment address files (`outpost-addrs.json`, `liqeth-addrs.json`) | The wire-ethereum build artifacts. A proxy's EIP-1967 implementation is read from the node and matched to an artifact by bytecode (at least 90% equal); without a match, the highest version of the artifact name is used. Every artifact is loaded, so an event or error from any contract decodes. The implementation is labelled `<proxy>:implementation` and bound to the proxy's interface. |
+| Ethereum | The deployment address files (`outpost-addrs.json`, `liqeth-addrs.json`) | The wire-ethereum build artifacts. A proxy's EIP-1967 implementation is read from the node and matched to an artifact by bytecode (at least 90% equal), else by the function selectors in its code; with neither, the highest version of the artifact name is used. Every artifact is loaded, so an event or error from any contract decodes. The implementation is labelled `<proxy>:implementation` and bound to the proxy's interface. |
 | Solana | The four wire-solana programs | Their IDLs. Labelled: each program's single-seed PDAs (`liqsol_core:outpost_global_state`), the outpost's accounts `SolanaLiqSyndicationTool.deriveBasePdas` derives (`liqsol_core:bucket_token_account`, its user records, the transfer hook's meta list, the OPP config and buffer) and the cluster's mints (`mint:LIQSOL`). |
 | WIRE | Every system contract account | The ABI the node returns (`get_raw_abi`) |
 
@@ -211,7 +211,9 @@ transactions that delivered it and, on Solana, dispatched it.
    cluster's OPP store (`OppEnvelopeStore`, read from `<cluster>/data/opp-debugging/`) by
    type and bytes. The same bytes can cross more than once (a roster goes to each outpost,
    every epoch), so the envelope taken is the first one the transaction's chain sent, to
-   the outpost the payload names, once the transaction had queued it.
+   the outpost the payload names, once the transaction had queued it. A failed transaction
+   has no payloads and delivers or dispatches nothing, nor does a call that reverted inside
+   a successful one (`DecodedTransaction.effectiveCalls`).
 2. **Who delivered it.** An envelope is identified by its storage checksum, the leading
    16 hex digits of the sha256 of its bytes (`envelopeStorageChecksum` in
    `@wireio/debugging-shared`, the same key the debugging server files it under).
@@ -256,8 +258,9 @@ network profile rather than a cluster directory.
   node did not answer, which would otherwise end an array early or drop a figure.
 - **`NetworkContractRegistry.create(network)`** checks the node's chain id against the
   profile, then reads the address book through the same discovery as a cluster: each
-  proxy matched to its implementation artifact by bytecode, labels and interfaces
-  registered.
+  proxy matched to its implementation artifact, labels and interfaces registered.
+  `create(network, environment, block)` matches each proxy to the implementation it had at
+  that block; state the node does not keep there is an error, not a guess at the version.
 - **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
   ranges no wider than its learned limit (`blockRangeLimit`), which halves the span of
   each request the node refuses and holds for the scanner's life; a request the node did
@@ -267,7 +270,7 @@ network profile rather than a cluster directory.
   saving after every window, and scans only the blocks after them.
 - **`BeaconClient`** reads the beacon API (genesis, spec, headers, finality checkpoints,
   validators, balances, pending deposits) from the first configured node that answers. A failure names each
-  node by host only.
+  node by host only. A node URL's own query, such as an access key, goes with every request.
 - **liqETH.** `LiqEthDeployment` finds the liqETH contracts in a registry with their
   matched versions. `LiqEthReader` makes each distinct call once at one block, recording
   every call and its decoded answer, and skips a call the contract's version lacks.
@@ -277,7 +280,9 @@ network profile rather than a cluster directory.
   artifact's storage layout (`EthereumArtifactIndex.readStorageLayout`).
 - **`LiqEthCapture.run(context, outputPath, options)`** writes all of it to a directory
   and returns its `Manifest`; `ExplorerRenderer.capture(format, manifest)` prints the
-  manifest. `wex staking capture` is its command line.
+  manifest. The files go through a `StagedDirectory`, so a capture that fails leaves an
+  earlier one there unchanged, and one that succeeds removes the earlier files its manifest
+  does not list. `wex staking capture` is its command line.
 - **Keys.** `LiqEthDiscovery` finds every key digest: KeyBondManager's pending queue,
   its key records, the deposit events, and `readUploads` for keys uploaded before
   version 2, whose `KeyUploaded` events carry only a sequence number: it reads each
@@ -306,13 +311,14 @@ network profile rather than a cluster directory.
   `LiqEthBalanceRecorder.record` pass and returns a `StakingBalanceRecord.List`: the
   finalized epoch's balances stored, the open and last round targets
   (`LiqEthYieldRounds.readTargets`) placed against it, and each snapshot of the profile's
-  `yieldSnapshotsPath` (`LiqEthYieldSnapshots`) imported only when
-  `LiqEthYieldRounds.balancesRoot` over its balances equals the root its round's winning
-  submission committed (`finalizedRounds`, `readCommittedRoot`). Each slot carries a
+  `yieldSnapshotsPath` (`LiqEthYieldSnapshots`) imported only when its slot is one its
+  round's target allows (`LiqEthYieldSnapshots.slots`), the round is final at the finalized
+  block, and `LiqEthYieldRounds.balancesRoot` over its balances equals the root its round's
+  winning submission committed (`finalizedRounds`, `readCommittedRoot`). Each slot carries a
   `StakingBalanceRecordReason` and a `StakingBalanceRecordOutcome`; `recent` counts the
   last day's epochs and lists those the store has no beacon reading of
   (`LiqEthBalanceRecorder.recentEpochs`), and `StakingBalanceRecord.failure` says why a
-  run did not keep the finalized epoch's balances. The validators and
+  run did not keep all the finalized epoch's balances (`incomplete` when some are missing). The validators and
   operators views run the same pass without snapshots after a successful beacon read,
   logging a failure and going on. `ExplorerRenderer.balances` prints a run.
 - **Flows of funds.** `StakingInspector.flows()` returns `StakingFlows` (`LiqEthFlows`):

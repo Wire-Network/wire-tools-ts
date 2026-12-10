@@ -17,17 +17,19 @@ export enum StakingBalanceRecordReason {
 
 /** What became of a slot the recorder wanted (identity enum). */
 export enum StakingBalanceRecordOutcome {
-  /** Balances were read (or imported) and stored. */
+  /** Balances were read (or imported) and stored; the store lacks none of those wanted. */
   stored = "stored",
   /** The store already had every validator's balance at the slot. */
   alreadyStored = "alreadyStored",
+  /** Some of the balances wanted are stored, but the beacon state had none for the others. */
+  incomplete = "incomplete",
   /** The slot is not finalized yet; a later run reads it. */
   notFinalized = "notFinalized",
-  /** No beacon node served the slot (it is older than the states nodes keep, or none answered). */
+  /** None of the balances wanted could be read: the slot is older than the states nodes keep, or the state has none of them. */
   unavailable = "unavailable",
   /** A snapshot whose round the chain has not finalized, or whose committed root could not be read: nothing confirms it. */
   unconfirmed = "unconfirmed",
-  /** A snapshot the chain contradicts: its balances do not give the root its round committed. */
+  /** A snapshot the chain contradicts: its balances do not give the root its round committed, or its slot is not its round's. */
   rejected = "rejected"
 }
 
@@ -90,8 +92,15 @@ export namespace StakingBalanceRecord {
     time: Date
   }
 
+  /** The outcomes of a slot that leave balances wanted at it unstored, and unreadable once the next epoch is finalized. */
+  export const LostOutcomes: readonly StakingBalanceRecordOutcome[] = [
+    StakingBalanceRecordOutcome.unavailable,
+    StakingBalanceRecordOutcome.incomplete
+  ]
+
   /**
-   * Why a run failed at what it is for: keeping the finalized epoch's balances.
+   * Why a run failed at what it is for: keeping every validator's balance at
+   * the finalized epoch.
    *
    * @param list - The run.
    * @returns The reason; nothing when the balances are kept, or there were none to keep (no
@@ -100,11 +109,10 @@ export namespace StakingBalanceRecord {
   export function failure(list: List): string {
     if (list.validators === 0 || list.beacon.nodes.length === 0) return undefined
     const { read, error = NoUsableNodeMessage } = list.beacon,
-      unavailable = list.records.find(
-        ({ reason, outcome }) =>
-          reason === StakingBalanceRecordReason.finalizedEpoch && outcome === StakingBalanceRecordOutcome.unavailable
+      lost = list.records.find(
+        ({ reason, outcome }) => reason === StakingBalanceRecordReason.finalizedEpoch && LostOutcomes.includes(outcome)
       )
-    return read ? unavailable?.detail : error
+    return read ? lost?.detail : error
   }
 
   /** {@link failure} when every beacon node the profile names was left out (its variable is not set). */

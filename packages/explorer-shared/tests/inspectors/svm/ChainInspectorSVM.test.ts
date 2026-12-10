@@ -517,12 +517,58 @@ describe("ChainInspectorSVM", () => {
       expect(found.map(transaction => transaction.id)).toEqual(["a", "b", "c"])
     })
 
+    /** Serve `listed`, newest first, as the node pages it: up to `limit` of those after `before` and newer than `until`. */
+    function stubHistory(listed: ConfirmedSignatureInfo[]) {
+      const positionOf = (wanted: string) => listed.findIndex(({ signature }) => signature === wanted)
+      return jest.spyOn(Connection.prototype, "getSignaturesForAddress").mockImplementation(async (_address, options) => {
+        const start = options.before == null ? 0 : positionOf(options.before) + 1,
+          stop = options.until == null ? listed.length : positionOf(options.until)
+        return listed.slice(start, Math.min(stop, start + options.limit))
+      })
+    }
+
+    it("reads every page of what was confirmed since the last pass", async () => {
+      const now = Date.now(),
+        seconds = Math.floor(now / 1_000) - BlockTime,
+        listed = [info("a", 1, seconds)],
+        burst = Array.from({ length: 2 * ChainInspectorSVM.SignaturePageSize + 5 }, (_unused, index) =>
+          info(`p${index}`, 5_000 - index, seconds)
+        ),
+        list = stubHistory(listed)
+      jest.spyOn(Connection.prototype, "getParsedTransaction").mockImplementation(async signature => {
+        if (signature === "a") listed.unshift(...burst)
+        return createParsed()
+      })
+      const following = { from: new Date(now - 10_000), to: new Date(now + 100), follow: true },
+        found = await collect(inspector.activity(following, { targets: [Program], pollIntervalMs: 10, arrivalGraceMs: 100 }))
+      expect(new Set(found.map(({ id }) => id)).size).toBe(burst.length + 1)
+      expect(list.mock.calls[2][1]).toMatchObject({ until: "a", before: `p${ChainInspectorSVM.SignaturePageSize - 1}` })
+    })
+
+    it("leaves out what is confirmed later but dated before the window", async () => {
+      const now = Date.now(),
+        seconds = Math.floor(now / 1_000) - BlockTime,
+        listed = [info("a", 10, seconds)]
+      stubHistory(listed)
+      jest.spyOn(Connection.prototype, "getParsedTransaction").mockImplementation(async signature => {
+        if (signature === "a") listed.unshift(info("inside", 12, seconds), info("before", 11, seconds - 60))
+        return createParsed()
+      })
+      const following = { from: new Date(now - 10_000), to: new Date(now + 100), follow: true },
+        found = await collect(inspector.activity(following, { targets: [Program], pollIntervalMs: 10, arrivalGraceMs: 100 }))
+      expect(found.map(({ id }) => id)).toEqual(["a", "inside"])
+    })
+
     it("needs a target", async () => {
       await expect(collect(inspector.activity(window))).rejects.toThrow(/needs at least one program or account/)
     })
   })
 
   describe("namespace", () => {
+    it("reads a block time as a time", () => {
+      expect(ChainInspectorSVM.blockTime(BlockTime)).toEqual(new Date(BlockTime * 1_000))
+    })
+
     it("labels the well-known programs and sysvars in the address book unless it already names them", () => {
       const resolver = createResolver(),
         token2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"

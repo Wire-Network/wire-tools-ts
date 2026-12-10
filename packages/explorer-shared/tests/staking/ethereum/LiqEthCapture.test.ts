@@ -14,6 +14,7 @@ import {
   LiqEthDiscovery,
   LiqEthPendingKeys,
   LiqEthReader,
+  StagedDirectory,
   StateEntryKind,
   TransactionStatus,
   type ContractState,
@@ -293,6 +294,65 @@ describe("LiqEthCapture", () => {
     const manifest = await LiqEthCapture.run(context, outputPath)
     expect(manifest.beaconErrors).toEqual([`${LiqEthCapture.BeaconFiles.genesis}: beacon unavailable: no node answered /eth/v1/beacon/genesis (beacon.example)`])
     expect(manifest.counts.beaconRecords).toBe(7)
+  })
+
+  describe("into a directory that holds an earlier capture", () => {
+    /** A beacon chain every read of which answers. */
+    const answering = {
+      configured: true,
+      genesis: async () => ({}),
+      spec: async () => ({}),
+      finalityCheckpoints: async () => ({}),
+      validators: async () => [],
+      balances: async () => [],
+      pendingDeposits: async () => []
+    } as unknown as BeaconClient
+
+    /** Every file in the directory, as paths under it, sorted. */
+    function files(): string[] {
+      return (Fs.readdirSync(outputPath, { recursive: true }) as string[]).filter(file => Fs.statSync(Path.join(outputPath, file)).isFile()).sort()
+    }
+
+    it("leaves only the files its manifest lists, and those no capture wrote", async () => {
+      const transactionFile = Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`),
+        genesisFile = Path.join(LiqEthCapture.BeaconSubpath, LiqEthCapture.BeaconFiles.genesis),
+        ownFiles = ["notes.txt", Path.join(LiqEthCapture.TransactionsSubpath, "mine.json")],
+        earlier = await LiqEthCapture.run({ ...context, beacon: answering }, outputPath)
+      ownFiles.forEach(file => Fs.writeFileSync(Path.join(outputPath, file), "mine"))
+      expect(earlier.files).toEqual(expect.arrayContaining([LiqEthCapture.ContractsFilename, transactionFile, genesisFile]))
+      expect(files()).toEqual([...earlier.files, ...ownFiles, LiqEthCapture.ManifestFilename].sort())
+
+      provider.send.mockResolvedValue([])
+      const { files: written } = await LiqEthCapture.run({ ...context, logs: new EthereumLogCache(Path.join(directory, "empty")) }, outputPath, { block: 400 })
+      expect(written).not.toContain(transactionFile)
+      expect(written).not.toContain(genesisFile)
+      expect(files()).toEqual([...written, ...ownFiles, LiqEthCapture.ManifestFilename].sort())
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: 400, files: written })
+    })
+
+    it("leaves the earlier capture as it was when it fails", async () => {
+      const earlier = await LiqEthCapture.run(context, outputPath)
+      provider.getStorage.mockRejectedValue(new Error("node gone"))
+      await expect(LiqEthCapture.run(context, outputPath, { block: 400 })).rejects.toThrow("node gone")
+      expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
+      expect(read(Path.join(LiqEthCapture.ViewsSubpath, "StakingModule.json"))).toMatchObject({ block: earlier.block })
+      expect(Fs.existsSync(Path.join(outputPath, StagedDirectory.StagingSubpath))).toBe(false)
+    })
+
+    it("removes nothing a manifest that is not a capture's lists", async () => {
+      Fs.mkdirSync(outputPath)
+      Fs.writeFileSync(Path.join(outputPath, "notes.txt"), "mine")
+      Fs.writeFileSync(Path.join(outputPath, LiqEthCapture.ManifestFilename), JSON.stringify({ files: ["notes.txt"] }))
+      await LiqEthCapture.run(context, outputPath)
+      expect(Fs.readFileSync(Path.join(outputPath, "notes.txt"), "utf8")).toBe("mine")
+    })
+  })
+
+  it("creates no directory when it fails before it writes anything", async () => {
+    provider.getBlock.mockRejectedValue(new Error("node gone"))
+    await expect(LiqEthCapture.run(context, outputPath)).rejects.toThrow("node gone")
+    expect(Fs.existsSync(outputPath)).toBe(false)
   })
 
   it("counts an undecodable event as unknown", async () => {

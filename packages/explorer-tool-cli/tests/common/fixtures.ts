@@ -364,7 +364,9 @@ export function createTestContext(
   const written: string[] = [],
     createInspector = jest.fn((_chain: ChainKind, _context: ChainInspector.Context) => inspector),
     createRegistry = jest.fn(async (_clusterPath: string) => registry),
-    createNetworkRegistry = jest.fn(async (_network: NetworkProfile.Named, _environment: NodeJS.ProcessEnv) => networkRegistry),
+    createNetworkRegistry = jest.fn(
+      async (_network: NetworkProfile.Named, _environment: NodeJS.ProcessEnv, _block?: number) => networkRegistry
+    ),
     createStakingInspector = jest.fn(
       (_chain: ChainKind, _context: StakingInspector.Context, _options: StakingInspector.ReadOptions) => stakingInspector
     ),

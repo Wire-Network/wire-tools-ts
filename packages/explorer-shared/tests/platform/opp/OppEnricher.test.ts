@@ -165,6 +165,17 @@ describe("OppEnricher", () => {
       expect(OppEnricher.payloads(createTransaction(ChainKind.WIRE, [deliver]), [OppPayloadRule.WireDeliver])).toHaveLength(1)
     })
 
+    it("skips a reverted call with everything inside it, and a failed transaction, but still decodes them for display", () => {
+      const envelopeData = bytesArgument("envelopeData", EnvelopeHex),
+        error = { name: "OPP_LateDelivery", arguments: [] as DecodedArgument[] },
+        caught = createCall("try", [], { error, calls: [createCall("epochIn", [envelopeData])] }),
+        transaction = createTransaction(ChainKind.EVM, [createCall("multicall", [], { calls: [caught] })]),
+        failed = { ...createTransaction(ChainKind.EVM, [createCall("epochIn", [envelopeData])]), status: TransactionStatus.failed }
+      expect(OppEnricher.payloads(transaction)).toEqual([])
+      expect(OppEnricher.payloads(failed)).toEqual([])
+      expect(OppEnricher.enrich(failed).calls[0].arguments[0].enrichment?.kind).toBe(OppValue.EnvelopeKind)
+    })
+
     it("skips a member that lacks the rule's argument", () => {
       expect(OppEnricher.payloads(createTransaction(ChainKind.EVM, [createCall("epochIn", [])]))).toEqual([])
     })

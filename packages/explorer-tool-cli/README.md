@@ -195,8 +195,9 @@ Each platform command takes the cluster directory with `-d <cluster-path>`, or r
 
 - **Ethereum:** every contract in the cluster's deployment address files. A proxy is
   decoded with its implementation's ABI: `wex` reads the EIP-1967 implementation slot and
-  matches the implementation's bytecode against the wire-ethereum build artifacts, so
-  `LiqEthToken` is decoded as `LiqEthTokenV4` rather than `V1`.
+  matches the implementation's bytecode (or, when a different build compiled it, its
+  functions) against the wire-ethereum build artifacts, so `LiqEthToken` is decoded as
+  `LiqEthTokenV4` rather than `V1`.
 - **Solana:** the four wire-solana programs with their IDLs, plus labels for the
   `liqsol_core` PDAs, the outpost's token accounts and records, and the cluster's mints.
 - **WIRE:** every system contract account, decoded with the ABI the node returns.
@@ -710,7 +711,7 @@ Every staking view takes:
 | `-n`, `--network` | The network profile (required) |
 | `--networks-file` | The profiles document (default `$WEX_NETWORKS_FILE`, else `~/.config/wex/networks.json`) |
 | `--chain` | The pool's chain: `EVM` (default). `SVM` exits 1: Solana staking is not supported yet |
-| `--block` | The block to read at (default 3 below the latest) |
+| `--block` | The block to read at (default 3 below the latest). The contracts' versions are those of that block; a node that does not keep its state fails the command |
 | `--refresh` | Scan the profile's events again from `deployBlock` (the balance store is never cleared) |
 | `--concurrency` | Reads in flight at once (default 4) |
 | `--json` | Print JSON (bigints as decimal strings) |
@@ -725,11 +726,15 @@ wex staking capture -n hoodi-bdj4 --out ~/dev/testing/bdj4-capture/wex
 wex staking capture -n mainnet --out /tmp/mainnet --block 24600000 --json
 ```
 
-The capture reads at one block, by default 3 below the latest, and writes:
+The capture reads at one block, by default 3 below the latest. An earlier copy in the
+directory stays as it was until this one is complete; then its files are replaced, and those
+this copy does not hold are removed. Files no copy wrote are left alone. A copy that is
+interrupted may leave its unfinished files in `.wex-staged`, which the next one removes. It
+writes:
 
 | Path | Holds |
 |---|---|
-| `manifest.json` | The network, block, endpoints (hosts only), each contract's matched version, what was written, the calls these versions lack, and any beacon read that failed |
+| `manifest.json` | The network, block, endpoints (hosts only), each contract's matched version, what was written, the calls these versions lack, any beacon read that failed, and the path of every other file |
 | `contracts.json` | Every contract of the address book, with its interface and proxy implementation |
 | `views/<Contract>.json` | Every view that takes no arguments, decoded |
 | `calls/<Contract>.<function>.json` | Every call made with arguments, by key, validator index, operator, round, submitter, request id, role and array position |
@@ -750,9 +755,10 @@ The capture reads at one block, by default 3 below the latest, and writes:
   apart, with a warning each time. A read that still has no answer fails the command, or,
   where the command can go on without it, leaves that part out with a warning. It is never
   shown as a contract's revert.
-- **Versions.** Each proxy is matched to its implementation's artifact by bytecode, so a
-  deployment on older versions is read with its own ABIs. Calls a version does not have
-  are listed in the manifest as skipped.
+- **Versions.** Each proxy is matched to the artifact of the implementation it had at the
+  block read, by bytecode or, when a different build compiled it, by functions. A deployment
+  on older versions, or read before an upgrade, is decoded with its own ABIs. Calls a version
+  does not have are listed in the manifest as skipped.
 - **`--concurrency`** sets how many reads are in flight at once (default 4). Public nodes
   limit request rates.
 
@@ -783,9 +789,10 @@ it in the profile's **balance store**,
   lacks, once the chain confirms it: its balances must give its own `yieldRoot`, and that
   root must be the one its round's winning submission committed (the `yieldRoot` argument
   of the winner's `submitDailyYield`, found through the `Finalized` and `YieldSubmitted`
-  events). A snapshot the chain contradicts is **rejected**; one whose round was never
-  finalized, or whose root could not be read, is **unconfirmed**. A snapshot already stored
-  is not listed.
+  events), and its slot must be one its round's target allows, since the root does not cover
+  the slot. A snapshot the chain contradicts is **rejected**; one whose round was never
+  finalized, is not final on the chain yet, or whose root could not be read, is
+  **unconfirmed**. A snapshot already stored is not listed.
 
 ```text
 hoodi-bdj5  block 4174117  2026-12-08 14:12:36.000  beacon lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com
@@ -799,9 +806,11 @@ A run also counts the last day's epochs that no run stored, and gives the newest
 `2 of the last 225 epochs not stored, the newest 2026-12-08 11:34`. Their balances cannot be
 read any more. `--json` lists each one under `recent.missed`.
 
-A run **exits 1** when it could not record the finalized epoch's balances, because no beacon
-node answered or the one that did had no balances. It prints its table first. A profile
-naming no beacon node only imports snapshots, and exits 0.
+A run **exits 1** when it could not record all the finalized epoch's balances: no beacon node
+answered, the one that did had no balances, or it had them for only some of the validators
+(the outcome is then `incomplete`). It prints its table first. A validator the pool recorded
+moments ago may not be in the finalized state yet, so runs are incomplete until it is, an
+epoch or two later. A profile naming no beacon node only imports snapshots, and exits 0.
 
 The validators and operators views store a missing finalized balance too, while they read
 the beacon chain (without importing snapshots). The store is never cleared: `--refresh`
@@ -809,7 +818,9 @@ rebuilds only the event cache. Two runs at once never store a balance twice.
 
 **Record every epoch.** The finalized epoch moves every 6.4 minutes, so a run every 2 minutes
 gives each epoch three tries. The package ships systemd user units for that,
-`etc/systemd/wex-staking-record@.service` and `.timer`; the instance name is the profile:
+`etc/systemd/wex-staking-record@.service` and `.timer`; the instance name is the profile. Run
+this in the package's directory (`packages/explorer-tool-cli` in a checkout,
+`$(npm root -g)/@wireio/explorer-tool-cli` after a global install):
 
 ```bash
 cp etc/systemd/wex-staking-record@.{service,timer} ~/.config/systemd/user/
@@ -875,7 +886,7 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 | Code | Meaning |
 |---|---|
 | 0 | The command finished, including a history that found no transactions. |
-| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, the cluster is not running or a node the command reads does not answer, a contract name is not the cluster's, the transaction was not found, or `staking record` could not record the finalized epoch's balances. |
+| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, the cluster is not running or a node the command reads does not answer, a contract name is not the cluster's, the transaction was not found, or `staking record` could not record all the finalized epoch's balances. |
 | 2 | The command line is not valid: an unknown command or flag, a missing required flag, or a platform command without `-d` or `$WIRE_CLUSTER_PATH`. |
 | 130 | Interrupted with Ctrl-C. |
 
@@ -883,6 +894,9 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 
 - **Failed WIRE transactions** never reach a block or the trace store, so `wex` cannot
   show them. Failed Ethereum and Solana transactions are fully decoded.
+- **WIRE activity waits for the trace store.** A block the node has no trace of yet is asked
+  for again on the next poll. Blocks still without one when the window closes are left out,
+  with a warning.
 - **Ethereum history traces every transaction** with `debug_traceTransaction`. anvil
   supports it; a node without it falls back to receipt logs for each transaction.
 - **Solana history keeps what the validator keeps.** A `solana-test-validator` started

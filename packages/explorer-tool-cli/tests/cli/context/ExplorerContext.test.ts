@@ -57,8 +57,8 @@ describe("ExplorerContext", () => {
     const { context, createNetworkRegistry, networkRegistry } = createTestContext(createFakeInspector()),
       network = { name: "test-net", profile: { ethereum: { chainId: 1, rpc: { url: "https://rpc.example" }, beacon: [], addressBook: "/book.json", deployBlock: 0, labels: {} } } },
       environment = { WEX_TEST: "1" }
-    await expect(context.createNetworkRegistry(network, environment)).resolves.toBe(networkRegistry)
-    expect(createNetworkRegistry).toHaveBeenCalledWith(network, environment)
+    await expect(context.createNetworkRegistry(network, environment, 7)).resolves.toBe(networkRegistry)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(network, environment, 7)
   })
 
   it("reads a cluster through its registry factory", async () => {
@@ -162,9 +162,10 @@ describe("ExplorerContext", () => {
 
     it("runs the reads through an inspector made for the chain and the read, and closes it", async () => {
       const staking = createFakeStakingInspector(),
-        { context, createStakingInspector } = createTestContext(createFakeInspector(), undefined, undefined, staking),
+        { context, createNetworkRegistry, createStakingInspector } = createTestContext(createFakeInspector(), undefined, undefined, staking),
         view = toStakingViewOptions({ network: TestNetworkName, block: 9, concurrency: 2 }, false, environment)
       await expect(context.withStakingInspector(view, async inspector => inspector.chain)).resolves.toBe(ChainKind.EVM)
+      expect(createNetworkRegistry).toHaveBeenCalledWith(view.network, environment, 9)
       expect(createStakingInspector).toHaveBeenCalledWith(ChainKind.EVM, expect.objectContaining({ network: view.network }), {
         block: 9,
         concurrency: 2

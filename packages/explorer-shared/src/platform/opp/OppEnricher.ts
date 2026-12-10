@@ -8,13 +8,13 @@ import { getLogger, getValue } from "@wireio/shared"
 import { identity } from "lodash"
 import { match, P } from "ts-pattern"
 
-import type {
-  DecodedArgument,
-  DecodedCall,
-  DecodedEnrichment,
-  DecodedEvent,
+import {
   DecodedTransaction,
-  DecodedValue
+  type DecodedArgument,
+  type DecodedCall,
+  type DecodedEnrichment,
+  type DecodedEvent,
+  type DecodedValue
 } from "../../model/index.js"
 import type { OppPayload } from "./OppPayload.js"
 import { OppPayloadKind, OppPayloadRules, type OppPayloadRule } from "./OppPayloadRule.js"
@@ -59,8 +59,9 @@ export namespace OppEnricher {
   }
 
   /**
-   * Every OPP payload a transaction carries, undecoded, in call-tree order: each
-   * call's own arguments, then its events', then its nested calls'.
+   * Every OPP payload a transaction really moved, undecoded, in call-tree order:
+   * each call's own arguments, then its events', then its nested calls'. A
+   * reverted call, and everything inside it, moved nothing.
    * @param transaction - A decoded transaction.
    * @param rules - The payload locations (default {@link OppPayloadRules}).
    * @returns The payloads, each with its carrying member's arguments.
@@ -70,7 +71,7 @@ export namespace OppEnricher {
     rules: readonly OppPayloadRule[] = OppPayloadRules
   ): OppPayload[] {
     const chainRules = rules.filter(rule => rule.chain === transaction.chain)
-    return transaction.calls.flatMap(call => callPayloads(call, chainRules))
+    return DecodedTransaction.effectiveCalls(transaction).flatMap(call => callPayloads(call, chainRules))
   }
 
   /** The payloads of a call and everything inside it. */

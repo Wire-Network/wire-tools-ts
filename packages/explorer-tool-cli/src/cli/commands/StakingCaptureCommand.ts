@@ -56,7 +56,7 @@ export const StakingCaptureCommandExamples: [string, string][] = [
 export function applyStakingCaptureArgs(builder: Argv): Argv {
   return applyStakingReadArgs(applyOutputArgs(applyNetworkArgs(builder))).option("out", {
     type: "string",
-    describe: "the directory the copy is written to (created; its files are replaced)"
+    describe: "the directory the copy is written to (created; an earlier copy in it is replaced)"
   })
 }
 
@@ -94,7 +94,7 @@ export function toStakingCaptureCommandOptions(
  */
 export async function runStakingCapture(context: ExplorerContext, options: StakingCaptureCommandOptions): Promise<void> {
   const { network, output, environment } = options,
-    stakingContext = await context.createStakingContext(network, environment, options.refresh),
+    stakingContext = await context.createStakingContext(network, environment, options.refresh, options.capture.block),
     manifest = await LiqEthCapture.run({ ...stakingContext, environment }, options.outputPath, options.capture)
   context.write(ExplorerRenderer.capture(output.format, manifest, output.render))
 }

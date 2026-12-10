@@ -148,8 +148,9 @@ export class ChainInspectorEVM implements ChainInspector {
         head = await this.provider.getBlockNumber()
       for (; next <= head; next++) {
         const block = await EthereumProvider.awaitBlock(this.provider, next, true)
-        if (block.timestamp * ChainInspectorEVM.MsPerSecond > window.to.getTime())
-          return
+        const time = ChainInspectorEVM.blockTime(block.timestamp)
+        if (time > window.to) return
+        if (time < window.from) continue
         for (const transaction of block.prefetchedTransactions) {
           const receipt = await EthereumProvider.awaitReceipt(this.provider, transaction.hash),
             touching = await this.touching({ transaction, receipt, block }, targetKeys, directOnly)
@@ -247,16 +248,15 @@ export class ChainInspectorEVM implements ChainInspector {
 
   /** The first block whose timestamp is at or after `time` (head + 1 when none is yet). */
   private async firstBlockAtOrAfter(time: Date): Promise<number> {
-    const target = Math.floor(time.getTime() / ChainInspectorEVM.MsPerSecond),
-      head = await this.provider.getBlockNumber(),
-      timestampOf = async (number: number) =>
-        (await EthereumProvider.awaitBlock(this.provider, number)).timestamp
-    if ((await timestampOf(head)) < target) return head + 1
+    const head = await this.provider.getBlockNumber(),
+      timeOf = async (number: number) =>
+        ChainInspectorEVM.blockTime((await EthereumProvider.awaitBlock(this.provider, number)).timestamp)
+    if ((await timeOf(head)) < time) return head + 1
     let low = 0,
       high = head
     while (low < high) {
       const middle = Math.floor((low + high) / 2)
-      if ((await timestampOf(middle)) < target) low = middle + 1
+      if ((await timeOf(middle)) < time) low = middle + 1
       else high = middle
     }
     return low
@@ -276,12 +276,14 @@ export class ChainInspectorEVM implements ChainInspector {
       rootWithLogs = ChainInspectorEVM.hasFrameLogs(frame)
         ? root
         : { ...root, events: receipt.logs.map(entry => this.decodeLog(entry)) },
-      fee = receipt.gasUsed * receipt.gasPrice
+      { blobGasUsed, blobGasPrice } = receipt,
+      carriesBlobs = blobGasUsed != null && blobGasPrice != null,
+      fee = receipt.gasUsed * receipt.gasPrice + (carriesBlobs ? blobGasUsed * blobGasPrice : 0n)
     return this.interfaces.addressBook.labelTransaction({
       chain: ChainKind.EVM,
       id: transaction.hash,
       block: receipt.blockNumber,
-      time: new Date(block.timestamp * ChainInspectorEVM.MsPerSecond),
+      time: ChainInspectorEVM.blockTime(block.timestamp),
       status,
       sender: this.reference(transaction.from),
       fee: ChainInspectorEVM.ether(fee),
@@ -292,6 +294,12 @@ export class ChainInspectorEVM implements ChainInspector {
         detail(ChainInspectorEVM.GasUsedName, ChainInspectorEVM.GasType, receipt.gasUsed),
         detail(ChainInspectorEVM.GasLimitName, ChainInspectorEVM.GasType, transaction.gasLimit),
         detail(ChainInspectorEVM.GasPriceName, ChainInspectorEVM.WeiType, receipt.gasPrice),
+        ...(carriesBlobs
+          ? [
+              detail(ChainInspectorEVM.BlobGasUsedName, ChainInspectorEVM.GasType, blobGasUsed),
+              detail(ChainInspectorEVM.BlobGasPriceName, ChainInspectorEVM.WeiType, blobGasPrice)
+            ]
+          : []),
         detail(ChainInspectorEVM.NonceName, ChainInspectorEVM.Uint64Type, BigInt(transaction.nonce)),
         detail(ChainInspectorEVM.IndexName, ChainInspectorEVM.Uint32Type, BigInt(receipt.index))
       ]
@@ -609,6 +617,10 @@ export namespace ChainInspectorEVM {
   export const GasLimitName = "gasLimit"
   /** The detail name of the effective gas price. */
   export const GasPriceName = "gasPrice"
+  /** The detail name of the blob gas a blob-carrying transaction used. */
+  export const BlobGasUsedName = "blobGasUsed"
+  /** The detail name of the blob gas price a blob-carrying transaction paid. */
+  export const BlobGasPriceName = "blobGasPrice"
   /** The detail name of a transaction's nonce. */
   export const NonceName = "nonce"
   /** The detail name of a transaction's position in its block. */
@@ -876,6 +888,16 @@ export namespace ChainInspectorEVM {
   export const BoolType = "bool"
   /** The spelling of a true `bool` argument. */
   export const TrueSpelling = "true"
+
+  /**
+   * A block's time as a `Date`.
+   *
+   * @param seconds - The block's time, in seconds since the Unix epoch.
+   * @returns The instant.
+   */
+  export function blockTime(seconds: number): Date {
+    return new Date(seconds * MsPerSecond)
+  }
 
   /**
    * A call kind from a `callTracer` frame type.

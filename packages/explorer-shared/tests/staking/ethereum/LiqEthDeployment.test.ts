@@ -46,6 +46,24 @@ describe("LiqEthDeployment", () => {
     expect(() => deployment.assert(LiqEthContract.StakingModule)).toThrow("the deployment has no StakingModule with a known interface")
   })
 
+  it("leaves out an address that is another contract at the block it was read at", () => {
+    const accounting = contract("Accounting", KeyBondManagerAddress, "Accounting", [LiqEthContract.KeyBondManager, "KeyBondManagerV3"]),
+      earlier = LiqEthDeployment.create(
+        new FixedRegistry(
+          [accounting, oracle],
+          [ChainKind.EVM],
+          ContractRegistry.register(new InterfaceResolver(), {
+            contracts: [accounting, oracle].map(registered => ({
+              contract: registered,
+              contractInterface: ContractInterface.createEVM({ contractName: registered.label, abi: Abi }, registered.interfaceSource, registered.label)
+            })),
+            labels: []
+          })
+        )
+      )
+    expect(earlier.contracts.map(({ contract: name }) => name)).toEqual([LiqEthContract.YieldOracle])
+  })
+
   it("reads an interface's version from its name", () => {
     expect(LiqEthDeployment.versionOf("KeyBondManagerV4")).toBe(4)
     expect(LiqEthDeployment.versionOf("YieldOracle")).toBe(LiqEthDeployment.UnversionedVersion)

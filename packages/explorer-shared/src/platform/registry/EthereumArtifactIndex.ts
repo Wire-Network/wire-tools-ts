@@ -1,8 +1,10 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
-import type { ethers } from "ethers"
-import { maxBy, orderBy } from "lodash"
+import { ethers } from "ethers"
+import { intersection, maxBy, orderBy, union } from "lodash"
+
+import { ContractInterface } from "../../interfaces/index.js"
 
 /** A compiled contract from a Hardhat `artifacts/` tree. */
 export interface EthereumArtifact {
@@ -261,18 +263,52 @@ export namespace EthereumArtifactIndex {
   }
 
   /**
+   * The selectors of an artifact's functions.
+   *
+   * @param artifact - The artifact.
+   * @returns Each as hex, without the `0x` prefix.
+   */
+  export function functionSelectors({ abi, contractName }: EthereumArtifact): string[] {
+    const selectors: string[] = []
+    new ethers.Interface(ContractInterface.representableAbi(abi, contractName)).forEachFunction(({ selector }) => selectors.push(selector.replace(HexPrefix, "")))
+    return selectors
+  }
+
+  /**
    * Of the artifacts that may describe an address, the one its code matches
-   * best; without readable code or a close enough match, the highest version.
+   * best: by its bytes, else by its functions; without readable code, or when
+   * neither matches, the highest version.
    *
    * @param candidates - The artifacts named for the address (at least one).
    * @param code - The code at the address (an EIP-1967 proxy's implementation), when it was read.
    * @returns The chosen artifact.
    */
   export function choose(candidates: EthereumArtifact[], code?: string): EthereumArtifact {
-    const scored = code == null ? [] : candidates.map(artifact => ({ artifact, score: similarity(artifact.deployedBytecode, code) })),
-      best = maxBy(scored, ({ score }) => score)
-    return best != null && best.score >= MinimumSimilarity
-      ? best.artifact
-      : maxBy(candidates, artifact => version(artifact.contractName))
+    const newestFirst = orderBy(candidates, artifact => version(artifact.contractName), "desc")
+    return (code == null ? undefined : (chooseByBytecode(newestFirst, code) ?? chooseByFunctions(newestFirst, code))) ?? newestFirst[0]
+  }
+
+  /** The artifact whose bytecode is the code's, or `undefined` when none is close enough. */
+  function chooseByBytecode(candidates: EthereumArtifact[], code: string): EthereumArtifact {
+    const { artifact, score } = maxBy(
+      candidates.map(artifact => ({ artifact, score: similarity(artifact.deployedBytecode, code) })),
+      ({ score }) => score
+    )
+    return score >= MinimumSimilarity ? artifact : undefined
+  }
+
+  /**
+   * The artifact whose functions are nearest the code's, the first of several
+   * as near; `undefined` when the code has none of their functions. Another
+   * compiler or other settings give a version other bytes, of another length,
+   * but its code names the same selectors.
+   */
+  function chooseByFunctions(candidates: EthereumArtifact[], code: string): EthereumArtifact {
+    const actual = code.toLowerCase(),
+      functions = candidates.map(artifact => ({ artifact, selectors: functionSelectors(artifact) })),
+      present = union(...functions.map(({ selectors }) => selectors)).filter(selector => actual.includes(selector))
+    return present.length === 0
+      ? undefined
+      : maxBy(functions, ({ selectors }) => intersection(selectors, present).length / union(selectors, present).length).artifact
   }
 }

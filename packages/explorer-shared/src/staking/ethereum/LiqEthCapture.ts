@@ -1,11 +1,14 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
+import { Either } from "@3fv/prelude-ts"
 import { ProtocolTiming } from "@wireio/cluster-tool"
+import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
 import type { ethers } from "ethers"
-import { defaults } from "lodash"
+import { defaults, identity } from "lodash"
+import { z } from "zod"
 
 import { BeaconClient, BeaconUnavailableError, EthereumProvider } from "../../clients/index.js"
 import type { EthereumLogCache } from "../../events/index.js"
@@ -15,7 +18,7 @@ import { DecodedEvent, type ContractState, type DecodedValue } from "../../model
 import type { ContractRegistry } from "../../platform/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { OutputFormat, ExplorerRenderer } from "../../rendering/index.js"
-import { jsonUtils, mapConcurrent } from "../../utils/index.js"
+import { jsonUtils, mapConcurrent, StagedDirectory } from "../../utils/index.js"
 import { LiqEthCallPlan } from "./LiqEthCallPlan.js"
 import type { LiqEthContract } from "./LiqEthContract.js"
 import { LiqEthDeployment } from "./LiqEthDeployment.js"
@@ -36,6 +39,24 @@ export interface LiqEthCaptureOptions {
 
 /** The resolved {@link LiqEthCaptureOptions}. */
 export interface LiqEthCaptureConfig extends Required<LiqEthCaptureOptions> {}
+
+/** What the next capture into a directory reads of the manifest in it: that it is a capture's, and the files it lists. */
+export const LiqEthCapturedFilesSchema = z.object({
+  /** The profile captured. */
+  network: z.string(),
+  /** The block read at. */
+  block: z.number(),
+  /** When the capture ran. */
+  capturedAt: z.string(),
+  /** Every file the capture wrote beside its manifest, as paths under the directory. */
+  files: z.array(z.string())
+})
+
+/** The part of a capture's manifest the next capture reads. */
+export type LiqEthCapturedFiles = z.infer<typeof LiqEthCapturedFilesSchema>
+
+/** Reads a {@link LiqEthCapturedFiles} from a manifest. */
+export const LiqEthCapturedFilesCodec = SchemaCodec.create<LiqEthCapturedFiles>(LiqEthCapturedFilesSchema)
 
 /**
  * The defaults of a capture: {@link LiqEthReader.PinDepth} blocks below the
@@ -194,24 +215,45 @@ export namespace LiqEthCapture {
     skippedCalls: string[]
     /** The beacon reads that failed, with the reason. */
     beaconErrors: string[]
+    /** Every file written beside the manifest, as paths under the directory, sorted. */
+    files: string[]
   }
 
   /**
-   * Capture a deployment into a directory.
+   * Capture a deployment into a directory. The files of an earlier capture
+   * there are replaced once all of this one's are written, and those it does
+   * not write again are removed; a capture that fails leaves them as they were.
    *
    * @param context - Where to read from.
-   * @param outputPath - The directory (created; files in it are replaced).
+   * @param outputPath - The directory (created; no file but a capture's is touched).
    * @param options - Overrides of {@link createLiqEthCaptureDefaultOptions}.
    * @returns The manifest (also written as {@link ManifestFilename}).
    */
   export async function run(context: Context, outputPath: string, options: LiqEthCaptureOptions = {}): Promise<Manifest> {
     const { registry, createInspector: create = createInspector } = context,
-      inspector = create({ endpoint: registry.assertEndpoint(ChainKind.EVM), interfaces: registry.interfaces })
+      inspector = create({ endpoint: registry.assertEndpoint(ChainKind.EVM), interfaces: registry.interfaces }),
+      directory = new StagedDirectory(outputPath)
     try {
-      return await capture(context, inspector, outputPath, options)
+      const manifest = await capture(context, inspector, directory, options)
+      directory.publish(capturedFiles(outputPath))
+      return manifest
     } finally {
+      directory.discard()
       inspector.close()
     }
+  }
+
+  /** The files of the capture in a directory, as its manifest lists them; none when it holds no capture's manifest. */
+  function capturedFiles(outputPath: string): string[] {
+    const file = Path.join(outputPath, ManifestFilename)
+    if (!Fs.existsSync(file)) return []
+    return Either.try(() => LiqEthCapturedFilesCodec.deserialize(Fs.readFileSync(file, "utf8")).files).match({
+      Left: error => {
+        log.warn(`[explorer] ${file} does not list a capture's files, so none is removed: ${error.message}`)
+        return []
+      },
+      Right: identity
+    })
   }
 
   /**
@@ -224,11 +266,11 @@ export namespace LiqEthCapture {
     return new ChainInspectorEVM(inspectorContext)
   }
 
-  /** The capture itself, through one inspector. */
+  /** The capture itself, through one inspector, its manifest written last. */
   async function capture(
     context: Context,
     inspector: ChainInspectorEVM,
-    outputPath: string,
+    directory: StagedDirectory,
     options: LiqEthCaptureOptions
   ): Promise<Manifest> {
     const { network, registry } = context,
@@ -238,16 +280,15 @@ export namespace LiqEthCapture {
       pinned = await EthereumProvider.awaitBlock(provider, block),
       finalized = await EthereumProvider.awaitBlock(provider, FinalizedTag),
       deployment = LiqEthDeployment.create(registry),
-      write = (file: string, value: unknown) => writeFile(outputPath, file, jsonUtils.toDocument(value))
-    log.info(`[explorer] capturing ${network.name} at block ${block} into ${outputPath}`)
-    Fs.mkdirSync(outputPath, { recursive: true })
+      write = (file: string, value: unknown) => directory.write(file, jsonUtils.toDocument(value))
+    log.info(`[explorer] capturing ${network.name} at block ${block} into ${directory.path}`)
     write(ContractsFilename, registry.ofChain(ChainKind.EVM))
 
     const states = await captureViews(context, inspector, block, write),
       views = new Map(
         deployment.contracts.map(member => [member.contract, viewValues(states.get(member.registered.address))])
       ),
-      events = await captureEvents(context, inspector, block, finalized.number, outputPath),
+      events = await captureEvents(context, inspector, block, finalized.number, directory),
       transactions = await captureTransactions(inspector, events, config.concurrency, write),
       pending = await capturePendingKeys(inspector, deployment, block, write),
       reader = new LiqEthReader(inspector, deployment, block, config.concurrency),
@@ -293,7 +334,8 @@ export namespace LiqEthCapture {
           beaconRecords: beacon.written
         },
         skippedCalls: [...reader.skipped].sort(),
-        beaconErrors: beacon.errors
+        beaconErrors: beacon.errors,
+        files: [...directory.files].sort()
       }
     write(ManifestFilename, manifest)
     log.info(`[explorer] captured ${network.name} at block ${block}: ${JSON.stringify(manifest.counts)}`)
@@ -330,11 +372,11 @@ export namespace LiqEthCapture {
     inspector: ChainInspectorEVM,
     block: number,
     finalizedBlock: number,
-    outputPath: string
+    directory: StagedDirectory
   ): Promise<LiqEthEvents.Read> {
     const events = await LiqEthEvents.read(context, inspector, block, finalizedBlock)
-    writeFile(outputPath, RawEventsFile, events.raw.map(jsonUtils.toLine).join(""))
-    writeFile(outputPath, DecodedEventsFile, events.decoded.map(jsonUtils.toLine).join(""))
+    directory.write(RawEventsFile, events.raw.map(jsonUtils.toLine).join(""))
+    directory.write(DecodedEventsFile, events.decoded.map(jsonUtils.toLine).join(""))
     return events
   }
 
@@ -416,12 +458,5 @@ export namespace LiqEthCapture {
       return deposits.map((deposit, position) => ({ position, ...deposit })).filter(deposit => ours.has(deposit.pubkey.toLowerCase()))
     })
     return { written, errors }
-  }
-
-  /** Write a file under the output directory, creating its directory. */
-  function writeFile(outputPath: string, file: string, content: string): void {
-    const path = Path.join(outputPath, file)
-    Fs.mkdirSync(Path.dirname(path), { recursive: true })
-    Fs.writeFileSync(path, content)
   }
 }

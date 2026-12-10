@@ -4,6 +4,7 @@ import { Either } from "@3fv/prelude-ts"
 import { mapSeries } from "@wireio/cluster-tool"
 import { getLogger } from "@wireio/shared"
 import { identity, range, sortBy } from "lodash"
+import { match } from "ts-pattern"
 
 import { BeaconBalanceSource, type BeaconBalanceStore } from "../../balances/index.js"
 import { BeaconClient, BeaconTime, BeaconUnavailableError } from "../../clients/index.js"
@@ -65,8 +66,10 @@ export namespace LiqEthBalanceRecorder {
     path: string
     /** What it holds. */
     directory: LiqEthYieldSnapshots.Directory
-    /** Every round the oracle finalized. */
+    /** Every round whose finalization is itself final on Ethereum: a stored balance outlives a reorganization, so one may not decide it. */
     rounds: LiqEthYieldRounds.FinalizedRound[]
+    /** The chain's slot clock, which says which slot a round's balances are of. */
+    time: BeaconTime
     /** Reads a winning submission's committed root. */
     inspector: ChainInspectorEVM
   }
@@ -239,16 +242,24 @@ export namespace LiqEthBalanceRecorder {
         storedAt: input.storedAt.toISOString(),
         balances: Object.fromEntries(balances.map(({ index, balance }) => [index, balance]))
       }),
-      absent = missing.filter(index => !balances.some(balance => balance.index === index)),
-      // None stored: another run stored them meanwhile, or the state has none of them.
-      unstored = balances.length > 0 ? StakingBalanceRecordOutcome.alreadyStored : StakingBalanceRecordOutcome.unavailable
+      // Looked up again, so what another run stored meanwhile counts.
+      absent = store.missing(slot, input.indexes)
     return {
       ...entry,
       stored: stored.length,
       from,
-      outcome: stored.length > 0 ? StakingBalanceRecordOutcome.stored : unstored,
+      outcome: storedOutcome(stored.length, absent.length, input.indexes.length),
       ...(absent.length > 0 && { detail: `the beacon state has no balance for validator(s) ${absent.join(", ")}` })
     }
+  }
+
+  /** What became of a slot that was read: by the balances this run stored, and those the store still lacks of all it wanted. */
+  function storedOutcome(stored: number, absent: number, wanted: number): StakingBalanceRecordOutcome {
+    return match({ stored, absent })
+      .with({ stored: 0, absent: 0 }, () => StakingBalanceRecordOutcome.alreadyStored)
+      .with({ absent: 0 }, () => StakingBalanceRecordOutcome.stored)
+      .with({ absent: wanted }, () => StakingBalanceRecordOutcome.unavailable)
+      .otherwise(() => StakingBalanceRecordOutcome.incomplete)
   }
 
   /** Import each snapshot whose balances the store lacks and the chain confirms; one not missing anything is not listed. */
@@ -298,11 +309,14 @@ export namespace LiqEthBalanceRecorder {
   }
 
   /**
-   * Whether the chain confirms a snapshot: its balances give its own root, and
-   * that root is the one its round's winning submission committed.
+   * Whether the chain confirms a snapshot: its balances give its own root, that
+   * root is the one its round's winning submission committed, and its slot is
+   * one its round's balances are read at. The root covers the validators and
+   * their balances but not the slot, so a wrong slot is refused on its own.
    */
   async function confirm(snapshots: Snapshots, snapshot: LiqEthYieldSnapshot, targets: LiqEthYieldRounds.Targets): Promise<Verdict> {
     const target = BigInt(snapshot.ts),
+      slots = LiqEthYieldSnapshots.slots(target, snapshots.time),
       computed = Either.try(() => LiqEthYieldSnapshots.root(snapshot)).match({
         Left: (error): Verdict | string => ({ outcome: StakingBalanceRecordOutcome.rejected, detail: error.message }),
         Right: identity<Verdict | string>
@@ -314,12 +328,14 @@ export namespace LiqEthBalanceRecorder {
         detail: `its balances give root ${computed}, not the yieldRoot ${snapshot.yieldRoot} it records`
       }
     }
-    const round = snapshots.rounds.find(candidate => candidate.target === target)
-    if (round == null) {
-      return targets.open === target
-        ? { outcome: StakingBalanceRecordOutcome.notFinalized, detail: `round ${target} is not finalized yet` }
-        : { outcome: StakingBalanceRecordOutcome.unconfirmed, detail: `no finalized round has target ${target}` }
+    if (!slots.includes(BigInt(snapshot.slot))) {
+      return {
+        outcome: StakingBalanceRecordOutcome.rejected,
+        detail: `round ${target}'s balances are of slot ${slots.join(" or ")}, not the slot ${snapshot.slot} it records`
+      }
     }
+    const round = snapshots.rounds.find(candidate => candidate.target === target)
+    if (round == null) return unfinalizedVerdict(target, targets)
     try {
       const committed = await LiqEthYieldRounds.readCommittedRoot(snapshots.inspector, round)
       return committed === computed
@@ -335,5 +351,22 @@ export namespace LiqEthBalanceRecorder {
         detail: `round ${target}'s committed root could not be read: ${(error as Error).message}`
       }
     }
+  }
+
+  /** The verdict on a snapshot whose round no final event finalizes: a later run may confirm it, unless the oracle knows no such round. */
+  function unfinalizedVerdict(target: bigint, targets: LiqEthYieldRounds.Targets): Verdict {
+    return match(target)
+      .when(
+        candidate => candidate === targets.open,
+        () => ({ outcome: StakingBalanceRecordOutcome.notFinalized, detail: `round ${target} is not finalized yet` })
+      )
+      .when(
+        candidate => candidate === targets.last,
+        () => ({
+          outcome: StakingBalanceRecordOutcome.notFinalized,
+          detail: `the block that finalized round ${target} is not final on Ethereum yet`
+        })
+      )
+      .otherwise(() => ({ outcome: StakingBalanceRecordOutcome.unconfirmed, detail: `no finalized round has target ${target}` }))
   }
 }

@@ -29,7 +29,8 @@ import {
   type DecodedEvent,
   type DecodedValue,
   type EthereumLog,
-  type NetworkProfile
+  type NetworkProfile,
+  type StakingBalanceRecord
 } from "@wireio/explorer-shared"
 import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
@@ -524,10 +525,47 @@ describe("StakingInspectorEVM", () => {
       expect(context.balances.balancesAt(Bdj5Snapshot.slot).size).toBe(3)
     })
 
+    it("imports no snapshot on a round finalized in a block Ethereum has not finalized", async () => {
+      const snapshotsPath = Path.join(directory, "snapshots")
+      Fs.mkdirSync(snapshotsPath)
+      Fs.writeFileSync(Path.join(snapshotsPath, `snapshot_${Bdj5Snapshot.ts}.json`), JSON.stringify(Bdj5Snapshot))
+      jest.mocked(fake.provider.getBlock).mockImplementation(
+        async tag => ({ number: tag === StakingInspectorEVM.FinalizedTag ? LogBlock - 1 : tag, timestamp: BlockTimestamp }) as ethers.Block
+      )
+      const network = { ...context.network, profile: { ethereum: { ...context.network.profile.ethereum, yieldSnapshotsPath: snapshotsPath } } },
+        record = async (): Promise<StakingBalanceRecord> => {
+          const { records } = await new StakingInspectorEVM({ ...context, network }).record()
+          return records.find(({ reason }) => reason === StakingBalanceRecordReason.snapshot)
+        }
+      expect(await record()).toMatchObject({ outcome: StakingBalanceRecordOutcome.unconfirmed, stored: 0 })
+      expect(context.balances.balancesAt(Bdj5Snapshot.slot).size).toBe(0)
+      jest.mocked(fake.provider.getBlock).mockImplementation(
+        async tag => ({ number: tag === StakingInspectorEVM.FinalizedTag ? LogBlock : tag, timestamp: BlockTimestamp }) as ethers.Block
+      )
+      expect(await record()).toMatchObject({ outcome: StakingBalanceRecordOutcome.stored, stored: 3 })
+    })
+
     it("imports nothing when the profile names no snapshot directory", async () => {
       const list = await new StakingInspectorEVM(context).record()
       expect(list.snapshots).toBeUndefined()
       expect(list.records.map(record => record.reason)).toEqual([StakingBalanceRecordReason.finalizedEpoch])
+    })
+
+    it("fails when the pool's validators cannot be read, but not for a pool with none", async () => {
+      const through = (indexes: () => FakeAnswer) =>
+        new StakingInspectorEVM({
+          ...context,
+          createInspector: () =>
+            Object.assign(
+              createFakeInspector((contract, name, callArguments) => (name === "getAllValIndexes" ? indexes() : answer(contract, name, callArguments))).inspector,
+              { provider: fake.provider }
+            )
+        }).record()
+      await expect(through(() => ({ revert: "LIQETH_Paused" }))).rejects.toThrow(
+        "the pool's validators (StakingModule.getAllValIndexes) cannot be read: LIQETH_Paused"
+      )
+      await expect(through(() => undefined)).rejects.toThrow("the pool's validators (StakingModule.getAllValIndexes) cannot be read")
+      expect(await through(() => [])).toMatchObject({ validators: 0, records: [] })
     })
 
     it("refuses a deployment without a StakingModule it can read", async () => {

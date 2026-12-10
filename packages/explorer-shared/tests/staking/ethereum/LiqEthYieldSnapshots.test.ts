@@ -2,7 +2,7 @@ import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
 
-import { LiqEthYieldSnapshotCodec, LiqEthYieldSnapshots } from "@wireio/explorer-shared"
+import { BeaconTime, LiqEthYieldSnapshotCodec, LiqEthYieldSnapshots } from "@wireio/explorer-shared"
 
 import { Bdj5Snapshot } from "./stakingFixtures.js"
 
@@ -55,6 +55,14 @@ describe("LiqEthYieldSnapshots", () => {
     expect(LiqEthYieldSnapshots.balances(Bdj5Snapshot)).toEqual({ "1657045": "32082923579", "1657046": "32177591923", "1657047": "32082725999" })
     expect(LiqEthYieldSnapshots.root(Bdj5Snapshot)).toBe(Bdj5Snapshot.yieldRoot)
     expect(LiqEthYieldSnapshots.root(LiqEthYieldSnapshotCodec.deserialize(JSON.stringify(Bdj4Snapshot)))).toBe(Bdj4Snapshot.yieldRoot)
+  })
+
+  it("reads a round's balances at its target's slot, and at an epoch's first slot also at the one before, as the crank does", () => {
+    const hoodi = new BeaconTime(1_742_213_400n, 12n, 32n)
+    expect(LiqEthYieldSnapshots.slots(BigInt(Bdj5Snapshot.ts), hoodi)).toEqual([4_545_470n])
+    expect(LiqEthYieldSnapshots.slots(BigInt(Bdj5Snapshot.ts) + 5n, hoodi)).toEqual([4_545_470n])
+    expect(LiqEthYieldSnapshots.slots(BigInt(Bdj4Snapshot.ts), hoodi)).toEqual([4_154_592n, 4_154_591n])
+    expect(LiqEthYieldSnapshots.slots(hoodi.genesisTime, hoodi)).toEqual([0n])
   })
 
   it("refuses a snapshot whose validators and balances do not pair up", () => {

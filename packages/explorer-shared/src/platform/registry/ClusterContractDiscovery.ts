@@ -15,7 +15,7 @@ import {
 import type { ClusterConfig, SolanaMintRecord } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { contracts as sdkContracts, SlugName, SysioContracts } from "@wireio/sdk-core"
-import { getLogger } from "@wireio/shared"
+import { getLogger, NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
 import { groupBy, snakeCase, sortBy, uniq } from "lodash"
 import { match } from "ts-pattern"
@@ -118,6 +118,12 @@ export namespace ClusterContractDiscovery {
     nodeAnswers: boolean
     /** The chain id (no network detection on a node that may be down). */
     chainId?: number
+    /**
+     * The block the contracts are read at (default the latest): a proxy upgraded
+     * since is matched to the implementation it had then, and a node that cannot
+     * read the block fails the discovery.
+     */
+    block?: number
   }
 
   /** A deploy's address book (`liqeth-addrs-<network>.json`): contract name → address. */
@@ -140,7 +146,7 @@ export namespace ClusterContractDiscovery {
   /**
    * Ethereum: every address the address books name, grouped (one address
    * carries every name it was deployed or upgraded under), with the artifact
-   * whose bytecode matches the code behind it, and a label for each proxy's
+   * that matches the code behind it, and a label for each proxy's
    * implementation.
    *
    * @param addressBooks - The deploy's address books.
@@ -148,7 +154,7 @@ export namespace ClusterContractDiscovery {
    * @returns The contracts and implementation labels.
    */
   export async function discoverEthereum(addressBooks: EthereumAddressBook[], context: EthereumContext): Promise<ChainContracts> {
-    const { ethereumPath, endpoint, chainId, nodeAnswers } = context,
+    const { ethereumPath, endpoint, chainId, nodeAnswers, block } = context,
       named = addressBooks.flatMap(addressBook => Object.entries(addressBook)),
       byAddress = groupBy(named, ([, address]) => address.toLowerCase()),
       artifacts = EthereumArtifactIndex.load(ethereumPath),
@@ -162,7 +168,8 @@ export namespace ClusterContractDiscovery {
             provider,
             artifacts,
             entries[0][1],
-            uniq(entries.map(([name]) => name))
+            uniq(entries.map(([name]) => name)),
+            block
           )
         )
       )
@@ -194,17 +201,18 @@ export namespace ClusterContractDiscovery {
 
   /**
    * One Ethereum address: its proxy implementation, the artifact matching its
-   * code, and its label. Without a node (`provider` absent) no proxy is
-   * resolved and the artifact is matched by name.
+   * code at a block, and its label. Without a node (`provider` absent) no proxy
+   * is resolved and the artifact is matched by name.
    */
   async function discoverEthereumAddress(
     provider: ethers.JsonRpcProvider,
     artifacts: EthereumArtifactIndex,
     address: string,
-    names: string[]
+    names: string[],
+    block: number
   ): Promise<DiscoveredContract> {
-    const implementation = provider == null ? undefined : await readImplementation(provider, address),
-      code = provider == null ? undefined : await readCode(provider, implementation ?? address),
+    const implementation = provider == null ? undefined : await readImplementation(provider, address, block),
+      code = provider == null ? undefined : await readCode(provider, implementation ?? address, block),
       candidates = names.filter(name => artifacts.has(name)).map(name => artifacts.get(name)),
       artifact = candidates.length === 0 ? undefined : EthereumArtifactIndex.choose(candidates, code),
       label = labelOf(names, artifact?.contractName),
@@ -254,24 +262,31 @@ export namespace ClusterContractDiscovery {
     return names.includes(base) ? base : (contractName ?? names[0])
   }
 
-  /** An EIP-1967 proxy's implementation, or `undefined` (not a proxy, or the node did not answer). */
-  async function readImplementation(provider: ethers.JsonRpcProvider, address: string): Promise<string> {
-    try {
-      const slot = await provider.getStorage(address, ImplementationSlot),
+  /** An EIP-1967 proxy's implementation at a block, or `undefined` (not a proxy, or the node did not answer). */
+  async function readImplementation(provider: ethers.JsonRpcProvider, address: string, block: number): Promise<string> {
+    return readNode(`${address}: proxy slot`, block, async () => {
+      const slot = await provider.getStorage(address, ImplementationSlot, block),
         implementation = ethers.getAddress(ethers.dataSlice(slot, 12))
       return implementation === ethers.ZeroAddress ? undefined : implementation
-    } catch (error) {
-      log.warn(`[explorer] ${address}: proxy slot not readable (${(error as Error).message}); matching artifacts by name`)
-      return undefined
-    }
+    })
   }
 
-  /** The code at an address, or `undefined` when the node did not answer. */
-  async function readCode(provider: ethers.JsonRpcProvider, address: string): Promise<string> {
+  /** The code at an address at a block, or `undefined` when the node did not answer. */
+  async function readCode(provider: ethers.JsonRpcProvider, address: string, block: number): Promise<string> {
+    return readNode(`${address}: code`, block, () => provider.getCode(address, block))
+  }
+
+  /**
+   * A read of the node. One that fails at the latest block is a warning, and
+   * the artifact is matched by name; at a given block it is an error, since the
+   * newest version a name has may be an upgrade made after it.
+   */
+  async function readNode(subject: string, block: number, read: () => Promise<string>): Promise<string> {
     try {
-      return await provider.getCode(address)
+      return await read()
     } catch (error) {
-      log.warn(`[explorer] ${address}: code not readable (${(error as Error).message}); matching artifacts by name`)
+      if (block != null) throw new NestedError(`${subject} not readable at block ${block}`, { cause: error })
+      log.warn(`[explorer] ${subject} not readable (${(error as Error).message}); matching artifacts by name`)
       return undefined
     }
   }

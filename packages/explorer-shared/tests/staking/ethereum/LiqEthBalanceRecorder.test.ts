@@ -186,7 +186,7 @@ describe("LiqEthBalanceRecorder", () => {
       expect(beacon.balances).toHaveBeenCalledTimes(1)
     })
 
-    it("stores what the beacon state has and names the validators it lacks", async () => {
+    it("stores what the beacon state has, incomplete without the validators it lacks, which it names", async () => {
       const partial = await LiqEthBalanceRecorder.record(
           { beacon: createBeacon(FinalizedEpoch, Indexes.slice(0, 2)), store },
           { indexes: Indexes, targets: {}, storedAt: StoredAt }
@@ -197,15 +197,45 @@ describe("LiqEthBalanceRecorder", () => {
         )
       expect(partial.records[0]).toMatchObject({
         stored: 2,
-        outcome: StakingBalanceRecordOutcome.stored,
+        outcome: StakingBalanceRecordOutcome.incomplete,
         detail: "the beacon state has no balance for validator(s) 1657047"
       })
       expect(none.records[0]).toMatchObject({ stored: 0, outcome: StakingBalanceRecordOutcome.unavailable })
     })
 
+    it("stays incomplete, asking for the rest only, until a later run reads them", async () => {
+      const input: LiqEthBalanceRecorder.Input = { indexes: Indexes, targets: {}, storedAt: StoredAt },
+        recordThrough = (beacon: BeaconClient) => LiqEthBalanceRecorder.record({ beacon, store }, input),
+        short = createBeacon(FinalizedEpoch, Indexes.slice(0, 2)),
+        whole = createBeacon()
+      await recordThrough(short)
+      expect((await recordThrough(short)).records[0]).toMatchObject({ stored: 0, outcome: StakingBalanceRecordOutcome.incomplete })
+      expect((await recordThrough(whole)).records[0]).toMatchObject({ stored: 1, outcome: StakingBalanceRecordOutcome.stored })
+      expect(whole.balances).toHaveBeenCalledWith(Number(FinalizedSlot), ["1657047"])
+    })
+
+    it("counts the balances another run stored while it read", async () => {
+      const beacon = createBeacon(FinalizedEpoch, Indexes.slice(0, 2)),
+        readShort = jest.mocked(beacon.balances).getMockImplementation()
+      jest.mocked(beacon.balances).mockImplementationOnce(async (slot, ids) => {
+        await LiqEthBalanceRecorder.record(
+          { beacon: createBeacon(FinalizedEpoch, Indexes.slice(2)), store },
+          { indexes: Indexes, targets: {}, storedAt: StoredAt }
+        )
+        return readShort(slot, ids)
+      })
+      const { records } = await LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
+      expect(records[0]).toMatchObject({ stored: 2, outcome: StakingBalanceRecordOutcome.stored })
+      expect(records[0].detail).toBeUndefined()
+    })
+
     it("finds the balances already stored when another run stores them between its look and its own write", async () => {
-      const beacon = createBeacon()
-      jest.spyOn(store, "store").mockResolvedValueOnce([])
+      const beacon = createBeacon(),
+        readAll = jest.mocked(beacon.balances).getMockImplementation()
+      jest.mocked(beacon.balances).mockImplementationOnce(async (slot, ids) => {
+        await LiqEthBalanceRecorder.record({ beacon: createBeacon(), store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
+        return readAll(slot, ids)
+      })
       const { records } = await LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
       expect(records).toMatchObject([{ stored: 0, outcome: StakingBalanceRecordOutcome.alreadyStored }])
     })
@@ -342,7 +372,7 @@ describe("LiqEthBalanceRecorder", () => {
           indexes: Indexes,
           targets,
           storedAt: StoredAt,
-          snapshots: { path: snapshotsPath, directory: directoryRead, rounds, inspector: createInspector(root) }
+          snapshots: { path: snapshotsPath, directory: directoryRead, rounds, time: Time, inspector: createInspector(root) }
         }
       )
     }
@@ -381,7 +411,7 @@ describe("LiqEthBalanceRecorder", () => {
             indexes: Indexes,
             targets: {},
             storedAt: StoredAt,
-            snapshots: { path: snapshotsPath, directory: directoryOf(["snapshot_1796759040.json", Bdj5Snapshot]), rounds: [round], inspector }
+            snapshots: { path: snapshotsPath, directory: directoryOf(["snapshot_1796759040.json", Bdj5Snapshot]), rounds: [round], time: Time, inspector }
           }
         )
       expect(result.records).toEqual([])
@@ -402,6 +432,41 @@ describe("LiqEthBalanceRecorder", () => {
         detail: expect.stringContaining(`not the yieldRoot ${Bdj5Snapshot.yieldRoot} it records`)
       })
       expect(unpaired.records[0]).toMatchObject({ outcome: StakingBalanceRecordOutcome.rejected, detail: "snapshot 1796759040 lists 3 validators but 1 balances" })
+      expect(store.balancesAt(Bdj5Snapshot.slot)).toEqual(new Map())
+    })
+
+    it("rejects a snapshot at a slot that is not its round's, though its balances give the committed root", async () => {
+      const mistyped = await importing(directoryOf(["snapshot_1796759040.json", { ...Bdj5Snapshot, slot: Bdj5Snapshot.slot - 1 }]))
+      expect(mistyped.records[0]).toMatchObject({
+        outcome: StakingBalanceRecordOutcome.rejected,
+        stored: 0,
+        detail: `round ${RoundTarget}'s balances are of slot ${RoundSlot}, not the slot ${RoundSlot - 1n} it records`
+      })
+      expect(store.balancesAt(Bdj5Snapshot.slot - 1)).toEqual(new Map())
+    })
+
+    it("takes a round at an epoch's first slot at that slot or, as the crank once read it, the one before", async () => {
+      const target = targetOf(FinalizedSlot),
+        atSlot = (slot: bigint) =>
+          importing(directoryOf([`snapshot_${target}.json`, { ...Bdj5Snapshot, ts: Number(target), slot: Number(slot) }]), [{ ...round, target }]),
+        records = [
+          ...(await atSlot(FinalizedSlot - 1n)).records,
+          ...(await atSlot(FinalizedSlot)).records,
+          ...(await atSlot(FinalizedSlot - 2n)).records
+        ]
+      expect(records.map(({ slot, outcome }) => [slot, outcome])).toEqual([
+        [Number(FinalizedSlot - 1n), StakingBalanceRecordOutcome.stored],
+        [Number(FinalizedSlot), StakingBalanceRecordOutcome.stored],
+        [Number(FinalizedSlot - 2n), StakingBalanceRecordOutcome.rejected]
+      ])
+    })
+
+    it("waits for Ethereum to finalize the block that finalized the oracle's last round", async () => {
+      const { records } = await importing(directoryOf(["snapshot_1796759040.json", Bdj5Snapshot]), [], Bdj5Snapshot.yieldRoot, { last: RoundTarget })
+      expect(records[0]).toMatchObject({
+        outcome: StakingBalanceRecordOutcome.notFinalized,
+        detail: `the block that finalized round ${RoundTarget} is not final on Ethereum yet`
+      })
       expect(store.balancesAt(Bdj5Snapshot.slot)).toEqual(new Map())
     })
 
@@ -431,6 +496,7 @@ describe("LiqEthBalanceRecorder", () => {
             path: snapshotsPath,
             directory: directoryOf(["snapshot_1796759040.json", Bdj5Snapshot]),
             rounds: [round],
+            time: Time,
             inspector: createInspector(Bdj5Snapshot.yieldRoot)
           }
         }
@@ -454,6 +520,7 @@ describe("LiqEthBalanceRecorder", () => {
               path: snapshotsPath,
               directory: { files: [{ name: "snapshot_1796759040.json", snapshot: Bdj5Snapshot }], unreadable: [{ name: "snapshot_1.json", error: "bad JSON" }] },
               rounds: [round],
+              time: Time,
               inspector: createInspector(Bdj5Snapshot.yieldRoot)
             }
           }

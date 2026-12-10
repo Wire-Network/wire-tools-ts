@@ -1,4 +1,4 @@
-import type { ChainKind } from "@wireio/opp-typescript-models"
+import { ChainKind } from "@wireio/opp-typescript-models"
 
 import type { DecodedArgument, DecodedValue } from "./DecodedValue.js"
 
@@ -164,4 +164,27 @@ export interface DecodedTransaction {
   balanceChanges: BalanceChange[]
   /** Chain-specific transaction facts (gas price, gas limit, CPU time, block status). */
   details: DecodedArgument[]
+}
+
+export namespace DecodedTransaction {
+  /**
+   * The calls whose effects a transaction kept: its call tree without any call
+   * that reverted and everything inside it, and nothing at all for a failed
+   * transaction. A WIRE action's `error` says only that its data does not
+   * decode: nothing a WIRE transaction did is ever undone on its own, so its
+   * whole tree is kept.
+   *
+   * @param transaction - The transaction.
+   * @returns The call tree, pruned.
+   */
+  export function effectiveCalls(transaction: DecodedTransaction): DecodedCall[] {
+    const { chain, status, calls } = transaction
+    if (status === TransactionStatus.failed) return []
+    return chain === ChainKind.WIRE ? calls : withoutReverted(calls)
+  }
+
+  /** The calls that did not revert, each with those of its own calls that did not. */
+  function withoutReverted(calls: DecodedCall[]): DecodedCall[] {
+    return calls.filter(({ error }) => error == null).map(call => ({ ...call, calls: withoutReverted(call.calls) }))
+  }
 }

@@ -51,7 +51,10 @@ describe("StakingBalanceRecord", () => {
       expect(StakingBalanceRecord.failure(run({ beacon: { nodes: ["$WEX_BEACON"], read: false } }))).toBe(StakingBalanceRecord.NoUsableNodeMessage)
     })
 
-    it("gives why a node that answered gave no balances", () => {
+    it("gives why a node that answered gave no balances, or not every validator's", () => {
+      expect(StakingBalanceRecord.failure(run({ records: [finalized(StakingBalanceRecordOutcome.incomplete, "no balance for validator(s) 3")] }))).toBe(
+        "no balance for validator(s) 3"
+      )
       expect(StakingBalanceRecord.failure(run({ records: [finalized(StakingBalanceRecordOutcome.unavailable, "no balance for validator(s) 1")] }))).toBe(
         "no balance for validator(s) 1"
       )

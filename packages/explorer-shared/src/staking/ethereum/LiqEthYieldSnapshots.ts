@@ -5,6 +5,7 @@ import { Either } from "@3fv/prelude-ts"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { z } from "zod"
 
+import { BeaconTime } from "../../clients/index.js"
 import { LiqEthYieldRounds } from "./LiqEthYieldRounds.js"
 
 /** A non-negative integer written in decimal. */
@@ -111,6 +112,20 @@ export namespace LiqEthYieldSnapshots {
   export function root(snapshot: LiqEthYieldSnapshot): string {
     assertPaired(snapshot)
     return LiqEthYieldRounds.balancesRoot(snapshot.indexes.map(BigInt), snapshot.curBalances.map(BigInt))
+  }
+
+  /**
+   * The slots a round's balances may be read at: the one its target falls in,
+   * and, when that is an epoch's first, the one before it too, whose state the
+   * yield crank read before it read the exact slot's.
+   *
+   * @param target - The round's target, in seconds.
+   * @param time - The chain's slot clock.
+   * @returns The slots, the target's first.
+   */
+  export function slots(target: bigint, time: BeaconTime): bigint[] {
+    const slot = time.slotAt(BeaconTime.toDate(target))
+    return slot > 0n && slot === time.epochSlot(slot / time.slotsPerEpoch) ? [slot, slot - 1n] : [slot]
   }
 
   /** Refuse a snapshot whose validators and balances do not pair up. */

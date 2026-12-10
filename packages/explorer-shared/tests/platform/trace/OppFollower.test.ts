@@ -10,6 +10,7 @@ import {
   OppFollower,
   OppPayloadKind,
   OppValue,
+  TransactionStatus,
   type ChainInspector,
   type DecodedArgument,
   type DecodedCall,
@@ -101,6 +102,16 @@ function withEvent(call: DecodedCall, name: string, args: DecodedArgument[]): De
 /** `transaction` sent by `sender`. */
 function sentBy(transaction: DecodedTransaction, sender: string): DecodedTransaction {
   return { ...transaction, sender: { address: sender } }
+}
+
+/** `transaction`, failed. */
+function failed(transaction: DecodedTransaction): DecodedTransaction {
+  return { ...transaction, status: TransactionStatus.failed }
+}
+
+/** A call that caught the revert of `inner`. */
+function catching(inner: DecodedCall): DecodedCall {
+  return { ...createCall("multicall"), calls: [{ ...inner, error: { name: "OPP_LateDelivery", arguments: [] } }] }
 }
 
 /** A transaction `offset` seconds after the fixture epoch. */
@@ -233,6 +244,7 @@ describe("OppFollower", () => {
                 at(ChainKind.SVM, "finalize", 4, [epochInChunk(envelope, 2, 2, new Uint8Array())]),
                 sentBy(at(ChainKind.SVM, "lonely", 4, [epochInChunk(envelope, 0, 2, bytes.slice(0, half))]), "operator2"),
                 at(ChainKind.SVM, "dispatchOther", 6, [dispatch(EpochIndex + 1)]),
+                failed(at(ChainKind.SVM, "dispatchFailed", 7, [dispatch(EpochIndex)])),
                 at(ChainKind.SVM, "dispatch", 5, [dispatch(EpochIndex)])
               ]
             ]
@@ -411,6 +423,13 @@ describe("OppFollower", () => {
     })
   })
 
+  it("finds no source in a failed transaction", async () => {
+    const store = await OppEnvelopeStore.load(storePath),
+      delivery = at(ChainKind.EVM, "0xdelivery", 1, [epochIn(createEnvelope())])
+    expect(OppFollower.sourcesOf(delivery, 1, store).envelopes).toHaveLength(1)
+    expect(OppFollower.sourcesOf(failed(delivery), 1, store)).toEqual({ envelopes: [], unresolved: [] })
+  })
+
   describe("summaryOf", () => {
     it("prefers the store's record, else the envelope's own endpoints", async () => {
       const stored = createEnvelope(),
@@ -451,7 +470,20 @@ describe("OppFollower", () => {
 
   describe("deliveriesOf", () => {
     const solana = OppDeliveryRoutes.find(({ chain }) => chain === ChainKind.SVM),
-      wire = OppDeliveryRoutes.find(({ chain }) => chain === ChainKind.WIRE)
+      wire = OppDeliveryRoutes.find(({ chain }) => chain === ChainKind.WIRE),
+      ethereum = OppDeliveryRoutes.find(({ chain }) => chain === ChainKind.EVM)
+
+    it("leaves out a failed transaction and a delivery whose revert its caller caught", () => {
+      const envelope = createEnvelope(),
+        transactions = [
+          failed(at(ChainKind.EVM, "0xfailed", 1, [epochIn(envelope)])),
+          at(ChainKind.EVM, "0xcaught", 2, [catching(epochIn(envelope))]),
+          at(ChainKind.EVM, "0xdelivered", 3, [epochIn(envelope)])
+        ]
+      expect(
+        OppFollower.deliveriesOf(transactions, ethereum, envelopeStorageChecksum(Envelope.toBinary(envelope))).map(({ id }) => id)
+      ).toEqual(["0xdelivered"])
+    })
 
     it("takes a sender's single data chunk with its terminal call, as the Solana relay sends them", () => {
       const envelope = createEnvelope(),

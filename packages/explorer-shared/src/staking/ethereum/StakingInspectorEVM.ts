@@ -8,7 +8,6 @@ import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
 import type { ChainInspector } from "../../inspectors/index.js"
 import {
   DecodedValue,
-  StakingBalanceRecordOutcome,
   StakingSummary,
   type StakingBalanceRecord,
   type StakingFlows,
@@ -148,7 +147,7 @@ export class StakingInspectorEVM implements StakingInspector {
     const reader = new LiqEthReader(this.inspector, deployment, block, concurrency),
       indexes = await StakingInspectorEVM.readIndexes(reader),
       targets = await StakingInspectorEVM.readTargets(reader),
-      snapshots = await this.readSnapshots(deployment, block),
+      snapshots = await this.readSnapshots(reader),
       result = await LiqEthBalanceRecorder.record(
         { beacon: this.context.beacon, store: this.context.balances },
         { indexes, targets, storedAt: new Date(), ...(snapshots != null && { snapshots }) }
@@ -184,17 +183,26 @@ export class StakingInspectorEVM implements StakingInspector {
 
   /**
    * The crank snapshots to import, when the profile names a directory: what
-   * it holds, and every round the oracle finalized (from the event cache).
+   * it holds, the chain's slot clock, and every round the oracle finalized in
+   * Ethereum's finalized blocks — never in a later one, which may still be
+   * reorganized away while the balances it confirmed stay stored.
    */
-  private async readSnapshots(deployment: LiqEthDeployment, block: number): Promise<LiqEthBalanceRecorder.Snapshots> {
+  private async readSnapshots(reader: LiqEthReader): Promise<LiqEthBalanceRecorder.Snapshots> {
     const { yieldSnapshotsPath: path } = this.context.network.profile.ethereum
     if (path == null) return undefined
-    const finalized = await EthereumProvider.awaitBlock(this.inspector.provider, StakingInspectorEVM.FinalizedTag),
-      events = await LiqEthEvents.read(this.context, this.inspector, block, finalized.number),
+    const { deployment, block } = reader,
+      finalized = await EthereumProvider.awaitBlock(this.inspector.provider, StakingInspectorEVM.FinalizedTag),
+      events = await LiqEthEvents.read(this.context, this.inspector, Math.min(block, finalized.number), finalized.number),
       rounds = deployment.has(LiqEthContract.YieldOracle)
         ? LiqEthYieldRounds.finalizedRounds(events.decoded, deployment.assert(LiqEthContract.YieldOracle).registered.address)
         : []
-    return { path, directory: LiqEthYieldSnapshots.read(path), rounds, inspector: this.inspector }
+    return {
+      path,
+      directory: LiqEthYieldSnapshots.read(path),
+      rounds,
+      time: await LiqEthRounds.readClock(reader),
+      inspector: this.inspector
+    }
   }
 
   /**
@@ -212,7 +220,7 @@ export class StakingInspectorEVM implements StakingInspector {
         }
       )
       records
-        .filter(record => record.outcome === StakingBalanceRecordOutcome.stored)
+        .filter(record => record.stored > 0)
         .forEach(record => log.info(`[explorer] stored ${record.stored} validator balance(s) at slot ${record.slot}`))
     } catch (error) {
       log.warn(`[explorer] recording validator balances failed: ${(error as Error).message}`)
@@ -305,7 +313,7 @@ export class StakingInspectorEVM implements StakingInspector {
       finalized = await EthereumProvider.awaitBlock(provider, StakingInspectorEVM.FinalizedTag),
       deployment = LiqEthDeployment.create(this.context.registry)
     StakingInspectorEVM.RequiredContracts.forEach(contract =>
-      Assert.ok(deployment.has(contract), `${this.context.network.name} has no ${contract} with a known interface`)
+      Assert.ok(deployment.has(contract), `${this.context.network.name} has no ${contract} with a known interface at block ${block}`)
     )
     log.info(`[explorer] reading ${this.context.network.name}'s validators at block ${block}`)
     const events = await LiqEthEvents.read(this.context, this.inspector, block, finalized.number),
@@ -428,6 +436,8 @@ export namespace StakingInspectorEVM {
   export const QueuedStatuses: readonly LiqEthKeyStatus[] = [LiqEthKeyStatus.PENDING, LiqEthKeyStatus.UNREGISTERED]
   /** The block tag of the finalized block (the event cache holds logs up to it). */
   export const FinalizedTag = "finalized"
+  /** Why a view cannot be read when the deployed contract does not have it. */
+  export const MissingViewNote = "the deployed contract has no such view"
   /** The token's symbol view. */
   export const SymbolView = "symbol"
   /** The beacon spec key of the most the chain applies of its deposit queue per epoch, in gwei. */
@@ -461,10 +471,17 @@ export namespace StakingInspectorEVM {
    * The pool's validator indexes (StakingModule's {@link LiqEthValidators.IndexesView}).
    *
    * @param reader - Reads the deployment at its pinned block.
-   * @returns The indexes, as decimal strings, in the contract's order.
+   * @returns The indexes, as decimal strings, in the contract's order; none for a pool with no validator.
+   * @throws When the contract does not answer: a pool whose validators are unknown is not one without any.
    */
   export async function readIndexes(reader: LiqEthReader): Promise<string[]> {
-    return LiqEthValidators.indexesOf(await reader.call(LiqEthContract.StakingModule, LiqEthValidators.IndexesView)).map(String)
+    const entry = await reader.call(LiqEthContract.StakingModule, LiqEthValidators.IndexesView),
+      reason = entry == null ? MissingViewNote : entry.error?.name
+    Assert.ok(
+      Array.isArray(entry?.value),
+      `the pool's validators (${LiqEthContract.StakingModule}.${LiqEthValidators.IndexesView}) cannot be read: ${reason}`
+    )
+    return LiqEthValidators.indexesOf(entry).map(String)
   }
 
   /**

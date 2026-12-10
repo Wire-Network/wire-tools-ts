@@ -9,14 +9,14 @@ import { groupBy, identity, range, sortBy, takeRight, uniqBy } from "lodash"
 import { match } from "ts-pattern"
 
 import { ChainInspector } from "../../inspectors/index.js"
-import type {
-  DecodedCall,
+import {
   DecodedTransaction,
-  DecodedValue,
-  OppEnvelopeSummary,
-  OppHop,
-  OppTrace,
-  OppUnresolvedPayload
+  type DecodedCall,
+  type DecodedValue,
+  type OppEnvelopeSummary,
+  type OppHop,
+  type OppTrace,
+  type OppUnresolvedPayload
 } from "../../model/index.js"
 import type { TimeWindow } from "../../time/index.js"
 import { collectAsyncIterable } from "../../utils/index.js"
@@ -438,7 +438,8 @@ export namespace OppFollower {
    * has its checksum, or — for a chunked route — every transaction of one
    * sender's calls for one epoch whose data chunks, put in order, have it (a
    * call past the last chunk, such as Solana's terminal finalize, is part of
-   * the delivery but adds no bytes).
+   * the delivery but adds no bytes). A failed transaction, and a call that
+   * reverted inside a successful one, delivered nothing.
    * @param transactions - The receiving contract's transactions.
    * @param route - The destination's delivery route.
    * @param checksum - The envelope's storage checksum.
@@ -501,9 +502,9 @@ export namespace OppFollower {
         )
   }
 
-  /** Whether a transaction dispatches an epoch's envelope. */
+  /** Whether a transaction dispatches an epoch's envelope (a failed one does not). */
   function dispatchesEpoch(transaction: DecodedTransaction, dispatch: OppDispatch, epochIndex: number): boolean {
-    return flattenCalls(transaction.calls).some(
+    return flattenCalls(DecodedTransaction.effectiveCalls(transaction)).some(
       call =>
         call.function === dispatch.member &&
         Number(call.arguments.find(({ name }) => name === dispatch.epochArgument)?.value) === epochIndex
