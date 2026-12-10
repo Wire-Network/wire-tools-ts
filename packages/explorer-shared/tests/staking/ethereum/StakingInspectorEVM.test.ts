@@ -159,6 +159,7 @@ function createBeacon(): BeaconClient {
     spec: jest.fn(async () => Spec),
     describe: jest.fn(() => "beacon.example"),
     header: jest.fn(async () => ({ header: { message: { slot: String(HeadSlot) } } })),
+    finalityCheckpoints: jest.fn(async () => ({ finalized: { epoch: String(HeadSlot / Number(Spec.SLOTS_PER_EPOCH)), root: "0x" } })),
     balances: jest.fn(async () => [{ index: String(ValidatorIndex), balance: "32083000000" }]),
     validators: jest.fn(async () => [
       {
@@ -314,10 +315,10 @@ describe("StakingInspectorEVM", () => {
       expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("the beacon columns are left out"))).toBe(true)
     })
 
-    it("stores the pool's balances at the finalized slot while it reads, once", async () => {
+    it("stores the pool's balances at the finalized epoch while it reads, once", async () => {
       await new StakingInspectorEVM(context).validators()
       await new StakingInspectorEVM(context).validators()
-      expect(context.beacon.header).toHaveBeenCalledWith(BeaconClient.NamedState.finalized)
+      expect(context.beacon.finalityCheckpoints).toHaveBeenCalledWith(BeaconClient.NamedState.head)
       expect(context.beacon.balances).toHaveBeenCalledTimes(1)
       expect(context.beacon.balances).toHaveBeenCalledWith(HeadSlot, [String(ValidatorIndex)])
       expect(context.balances.balancesAt(HeadSlot)).toEqual(new Map([[String(ValidatorIndex), 32_083_000_000n]]))
@@ -489,7 +490,7 @@ describe("StakingInspectorEVM", () => {
   })
 
   describe("record", () => {
-    it("stores the finalized slot's balances and imports the snapshot whose root the round's winner committed", async () => {
+    it("stores the finalized epoch's balances and imports the snapshot whose root the round's winner committed", async () => {
       const snapshotsPath = Path.join(directory, "snapshots")
       Fs.mkdirSync(snapshotsPath)
       Fs.writeFileSync(Path.join(snapshotsPath, `snapshot_${Bdj5Snapshot.ts}.json`), JSON.stringify(Bdj5Snapshot))
@@ -501,10 +502,11 @@ describe("StakingInspectorEVM", () => {
         block: Latest - LiqEthReader.PinDepth,
         beacon: { nodes: ["beacon.example"], read: true },
         validators: 1,
-        snapshots: { path: snapshotsPath, files: 1, unreadable: 0 }
+        snapshots: { path: snapshotsPath, files: 1, unreadable: 0 },
+        recent: { epochs: 0, missed: [] }
       })
       expect(list.records.map(record => [record.slot, record.reason, record.outcome, record.stored])).toEqual([
-        [HeadSlot, StakingBalanceRecordReason.finalizedBlock, StakingBalanceRecordOutcome.stored, 1],
+        [HeadSlot, StakingBalanceRecordReason.finalizedEpoch, StakingBalanceRecordOutcome.stored, 1],
         [Bdj5Snapshot.slot, StakingBalanceRecordReason.snapshot, StakingBalanceRecordOutcome.stored, 3]
       ])
       expect(fake.transactionCall).toHaveBeenCalledWith(SubmitHash)
@@ -514,7 +516,7 @@ describe("StakingInspectorEVM", () => {
     it("imports nothing when the profile names no snapshot directory", async () => {
       const list = await new StakingInspectorEVM(context).record()
       expect(list.snapshots).toBeUndefined()
-      expect(list.records.map(record => record.reason)).toEqual([StakingBalanceRecordReason.finalizedBlock])
+      expect(list.records.map(record => record.reason)).toEqual([StakingBalanceRecordReason.finalizedEpoch])
     })
 
     it("refuses a deployment without a StakingModule it can read", async () => {

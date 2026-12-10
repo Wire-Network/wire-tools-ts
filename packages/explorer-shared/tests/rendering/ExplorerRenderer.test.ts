@@ -700,7 +700,7 @@ describe("ExplorerRenderer", () => {
           {
             slot: 4_546_100,
             time: new Date(2026, 11, 8, 14, 10, 0),
-            reason: StakingBalanceRecordReason.finalizedBlock,
+            reason: StakingBalanceRecordReason.finalizedEpoch,
             validators: 3,
             stored: 3,
             from: "lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
@@ -726,9 +726,17 @@ describe("ExplorerRenderer", () => {
           "     SLOT  TIME              WANTED AS            OUTCOME            STORED  FROM                      DETAIL",
           `  4545470  2026-12-08 12:04  crank snapshot       stored                3/3  snapshot_1796759040.json  round 1796759040, won by ${Deployer}`,
           "  4546000  2026-12-08 13:50  last round's target  unavailable           0/3                            older than the finalized slot 4546100, the oldest state beacon nodes serve; 3 balance(s) missing",
-          "  4546100  2026-12-08 14:10  finalized block      stored                3/3",
+          "  4546100  2026-12-08 14:10  finalized epoch      stored                3/3",
           "  4546150  2026-12-08 14:20  open round's target  not finalized yet     0/3                            the finalized slot is 4546100"
         ])
+      })
+
+      it("says how many of the last day's epochs no run stored, and nothing when none was missed", () => {
+        const missed = [new Date(2026, 11, 8, 9, 0, 0), new Date(2026, 11, 8, 11, 34, 24)].map((time, position) => ({ slot: 4_545_000 + position, time })),
+          lines = (recent: StakingBalanceRecord.RecentEpochs) => ExplorerRenderer.balances(OutputFormat.text, { ...Run, recent }).split("\n")
+        expect(lines({ epochs: 225, missed })[3]).toBe("  2 of the last 225 epochs not stored, the newest 2026-12-08 11:34")
+        expect(lines({ epochs: 1, missed: missed.slice(0, 1) })[3]).toBe("  1 of the last 1 epoch not stored, the newest 2026-12-08 09:00")
+        expect(lines({ epochs: 225, missed: [] }).some(line => line.includes("not stored"))).toBe(false)
       })
 
       it("says when nothing was wanted, and leaves the snapshot line out without a directory", () => {

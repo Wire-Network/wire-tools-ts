@@ -81,7 +81,7 @@ export namespace LiqEthCapture {
   export const BeaconFiles = {
     genesis: "genesis.json",
     spec: "spec.json",
-    finalizedHeader: "header-finalized.json",
+    finalityCheckpoints: "finality-checkpoints.json",
     pendingDeposits: "pending-deposits-ours.json",
     pendingDepositCount: "pending-deposits-count.json"
   } as const
@@ -377,7 +377,7 @@ export namespace LiqEthCapture {
     return snapshot
   }
 
-  /** The beacon chain's genesis, spec, finalized header, and records of every validator and key the plan found. */
+  /** The beacon chain's genesis, spec, finality checkpoints, and records of every validator and key the plan found. */
   async function captureBeacon(
     beacon: BeaconClient,
     found: LiqEthCallPlan.Result,
@@ -403,7 +403,7 @@ export namespace LiqEthCapture {
       }
     await read(BeaconFiles.genesis, () => beacon.genesis())
     await read(BeaconFiles.spec, () => beacon.spec())
-    await read(BeaconFiles.finalizedHeader, () => beacon.header(BeaconClient.NamedState.finalized))
+    await read(BeaconFiles.finalityCheckpoints, () => beacon.finalityCheckpoints(BeaconClient.NamedState.head))
     for (const state of BeaconStates) {
       await read(`${ValidatorsFilePrefix}${state}${JsonExtension}`, () => beacon.validators(state, ids))
       await read(`${BalancesFilePrefix}${state}${JsonExtension}`, () => beacon.balances(state, indexes))

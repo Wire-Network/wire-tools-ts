@@ -261,8 +261,8 @@ network profile rather than a cluster directory.
   answered request as it arrives; `scan(…)` collects them. `EthereumLogCache` keeps
   decoded-ready logs per address up to the finalized block, one JSON Lines file each,
   saving after every window, and scans only the blocks after them.
-- **`BeaconClient`** reads the beacon API (genesis, spec, headers, validators, balances,
-  pending deposits) from the first configured node that answers. A failure names each
+- **`BeaconClient`** reads the beacon API (genesis, spec, headers, finality checkpoints,
+  validators, balances, pending deposits) from the first configured node that answers. A failure names each
   node by host only.
 - **liqETH.** `LiqEthDeployment` finds the liqETH contracts in a registry with their
   matched versions. `LiqEthReader` makes each distinct call once at one block, recording
@@ -291,18 +291,24 @@ network profile rather than a cluster directory.
   `--state`, `--operator` and `--can-add`. `ExplorerRenderer.validators` /
   `.operators` print them as tables (`TextTable`) or JSON.
 - **Balance recording.** Beacon nodes serve no state older than the newest finalized
-  block, so a yield round's balances must be kept while its target is that block.
+  epoch's first slot, so a balance must be kept while its epoch is that one. The slot
+  comes from the epoch's number (`BeaconClient.finalityCheckpoints`,
+  `BeaconTime.epochSlot`), never from the finalized block's header: the slot may have no
+  block, and nodes drop the state of the block before it.
   `BeaconBalanceStore` (a profile's `balances/`, JSON Lines per `ShardSlots` slots, every
   write under a file lock) holds `BeaconBalanceReading`s: validator → gwei at a slot,
   from a beacon node (`BeaconBalanceSource.beacon`) or a confirmed crank snapshot
   (`snapshot`); a stored balance is never replaced. `StakingInspector.record()` runs one
   `LiqEthBalanceRecorder.record` pass and returns a `StakingBalanceRecord.List`: the
-  finalized slot's balances stored, the open and last round targets
+  finalized epoch's balances stored, the open and last round targets
   (`LiqEthYieldRounds.readTargets`) placed against it, and each snapshot of the profile's
   `yieldSnapshotsPath` (`LiqEthYieldSnapshots`) imported only when
   `LiqEthYieldRounds.balancesRoot` over its balances equals the root its round's winning
   submission committed (`finalizedRounds`, `readCommittedRoot`). Each slot carries a
-  `StakingBalanceRecordReason` and a `StakingBalanceRecordOutcome`. The validators and
+  `StakingBalanceRecordReason` and a `StakingBalanceRecordOutcome`; `recent` counts the
+  last day's epochs and lists those the store has no beacon reading of
+  (`LiqEthBalanceRecorder.recentEpochs`), and `StakingBalanceRecord.failure` says why a
+  run did not keep the finalized epoch's balances. The validators and
   operators views run the same pass without snapshots after a successful beacon read,
   logging a failure and going on. `ExplorerRenderer.balances` prints a run.
 - **Flows of funds.** `StakingInspector.flows()` returns `StakingFlows` (`LiqEthFlows`):

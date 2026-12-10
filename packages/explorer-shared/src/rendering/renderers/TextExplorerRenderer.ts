@@ -3,7 +3,7 @@ import { styleText } from "node:util"
 
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { formatUnits } from "ethers"
-import { isPlainObject, sortBy, sum, uniq } from "lodash"
+import { isPlainObject, last, sortBy, sum, uniq } from "lodash"
 import { match, P } from "ts-pattern"
 
 import {
@@ -157,6 +157,8 @@ const Labels = {
   noKeys: "none",
   balancesStored: "balance(s) stored",
   nothingToRecord: "nothing to record",
+  ofTheLast: "of the last",
+  notStoredNewest: "not stored, the newest",
   snapshots: "snapshots",
   snapshotFile: "file",
   unreadableSnapshots: "unreadable",
@@ -444,7 +446,7 @@ const BalanceRecordColumns = {
 
 /** Why a slot was wanted, as the record table prints it. */
 const BalanceRecordReasonNames: Record<StakingBalanceRecordReason, string> = {
-  [StakingBalanceRecordReason.finalizedBlock]: "finalized block",
+  [StakingBalanceRecordReason.finalizedEpoch]: "finalized epoch",
   [StakingBalanceRecordReason.openRound]: "open round's target",
   [StakingBalanceRecordReason.lastRound]: "last round's target",
   [StakingBalanceRecordReason.snapshot]: "crank snapshot"
@@ -771,6 +773,7 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
       ...indented(1, [
         `${counted(list.validators, Labels.validator)}${DetailSeparator}${stored} ${Labels.balancesStored}`,
         ...(list.snapshots != null ? [snapshotsLine(config, list.snapshots)] : []),
+        ...(list.recent?.missed.length > 0 ? [missedEpochsLine(config, list.recent)] : []),
         ...(rows.length === 0
           ? [Labels.nothingToRecord]
           : TextTable.render(columns, rows, { header: text => paint(config, Styles.heading, text) }))
@@ -1332,6 +1335,15 @@ function snapshotsLine(config: RenderConfig, snapshots: StakingBalanceRecord.Sna
     `${Labels.snapshots} ${snapshots.path}: ${counted(snapshots.files, Labels.snapshotFile)}`,
     ...(snapshots.unreadable > 0 ? [paint(config, Styles.failure, `${snapshots.unreadable} ${Labels.unreadableSnapshots}`)] : [])
   ].join(DetailSeparator)
+}
+
+/** The last day's epochs no run stored: `26 of the last 225 epochs not stored, the newest 2026-12-09 22:16`. */
+function missedEpochsLine(config: RenderConfig, { epochs, missed }: StakingBalanceRecord.RecentEpochs): string {
+  return paint(
+    config,
+    Styles.failure,
+    `${missed.length} ${Labels.ofTheLast} ${counted(epochs, Labels.epoch)} ${Labels.notStoredNewest} ${localTime(last(missed).time).slice(0, MinuteLength)}`
+  )
 }
 
 /** A staking view's first line: the network, the block and its time, and the beacon nodes read (or why not). */

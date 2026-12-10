@@ -14,16 +14,17 @@ import {
   createFakeInspector,
   createFakeStakingInspector,
   createNetworksFile,
+  createStakingSource,
   createTestContext,
   TestNetworkName
 } from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
-/** The finalized slot's balances, stored. */
+/** The finalized epoch's balances, stored. */
 const Stored: StakingBalanceRecord = {
-  slot: 4_546_100,
+  slot: 4_546_112,
   time: new Date(2026, 11, 8, 14, 10, 0),
-  reason: StakingBalanceRecordReason.finalizedBlock,
+  reason: StakingBalanceRecordReason.finalizedEpoch,
   validators: 3,
   stored: 3,
   from: "beacon.example",
@@ -54,14 +55,28 @@ describe("StakingRecordCommand", () => {
     expect(staking.record).toHaveBeenCalledTimes(1)
     expect(staking.close).toHaveBeenCalledTimes(1)
     expect(written[0]).toContain("3 validators · 3 balance(s) stored")
-    expect(written[0]).toContain("4546100  2026-12-08 14:10  finalized block  stored      3/3")
+    expect(written[0]).toContain("4546112  2026-12-08 14:10  finalized epoch  stored      3/3")
   })
 
   it("prints the run as JSON", async () => {
     const staking = createFakeStakingInspector([], [], [Stored]),
       { context, written } = createTestContext(createFakeInspector(), undefined, undefined, staking)
     await runStakingRecord(context, toStakingViewOptions({ network: TestNetworkName, json: true }, false, environment))
-    expect(JSON.parse(written[0])).toMatchObject({ chain: "EVM", validators: 3, records: [{ slot: 4_546_100, outcome: "stored" }] })
+    expect(JSON.parse(written[0])).toMatchObject({ chain: "EVM", validators: 3, records: [{ slot: 4_546_112, outcome: "stored" }] })
+  })
+
+  it("prints a run that did not keep the finalized epoch's balances, then fails with why", async () => {
+    const error = "beacon unavailable: no node answered /eth/v1/beacon/states/4546112/validator_balances (beacon.example)",
+      staking = createFakeStakingInspector(),
+      { context, written } = createTestContext(createFakeInspector(), undefined, undefined, staking),
+      unread = { ...createStakingSource(), validators: 3, records: [] as StakingBalanceRecord[], beacon: { nodes: ["beacon.example"], read: false, error } }
+    staking.record.mockResolvedValue(unread)
+    await expect(runStakingRecord(context, toStakingViewOptions({ network: TestNetworkName }, false, environment))).rejects.toThrow(
+      `the finalized epoch's balances were not recorded: ${error}`
+    )
+    expect(written[0]).toContain("3 validators · 0 balance(s) stored")
+    await createStakingRecordCommand(context).handler({ _: [], $0: "wex", network: TestNetworkName, networksFile: file })
+    expect(context.exitCode).toBe(ExplorerExitCode.failure)
   })
 
   it("closes the inspector when recording fails", async () => {

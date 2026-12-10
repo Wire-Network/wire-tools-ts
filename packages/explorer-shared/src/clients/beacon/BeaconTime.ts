@@ -56,13 +56,23 @@ export class BeaconTime {
   }
 
   /**
+   * An epoch's first slot.
+   *
+   * @param epoch - The epoch.
+   * @returns The slot, which may have no block.
+   */
+  epochSlot(epoch: bigint): bigint {
+    return epoch * this.slotsPerEpoch
+  }
+
+  /**
    * When an epoch starts.
    *
    * @param epoch - The epoch.
    * @returns Its first slot's start.
    */
   epochTime(epoch: bigint): Date {
-    return this.slotTime(epoch * this.slotsPerEpoch)
+    return this.slotTime(this.epochSlot(epoch))
   }
 
   /**

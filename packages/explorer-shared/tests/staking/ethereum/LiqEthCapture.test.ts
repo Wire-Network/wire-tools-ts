@@ -246,7 +246,7 @@ describe("LiqEthCapture", () => {
         configured: true,
         genesis: jest.fn(async () => ({ genesis_time: "1" })),
         spec: jest.fn(async () => ({ SECONDS_PER_SLOT: "12" })),
-        header: jest.fn(async () => ({ root: "0x" })),
+        finalityCheckpoints: jest.fn(async () => ({ finalized: { epoch: "142046", root: "0x" } })),
         validators: jest.fn(async () => [{ index: "42" }]),
         balances: jest.fn(async () => [{ index: "42", balance: "32000000000" }]),
         pendingDeposits: jest.fn(async () => [{ pubkey: `0x${"dd".repeat(48)}` }, { pubkey: pubkey.toUpperCase().replace("0X", "0x") }])
@@ -255,6 +255,8 @@ describe("LiqEthCapture", () => {
     const manifest = await LiqEthCapture.run(context, outputPath)
     expect(beacon.validators).toHaveBeenCalledWith(BeaconClient.NamedState.head, ["42", pubkey])
     expect(beacon.balances).toHaveBeenCalledWith(BeaconClient.NamedState.finalized, ["42"])
+    expect(beacon.finalityCheckpoints).toHaveBeenCalledWith(BeaconClient.NamedState.head)
+    expect(read(Path.join(LiqEthCapture.BeaconSubpath, LiqEthCapture.BeaconFiles.finalityCheckpoints))).toEqual({ finalized: { epoch: "142046", root: "0x" } })
     expect(read(Path.join(LiqEthCapture.BeaconSubpath, LiqEthCapture.BeaconFiles.pendingDeposits))).toEqual([
       { position: 1, pubkey: pubkey.toUpperCase().replace("0X", "0x") }
     ])
@@ -270,7 +272,7 @@ describe("LiqEthCapture", () => {
           throw new BeaconUnavailableError("beacon unavailable: no node answered /eth/v1/beacon/genesis (beacon.example)")
         }),
         spec: jest.fn(async () => ({})),
-        header: jest.fn(async () => ({})),
+        finalityCheckpoints: jest.fn(async () => ({})),
         validators: jest.fn(async () => []),
         balances: jest.fn(async () => []),
         pendingDeposits: jest.fn(async () => [])

@@ -97,4 +97,28 @@ describe("BeaconBalanceStore", () => {
       expect(store.history("3")).toEqual([])
     })
   })
+
+  describe("slots and firstSlot", () => {
+    it("give a source's slots in a range, and its oldest, across every file", async () => {
+      await store.store(reading(4_500_032, { "1": "14" }))
+      await store.store(reading(4_499_968, { "1": "12" }))
+      await store.store(reading(4_499_968, { "2": "13" }))
+      await store.store({ ...reading(4_400_000, { "1": "9" }, "snapshot_1.json"), source: BeaconBalanceSource.snapshot })
+      await store.store(reading(4_400_032, { "1": "10" }))
+      expect(store.slots(BeaconBalanceSource.beacon, 4_400_000, 4_600_000)).toEqual([4_400_032, 4_499_968, 4_500_032])
+      expect(store.slots(BeaconBalanceSource.beacon, 4_499_968, 4_500_031)).toEqual([4_499_968])
+      expect(store.slots(BeaconBalanceSource.snapshot, 0, 4_600_000)).toEqual([4_400_000])
+      expect(store.firstSlot(BeaconBalanceSource.beacon)).toBe(4_400_032)
+      expect(store.firstSlot(BeaconBalanceSource.snapshot)).toBe(4_400_000)
+    })
+
+    it("pass over files without the source, and give nothing from an empty store", async () => {
+      expect(store.slots(BeaconBalanceSource.beacon, 0, 4_600_000)).toEqual([])
+      expect(store.firstSlot(BeaconBalanceSource.beacon)).toBeUndefined()
+      await store.store({ ...reading(100, { "1": "9" }, "snapshot_1.json"), source: BeaconBalanceSource.snapshot })
+      expect(store.firstSlot(BeaconBalanceSource.beacon)).toBeUndefined()
+      await store.store(reading(4_500_032, { "1": "14" }))
+      expect(store.firstSlot(BeaconBalanceSource.beacon)).toBe(4_500_032)
+    })
+  })
 })

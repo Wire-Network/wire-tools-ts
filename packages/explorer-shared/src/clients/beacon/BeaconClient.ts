@@ -129,6 +129,16 @@ export class BeaconClient {
   }
 
   /**
+   * The checkpoints a state has justified and finalized.
+   *
+   * @param stateId - `head`, `finalized`, a slot or a state root.
+   * @returns The checkpoints.
+   */
+  finalityCheckpoints(stateId: BeaconClient.StateId): Promise<BeaconClient.FinalityCheckpoints> {
+    return this.request(`${BeaconClient.statePath(stateId)}/finality_checkpoints`)
+  }
+
+  /**
    * Validators by index or public key, in batches; ids the state does not know
    * are absent from the result.
    *
@@ -288,6 +298,24 @@ export namespace BeaconClient {
     canonical: boolean
     /** The signed header. */
     header: SignedHeader
+  }
+
+  /** An epoch's checkpoint: the state at the epoch's first slot, whether or not that slot has a block. */
+  export interface Checkpoint {
+    /** The epoch. */
+    epoch: string
+    /** The root of the newest block at or before the epoch's first slot. */
+    root: string
+  }
+
+  /** The checkpoints a state has justified and finalized. */
+  export interface FinalityCheckpoints {
+    /** The checkpoint justified before the current one. */
+    previous_justified: Checkpoint
+    /** The newest justified checkpoint. */
+    current_justified: Checkpoint
+    /** The newest finalized checkpoint. */
+    finalized: Checkpoint
   }
 
   /** A validator in a state. */

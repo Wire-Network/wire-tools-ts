@@ -3,7 +3,7 @@ import Path from "node:path"
 
 import { withFileLock } from "@wireio/cluster-tool"
 import { getLogger } from "@wireio/shared"
-import { pickBy, sortBy, uniqBy } from "lodash"
+import { min, pickBy, sortBy, sortedUniq, uniqBy } from "lodash"
 
 import { type BeaconBalanceReading, BeaconBalanceReadingCodec, type BeaconBalanceSource } from "./BeaconBalanceReading.js"
 
@@ -47,16 +47,37 @@ export class BeaconBalanceStore {
    * @returns Its entries; none when the store holds no balance of it.
    */
   history(index: string): BeaconBalanceStore.Entry[] {
-    const files = Fs.existsSync(this.path)
-        ? Fs.readdirSync(this.path)
-            .filter(name => name.endsWith(BeaconBalanceStore.ShardExtension))
-            .map(name => Path.join(this.path, name))
-        : [],
-      entries = files
-        .flatMap(file => this.readingsIn(file))
-        .filter(reading => reading.balances[index] != null)
-        .map(reading => ({ slot: reading.slot, gwei: BigInt(reading.balances[index]), source: reading.source, from: reading.from }))
+    const entries = this.shardStarts()
+      .flatMap(start => this.readingsIn(this.shardFile(start)))
+      .filter(reading => reading.balances[index] != null)
+      .map(reading => ({ slot: reading.slot, gwei: BigInt(reading.balances[index]), source: reading.source, from: reading.from }))
     return uniqBy(sortBy(entries, entry => entry.slot), entry => entry.slot)
+  }
+
+  /**
+   * The slots of a range at which the store has a reading from a source.
+   *
+   * @param source - The source.
+   * @param first - The range's first slot.
+   * @param last - The range's last slot.
+   * @returns The slots, oldest first.
+   */
+  slots(source: BeaconBalanceSource, first: number, last: number): number[] {
+    const slots = this.shardStarts()
+      .filter(start => start >= BeaconBalanceStore.shardStart(first) && start <= last)
+      .flatMap(start => this.slotsIn(start, source))
+      .filter(slot => slot >= first && slot <= last)
+    return sortedUniq(sortBy(slots))
+  }
+
+  /**
+   * The oldest slot at which the store has a reading from a source.
+   *
+   * @param source - The source.
+   * @returns The slot; nothing when the store has no such reading.
+   */
+  firstSlot(source: BeaconBalanceSource): number {
+    return this.shardStarts().reduce<number>((found, start) => found ?? min(this.slotsIn(start, source)), undefined)
   }
 
   /**
@@ -90,17 +111,34 @@ export class BeaconBalanceStore {
               `but ${stored.get(index)} is stored; the stored balance is kept`
           )
         )
-      const fresh = pickBy(reading.balances, (_gwei, index) => !stored.has(index)),
-        indexes = Object.keys(fresh)
+      const newBalances = pickBy(reading.balances, (_gwei, index) => !stored.has(index)),
+        indexes = Object.keys(newBalances)
       if (indexes.length > 0) {
         Fs.mkdirSync(this.path, { recursive: true })
         Fs.appendFileSync(
           this.shardFile(reading.slot),
-          `${BeaconBalanceReadingCodec.serializeCompact({ ...reading, balances: fresh })}\n`
+          `${BeaconBalanceReadingCodec.serializeCompact({ ...reading, balances: newBalances })}\n`
         )
       }
       return indexes
     })
+  }
+
+  /** The first slot of each shard file the store has, oldest first. */
+  private shardStarts(): number[] {
+    const names = Fs.existsSync(this.path) ? Fs.readdirSync(this.path) : []
+    return sortBy(
+      names
+        .filter(name => name.endsWith(BeaconBalanceStore.ShardExtension))
+        .map(name => Number(Path.basename(name, BeaconBalanceStore.ShardExtension)))
+    )
+  }
+
+  /** The slots of a shard's readings from a source, in the order they were stored. */
+  private slotsIn(start: number, source: BeaconBalanceSource): number[] {
+    return this.readingsIn(this.shardFile(start))
+      .filter(reading => reading.source === source)
+      .map(reading => reading.slot)
   }
 
   /** The readings stored at a slot, in the order they were stored. */

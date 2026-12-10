@@ -641,7 +641,7 @@ it (the round's starting balances; absent for the first round), the period since
 previous round and the holders' index after it.
 
 A validator's **earnings** come from the balances `wex` recorded at the two round targets
-(see [`wex staking record`](#wex-staking-record--keep-each-rounds-balances)):
+(see [`wex staking record`](#wex-staking-record--keep-each-epochs-balances)):
 
 - **earned** = change − top-ups + withdrawals in the round;
 - a validator activated during the round starts from its 32 ETH deposit
@@ -651,7 +651,7 @@ A validator's **earnings** come from the balances `wex` recorded at the two roun
 - **ORACLE** appears only when the winning report's balances differ from the ones `wex`
   recorded;
 - a missing balance is named in the note (`no balance recorded at slot …`): run the
-  recorder through the round to have it.
+  recorder through the round, and import the crank's snapshots, to have it.
 
 Known limits: a partial withdrawal is counted at the amount its `ExitRequested` asked for,
 a top-up at the time it was sent, and the beacon chain's automatic sweeps of balance
@@ -730,7 +730,7 @@ The capture reads at one block, by default 3 below the latest, and writes:
 | `storage/pendingKeys.json` | The keys waiting in KeyBondManager's pending queue, read from storage |
 | `events/raw.jsonl`, `events/decoded.jsonl` | Every event the contracts emitted since `deployBlock` |
 | `transactions/<hash>.json` | Every transaction that emitted one of those events, decoded |
-| `beacon/*.json` | Genesis, spec, the finalized header, the validators and balances at head and at finalized, and the pending deposits that are ours |
+| `beacon/*.json` | Genesis, spec, the finality checkpoints, the validators and balances at head and at finalized, and the pending deposits that are ours |
 
 - **Event cache.** Every staking view scans events once and keeps them under
   `~/.cache/wex/<profile>/logs/` (`$XDG_CACHE_HOME/wex/…`). A later run scans only the
@@ -750,10 +750,10 @@ The capture reads at one block, by default 3 below the latest, and writes:
 - **`--concurrency`** sets how many reads are in flight at once (default 4). Public nodes
   limit request rates.
 
-### `wex staking record` — keep each round's balances
+### `wex staking record` — keep each epoch's balances
 
 ```bash
-# Store the bdj5 validators' balances at the finalized slot, and import the crank's
+# Store the bdj5 validators' balances at the finalized epoch, and import the crank's
 # snapshots the chain confirms
 wex staking record -n hoodi-bdj5
 
@@ -761,16 +761,18 @@ wex staking record -n hoodi-bdj5
 wex staking record -n mainnet --json
 ```
 
-Beacon nodes serve no state older than the newest finalized block: publicnode answers 404
-for any earlier slot, and the dev lodestar does not answer at all. A yield round's balances
-are therefore readable only for the few minutes its target slot is the finalized one.
-`wex staking record` keeps them in the profile's **balance store**,
+Beacon nodes serve no state older than the newest finalized epoch's first slot: they answer
+404 or an error for any earlier one, or not at all. A validator's balance is therefore
+readable only for the 6.4 minutes its epoch is the finalized one. `wex staking record` keeps
+it in the profile's **balance store**,
 `~/.cache/wex/<profile>/balances/` (one JSON Lines file per 100,000 slots). Each run:
 
-- stores every pool validator's balance at the newest finalized slot (the slot a yield
-  crank starting now would target), unless the store has it;
+- stores every pool validator's balance at the newest finalized epoch's first slot, unless
+  the store has it. That slot may have no block, and the epoch is read all the same;
 - says what became of the open round's and the last round's targets: already stored, not
-  finalized yet, or unavailable (older than the finalized slot, so no request is made);
+  finalized yet, or unavailable (older than the finalized slot, so no request is made). A
+  round usually targets an epoch's first slot; when that slot or the next has no block, the
+  yield crank targets an earlier slot, whose balances only its snapshot holds;
 - imports each snapshot in the profile's `yieldSnapshotsPath` whose balances the store
   lacks, once the chain confirms it: its balances must give its own `yieldRoot`, and that
   root must be the one its round's winning submission committed (the `yieldRoot` argument
@@ -784,23 +786,31 @@ hoodi-bdj5  block 4174117  2026-12-08 14:12:36.000  beacon lodestar.dev.wire-dev
   3 validators · 3 balance(s) stored
      SLOT  TIME              WANTED AS            OUTCOME         STORED
   4545470  2026-12-08 12:04  last round's target  already stored     0/3
-  4546100  2026-12-08 14:10  finalized block      stored             3/3
+  4546112  2026-12-08 14:12  finalized epoch      stored             3/3
 ```
+
+A run also counts the last day's epochs that no run stored, and gives the newest, as in
+`2 of the last 225 epochs not stored, the newest 2026-12-08 11:34`. Their balances cannot be
+read any more. `--json` lists each one under `recent.missed`.
+
+A run **exits 1** when it could not record the finalized epoch's balances, because no beacon
+node answered or the one that did had no balances. It prints its table first. A profile
+naming no beacon node only imports snapshots, and exits 0.
 
 The validators and operators views store a missing finalized balance too, while they read
 the beacon chain (without importing snapshots). The store is never cleared: `--refresh`
 rebuilds only the event cache. Two runs at once never store a balance twice.
 
-**Record every round.** The finalized slot moves once an epoch (6.4 minutes), so a run every
-5 minutes stores every finalized slot, each round's target among them. The package ships
-systemd user units for that, `etc/systemd/wex-staking-record@.service` and `.timer`; the
-instance name is the profile:
+**Record every epoch.** The finalized epoch moves every 6.4 minutes, so a run every 2 minutes
+gives each epoch three tries. The package ships systemd user units for that,
+`etc/systemd/wex-staking-record@.service` and `.timer`; the instance name is the profile:
 
 ```bash
 cp etc/systemd/wex-staking-record@.{service,timer} ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now wex-staking-record@hoodi-bdj5.timer
 journalctl --user -u wex-staking-record@hoodi-bdj5.service    # each run's table
+systemctl --user status wex-staking-record@hoodi-bdj5.service # failed when the last run exited 1
 ```
 
 The service runs `~/.local/bin/wex`; edit `ExecStart` if yours is elsewhere. The recorder
@@ -859,7 +869,7 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 | Code | Meaning |
 |---|---|
 | 0 | The command finished, including a history that found no transactions. |
-| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, the cluster is not running or a node the command reads does not answer, a contract name is not the cluster's, or the transaction was not found. |
+| 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, the cluster is not running or a node the command reads does not answer, a contract name is not the cluster's, the transaction was not found, or `staking record` could not record the finalized epoch's balances. |
 | 2 | The command line is not valid: an unknown command or flag, a missing required flag, or a platform command without `-d` or `$WIRE_CLUSTER_PATH`. |
 | 130 | Interrupted with Ctrl-C. |
 

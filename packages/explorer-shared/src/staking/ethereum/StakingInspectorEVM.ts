@@ -161,7 +161,8 @@ export class StakingInspectorEVM implements StakingInspector {
       beacon: { nodes: this.beaconNodes, ...result.beacon },
       validators: indexes.length,
       records: result.records,
-      ...(result.snapshots != null && { snapshots: result.snapshots })
+      ...(result.snapshots != null && { snapshots: result.snapshots }),
+      ...(result.recent != null && { recent: result.recent })
     }
   }
 

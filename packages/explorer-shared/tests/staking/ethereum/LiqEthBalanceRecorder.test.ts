@@ -26,8 +26,11 @@ const Genesis = { genesis_time: "1742213400", genesis_validators_root: `0x${"00"
   Time = BeaconTime.fromBeacon(Genesis, Spec),
   Indexes = ["1657045", "1657046", "1657047"],
   Balances = ["32082923579", "32177591923", "32082725999"],
-  /** bdj5's first round targeted slot 4545470, the finalized block when the crank ran. */
+  /** The slot bdj5's first round targeted, two before its finalized epoch's first. */
   RoundSlot = 4_545_470n,
+  /** The epoch finalized then, whose first slot had no block. */
+  FinalizedEpoch = 142_046n,
+  FinalizedSlot = Time.epochSlot(FinalizedEpoch),
   RoundTarget = 1_796_759_040n,
   Deployer = ethers.getAddress("0x8950f8c02fc146068f05c795b6bc313a90290800"),
   Nodes = "lodestar.dev.wire-dev.com, ethereum-hoodi-beacon-api.publicnode.com",
@@ -38,17 +41,28 @@ function targetOf(slot: bigint): bigint {
   return BigInt(Time.slotTime(slot).getTime() / 1_000)
 }
 
-/** A beacon node whose newest finalized block is at `finalizedSlot`, answering balances for `known` validators. */
-function createBeacon(finalizedSlot: bigint, known = Indexes): BeaconClient {
+/**
+ * A beacon node as hoodi's behave, answering balances for `known` validators:
+ * of the states a pass may ask for it serves only the finalized epoch's first
+ * slot's. That slot has no block here, so the finalized block is at an earlier
+ * one ({@link RoundSlot} in {@link FinalizedEpoch}), whose state it refuses.
+ */
+function createBeacon(finalizedEpoch = FinalizedEpoch, known = Indexes): BeaconClient {
+  const servedSlot = Number(Time.epochSlot(finalizedEpoch)),
+    checkpoint = { epoch: String(finalizedEpoch), root: `0x${"ab".repeat(32)}` }
   return {
     configured: true,
     describe: jest.fn(() => Nodes),
     genesis: jest.fn(async () => Genesis),
     spec: jest.fn(async () => Spec),
-    header: jest.fn(async () => ({ header: { message: { slot: String(finalizedSlot) } } })),
-    balances: jest.fn(async (_slot: number, ids: string[]) =>
-      ids.filter(id => known.includes(id)).map(id => ({ index: id, balance: Balances[Indexes.indexOf(id)] }))
-    )
+    header: jest.fn(async () => ({ header: { message: { slot: String(servedSlot - 2) } } })),
+    finalityCheckpoints: jest.fn(async () => ({ previous_justified: checkpoint, current_justified: checkpoint, finalized: checkpoint })),
+    balances: jest.fn(async (slot: number, ids: string[]) => {
+      if (slot !== servedSlot) {
+        throw new BeaconUnavailableError(`beacon unavailable: no node answered /eth/v1/beacon/states/${slot}/validator_balances (${Nodes})`)
+      }
+      return ids.filter(id => known.includes(id)).map(id => ({ index: id, balance: Balances[Indexes.indexOf(id)] }))
+    })
   } as unknown as BeaconClient
 }
 
@@ -88,16 +102,16 @@ describe("LiqEthBalanceRecorder", () => {
   })
 
   describe("wantedSlots", () => {
-    it("wants the finalized block and each round's target slot, by slot, the finalized block first at a shared slot", () => {
+    it("wants the finalized epoch's slot and each round's target slot, by slot, the finalized epoch first at a shared slot", () => {
       expect(
         LiqEthBalanceRecorder.wantedSlots(RoundSlot + 100n, { open: targetOf(RoundSlot + 200n), last: targetOf(RoundSlot) }, Time)
       ).toEqual([
         { slot: RoundSlot, reason: StakingBalanceRecordReason.lastRound },
-        { slot: RoundSlot + 100n, reason: StakingBalanceRecordReason.finalizedBlock },
+        { slot: RoundSlot + 100n, reason: StakingBalanceRecordReason.finalizedEpoch },
         { slot: RoundSlot + 200n, reason: StakingBalanceRecordReason.openRound }
       ])
       expect(LiqEthBalanceRecorder.wantedSlots(RoundSlot, { open: targetOf(RoundSlot) }, Time)).toEqual([
-        { slot: RoundSlot, reason: StakingBalanceRecordReason.finalizedBlock },
+        { slot: RoundSlot, reason: StakingBalanceRecordReason.finalizedEpoch },
         { slot: RoundSlot, reason: StakingBalanceRecordReason.openRound }
       ])
     })
@@ -105,33 +119,34 @@ describe("LiqEthBalanceRecorder", () => {
     it("places a target between slots in the slot holding it", () => {
       expect(LiqEthBalanceRecorder.wantedSlots(RoundSlot, { last: targetOf(RoundSlot) + 5n }, Time)[0]).toEqual({
         slot: RoundSlot,
-        reason: StakingBalanceRecordReason.finalizedBlock
+        reason: StakingBalanceRecordReason.finalizedEpoch
       })
     })
   })
 
   describe("record", () => {
-    it("stores the finalized slot's balances once, and finds the round that targeted it already stored", async () => {
-      const beacon = createBeacon(RoundSlot),
+    it("stores the finalized epoch's balances once, though its first slot has no block, and finds the round that targeted it already stored", async () => {
+      const beacon = createBeacon(),
         result = await LiqEthBalanceRecorder.record(
           { beacon, store },
-          { indexes: Indexes, targets: { last: RoundTarget }, storedAt: StoredAt }
+          { indexes: Indexes, targets: { last: targetOf(FinalizedSlot) }, storedAt: StoredAt }
         )
       expect(result).toEqual({
         beacon: { read: true },
+        recent: { epochs: 0, missed: [] },
         records: [
           {
-            slot: Number(RoundSlot),
-            time: Time.slotTime(RoundSlot),
-            reason: StakingBalanceRecordReason.finalizedBlock,
+            slot: Number(FinalizedSlot),
+            time: Time.slotTime(FinalizedSlot),
+            reason: StakingBalanceRecordReason.finalizedEpoch,
             validators: 3,
             stored: 3,
             from: Nodes,
             outcome: StakingBalanceRecordOutcome.stored
           },
           {
-            slot: Number(RoundSlot),
-            time: Time.slotTime(RoundSlot),
+            slot: Number(FinalizedSlot),
+            time: Time.slotTime(FinalizedSlot),
             reason: StakingBalanceRecordReason.lastRound,
             validators: 3,
             stored: 0,
@@ -139,45 +154,45 @@ describe("LiqEthBalanceRecorder", () => {
           }
         ]
       })
-      expect(beacon.header).toHaveBeenCalledWith(BeaconClient.NamedState.finalized)
+      expect(beacon.finalityCheckpoints).toHaveBeenCalledWith(BeaconClient.NamedState.head)
       expect(beacon.balances).toHaveBeenCalledTimes(1)
-      expect(beacon.balances).toHaveBeenCalledWith(Number(RoundSlot), Indexes)
-      expect(store.balancesAt(Number(RoundSlot))).toEqual(new Map(Indexes.map((index, position) => [index, BigInt(Balances[position])])))
+      expect(beacon.balances).toHaveBeenCalledWith(Number(FinalizedSlot), Indexes)
+      expect(store.balancesAt(Number(FinalizedSlot))).toEqual(new Map(Indexes.map((index, position) => [index, BigInt(Balances[position])])))
     })
 
-    it("reads nothing again once the finalized slot is stored", async () => {
-      await LiqEthBalanceRecorder.record({ beacon: createBeacon(RoundSlot), store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
-      const beacon = createBeacon(RoundSlot),
+    it("reads nothing again once the finalized epoch is stored", async () => {
+      await LiqEthBalanceRecorder.record({ beacon: createBeacon(), store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
+      const beacon = createBeacon(),
         { records } = await LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
       expect(records.map(record => record.outcome)).toEqual([StakingBalanceRecordOutcome.alreadyStored])
       expect(beacon.balances).not.toHaveBeenCalled()
     })
 
     it("asks for no state older or newer than the finalized one: an old target is unavailable, a new one not finalized", async () => {
-      const beacon = createBeacon(RoundSlot),
+      const beacon = createBeacon(),
         { records } = await LiqEthBalanceRecorder.record(
           { beacon, store },
-          { indexes: Indexes, targets: { open: targetOf(RoundSlot + 7n), last: targetOf(RoundSlot - 7_200n) }, storedAt: StoredAt }
+          { indexes: Indexes, targets: { open: targetOf(FinalizedSlot + 7n), last: targetOf(RoundSlot) }, storedAt: StoredAt }
         )
       expect(records.map(record => [record.reason, record.outcome, record.detail])).toEqual([
         [
           StakingBalanceRecordReason.lastRound,
           StakingBalanceRecordOutcome.unavailable,
-          `older than the finalized slot ${RoundSlot}, the oldest state beacon nodes serve; 3 balance(s) missing`
+          `older than the finalized slot ${FinalizedSlot}, the oldest state beacon nodes serve; 3 balance(s) missing`
         ],
-        [StakingBalanceRecordReason.finalizedBlock, StakingBalanceRecordOutcome.stored, undefined],
-        [StakingBalanceRecordReason.openRound, StakingBalanceRecordOutcome.notFinalized, `the finalized slot is ${RoundSlot}`]
+        [StakingBalanceRecordReason.finalizedEpoch, StakingBalanceRecordOutcome.stored, undefined],
+        [StakingBalanceRecordReason.openRound, StakingBalanceRecordOutcome.notFinalized, `the finalized slot is ${FinalizedSlot}`]
       ])
       expect(beacon.balances).toHaveBeenCalledTimes(1)
     })
 
     it("stores what the beacon state has and names the validators it lacks", async () => {
       const partial = await LiqEthBalanceRecorder.record(
-          { beacon: createBeacon(RoundSlot, Indexes.slice(0, 2)), store },
+          { beacon: createBeacon(FinalizedEpoch, Indexes.slice(0, 2)), store },
           { indexes: Indexes, targets: {}, storedAt: StoredAt }
         ),
         none = await LiqEthBalanceRecorder.record(
-          { beacon: createBeacon(RoundSlot + 1n, []), store },
+          { beacon: createBeacon(FinalizedEpoch + 1n, []), store },
           { indexes: Indexes, targets: {}, storedAt: StoredAt }
         )
       expect(partial.records[0]).toMatchObject({
@@ -188,11 +203,28 @@ describe("LiqEthBalanceRecorder", () => {
       expect(none.records[0]).toMatchObject({ stored: 0, outcome: StakingBalanceRecordOutcome.unavailable })
     })
 
+    it("finds the balances already stored when another run stores them between its look and its own write", async () => {
+      const beacon = createBeacon()
+      jest.spyOn(store, "store").mockResolvedValueOnce([])
+      const { records } = await LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
+      expect(records).toMatchObject([{ stored: 0, outcome: StakingBalanceRecordOutcome.alreadyStored }])
+    })
+
+    it("keeps nothing, saying why, when finality moves on before the balances are read", async () => {
+      const beacon = createBeacon()
+      jest.mocked(beacon.finalityCheckpoints).mockImplementationOnce(() => createBeacon(FinalizedEpoch - 1n).finalityCheckpoints(BeaconClient.NamedState.head))
+      const result = await LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
+      expect(result).toEqual({
+        beacon: { read: false, error: expect.stringContaining(`no node answered /eth/v1/beacon/states/${FinalizedSlot - 32n}/validator_balances`) },
+        records: []
+      })
+    })
+
     it("writes where and when the balances came from", async () => {
-      await LiqEthBalanceRecorder.record({ beacon: createBeacon(RoundSlot), store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
+      await LiqEthBalanceRecorder.record({ beacon: createBeacon(), store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })
       const line = JSON.parse(Fs.readFileSync(Path.join(store.path, `4500000${BeaconBalanceStore.ShardExtension}`), "utf8"))
       expect(line).toEqual({
-        slot: Number(RoundSlot),
+        slot: Number(FinalizedSlot),
         source: BeaconBalanceSource.beacon,
         from: Nodes,
         storedAt: StoredAt.toISOString(),
@@ -201,8 +233,8 @@ describe("LiqEthBalanceRecorder", () => {
     })
 
     it("reads no beacon without a node, nor for a pool without validators", async () => {
-      const unconfigured = { configured: false, header: jest.fn() } as unknown as BeaconClient,
-        beacon = createBeacon(RoundSlot)
+      const unconfigured = { configured: false } as unknown as BeaconClient,
+        beacon = createBeacon()
       expect(await LiqEthBalanceRecorder.record({ beacon: unconfigured, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })).toEqual({
         beacon: { read: false },
         records: []
@@ -211,22 +243,84 @@ describe("LiqEthBalanceRecorder", () => {
         beacon: { read: false },
         records: []
       })
-      expect(beacon.header).not.toHaveBeenCalled()
+      expect(beacon.finalityCheckpoints).not.toHaveBeenCalled()
     })
 
     it("says why and warns when no beacon node answers, and fails on any other error", async () => {
       const record = jest.spyOn(Logger.prototype, "log"),
-        beacon = createBeacon(RoundSlot)
-      jest.mocked(beacon.header).mockRejectedValueOnce(new BeaconUnavailableError("beacon unavailable: no node answered /eth/v1/beacon/headers"))
+        beacon = createBeacon()
+      jest.mocked(beacon.finalityCheckpoints).mockRejectedValueOnce(new BeaconUnavailableError("beacon unavailable: no node answered /eth/v1/beacon/states/head/finality_checkpoints"))
       expect(await LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })).toEqual({
-        beacon: { read: false, error: "beacon unavailable: no node answered /eth/v1/beacon/headers" },
+        beacon: { read: false, error: "beacon unavailable: no node answered /eth/v1/beacon/states/head/finality_checkpoints" },
         records: []
       })
       expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("no balances recorded"))).toBe(true)
-      jest.mocked(beacon.header).mockRejectedValueOnce(new Error("malformed header"))
+      jest.mocked(beacon.finalityCheckpoints).mockRejectedValueOnce(new Error("malformed checkpoints"))
       await expect(LiqEthBalanceRecorder.record({ beacon, store }, { indexes: Indexes, targets: {}, storedAt: StoredAt })).rejects.toThrow(
-        "malformed header"
+        "malformed checkpoints"
       )
+    })
+  })
+
+  describe("recentEpochs", () => {
+    /** A day's epochs, at 384 seconds each. */
+    const EpochsPerDay = 225n
+
+    /** Store a beacon reading at each epoch's first slot. */
+    async function storeEpochs(...epochs: bigint[]): Promise<void> {
+      for (const epoch of epochs) {
+        await store.store({
+          slot: Number(Time.epochSlot(epoch)),
+          source: BeaconBalanceSource.beacon,
+          from: Nodes,
+          storedAt: StoredAt.toISOString(),
+          balances: { [Indexes[0]]: Balances[0] }
+        })
+      }
+    }
+
+    it("looks back over nothing before the first reading", () => {
+      expect(LiqEthBalanceRecorder.recentEpochs(store, FinalizedEpoch, Time)).toEqual({ epochs: 0, missed: [] })
+    })
+
+    it("names the epochs not stored since the first reading, leaving the finalized one to the pass that records it", async () => {
+      await storeEpochs(FinalizedEpoch - 5n, FinalizedEpoch - 4n, FinalizedEpoch - 1n)
+      expect(LiqEthBalanceRecorder.recentEpochs(store, FinalizedEpoch, Time)).toEqual({
+        epochs: 5,
+        missed: [FinalizedEpoch - 3n, FinalizedEpoch - 2n].map(epoch => ({ slot: Number(Time.epochSlot(epoch)), time: Time.epochTime(epoch) }))
+      })
+    })
+
+    it("looks back a day and no further", async () => {
+      await storeEpochs(FinalizedEpoch - EpochsPerDay - 1n, FinalizedEpoch - 1n)
+      const { epochs, missed } = LiqEthBalanceRecorder.recentEpochs(store, FinalizedEpoch, Time)
+      expect(epochs).toBe(Number(EpochsPerDay))
+      expect(missed).toHaveLength(Number(EpochsPerDay) - 1)
+      expect(missed[0].slot).toBe(Number(Time.epochSlot(FinalizedEpoch - EpochsPerDay)))
+    })
+
+    it("counts no crank snapshot as a recording", async () => {
+      await store.store({
+        slot: Number(Time.epochSlot(FinalizedEpoch - 1n)),
+        source: BeaconBalanceSource.snapshot,
+        from: "snapshot_1.json",
+        storedAt: StoredAt.toISOString(),
+        balances: { [Indexes[0]]: Balances[0] }
+      })
+      expect(LiqEthBalanceRecorder.recentEpochs(store, FinalizedEpoch, Time).epochs).toBe(0)
+      await storeEpochs(FinalizedEpoch - 2n)
+      expect(LiqEthBalanceRecorder.recentEpochs(store, FinalizedEpoch, Time).missed.map(({ slot }) => slot)).toEqual([
+        Number(Time.epochSlot(FinalizedEpoch - 1n))
+      ])
+    })
+
+    it("is part of a pass that reads the beacon chain", async () => {
+      await storeEpochs(FinalizedEpoch - 2n)
+      const { recent } = await LiqEthBalanceRecorder.record(
+        { beacon: createBeacon(), store },
+        { indexes: Indexes, targets: {}, storedAt: StoredAt }
+      )
+      expect(recent).toMatchObject({ epochs: 2, missed: [{ slot: Number(Time.epochSlot(FinalizedEpoch - 1n)) }] })
     })
   })
 
@@ -328,7 +422,7 @@ describe("LiqEthBalanceRecorder", () => {
 
     it("imports the last round's snapshot before judging its target, so the target is already stored", async () => {
       const result = await LiqEthBalanceRecorder.record(
-        { beacon: createBeacon(RoundSlot + 290n), store },
+        { beacon: createBeacon(), store },
         {
           indexes: Indexes,
           targets: { last: RoundTarget },
@@ -344,14 +438,14 @@ describe("LiqEthBalanceRecorder", () => {
       expect(result.records.map(entry => [entry.slot, entry.reason, entry.outcome])).toEqual([
         [Number(RoundSlot), StakingBalanceRecordReason.snapshot, StakingBalanceRecordOutcome.stored],
         [Number(RoundSlot), StakingBalanceRecordReason.lastRound, StakingBalanceRecordOutcome.alreadyStored],
-        [Number(RoundSlot + 290n), StakingBalanceRecordReason.finalizedBlock, StakingBalanceRecordOutcome.stored]
+        [Number(FinalizedSlot), StakingBalanceRecordReason.finalizedEpoch, StakingBalanceRecordOutcome.stored]
       ])
     })
 
     it("counts and warns about files that are not snapshots, and orders snapshots among the beacon's slots", async () => {
       const record = jest.spyOn(Logger.prototype, "log"),
         result = await LiqEthBalanceRecorder.record(
-          { beacon: createBeacon(RoundSlot + 10n), store },
+          { beacon: createBeacon(), store },
           {
             indexes: Indexes,
             targets: {},
@@ -366,7 +460,7 @@ describe("LiqEthBalanceRecorder", () => {
         )
       expect(result.records.map(entry => [entry.slot, entry.reason])).toEqual([
         [Bdj5Snapshot.slot, StakingBalanceRecordReason.snapshot],
-        [Number(RoundSlot + 10n), StakingBalanceRecordReason.finalizedBlock]
+        [Number(FinalizedSlot), StakingBalanceRecordReason.finalizedEpoch]
       ])
       expect(result.snapshots).toEqual({ path: snapshotsPath, files: 1, unreadable: 1 })
       expect(

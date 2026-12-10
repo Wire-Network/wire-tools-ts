@@ -134,6 +134,13 @@ describe("BeaconClient", () => {
       expect(stub).not.toHaveBeenCalled()
     })
 
+    it("reads a state's finality checkpoints", async () => {
+      const checkpoints = { finalized: { epoch: "142350", root: "0x01" } },
+        stub = stubFetch(respond(checkpoints))
+      await expect(BeaconClient.create([{ url: PublicUrl }]).finalityCheckpoints(BeaconClient.NamedState.head)).resolves.toEqual(checkpoints)
+      expect(calledUrl(stub, 0)).toBe(`${PublicUrl}/eth/v1/beacon/states/head/finality_checkpoints`)
+    })
+
     it("reads a header and the pending deposits", async () => {
       const stub = stubFetch(respond({ root: "0x01" }), respond([{ pubkey: "0xaa", amount: "32000000000" }])),
         client = BeaconClient.create([{ url: PublicUrl }])

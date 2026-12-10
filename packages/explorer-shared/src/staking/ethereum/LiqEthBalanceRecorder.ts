@@ -3,7 +3,7 @@ import Path from "node:path"
 import { Either } from "@3fv/prelude-ts"
 import { mapSeries } from "@wireio/cluster-tool"
 import { getLogger } from "@wireio/shared"
-import { identity, sortBy } from "lodash"
+import { identity, range, sortBy } from "lodash"
 
 import { BeaconBalanceSource, type BeaconBalanceStore } from "../../balances/index.js"
 import { BeaconClient, BeaconTime, BeaconUnavailableError } from "../../clients/index.js"
@@ -21,24 +21,35 @@ const log = getLogger(__filename)
 
 /**
  * One balance-recording pass over a liqETH pool's validators. Beacon nodes
- * serve no state older than the newest finalized block, so a round's balances
- * survive only if something stores them while that slot is the finalized one:
- * the pass imports a yield crank's snapshots whose balances give the root their
- * round committed, then stores every pool validator's balance at the finalized
- * slot and says what became of the open and the last round's targets.
+ * serve no state older than the newest finalized epoch's first slot, so a
+ * balance survives only if something stores it while that epoch is the
+ * finalized one: the pass imports a yield crank's snapshots whose balances give
+ * the root their round committed, then stores every pool validator's balance at
+ * that slot and says what became of the open and the last round's targets.
+ *
+ * The slot is the epoch's, never the finalized block's: when an epoch's first
+ * slot has no block, the finalized block is an earlier one, whose own state
+ * nodes drop, while the state at the epoch's first slot is the checkpoint every
+ * node keeps.
  */
 export namespace LiqEthBalanceRecorder {
   /**
    * The order of the reasons at one slot, which is the order a pass handles
    * them in: snapshots are imported before the beacon pass, and the finalized
-   * block's reading is made before the round targets are judged.
+   * epoch's reading is made before the round targets are judged.
    */
   export const ReasonOrder: readonly StakingBalanceRecordReason[] = [
     StakingBalanceRecordReason.snapshot,
-    StakingBalanceRecordReason.finalizedBlock,
+    StakingBalanceRecordReason.finalizedEpoch,
     StakingBalanceRecordReason.openRound,
     StakingBalanceRecordReason.lastRound
   ]
+
+  /**
+   * How far back a pass looks for epochs no run stored, in seconds: a day.
+   * Lengthening it keeps a gap in the report for longer.
+   */
+  export const RecentPeriodSec = 86_400n
 
   /** Where a pass reads and writes. */
   export interface Context {
@@ -80,6 +91,8 @@ export namespace LiqEthBalanceRecorder {
     records: StakingBalanceRecord[]
     /** The snapshot directory, when one was imported from. */
     snapshots?: StakingBalanceRecord.Snapshots
+    /** The last day's epochs, when a beacon node answered. */
+    recent?: StakingBalanceRecord.RecentEpochs
   }
 
   /**
@@ -95,6 +108,7 @@ export namespace LiqEthBalanceRecorder {
     return {
       beacon: { read: beacon.read, ...(beacon.error != null && { error: beacon.error }) },
       records: sortBy([...beacon.records, ...snapshots], [record => record.slot, record => ReasonOrder.indexOf(record.reason)]),
+      ...(beacon.recent != null && { recent: beacon.recent }),
       ...(input.snapshots != null && {
         snapshots: {
           path: input.snapshots.path,
@@ -114,11 +128,11 @@ export namespace LiqEthBalanceRecorder {
   }
 
   /**
-   * The slots the beacon pass wants: the finalized block's, and each round
-   * target's, at the slot that starts at (or holds) the target time, ordered
-   * by slot then {@link ReasonOrder}.
+   * The slots the beacon pass wants: the finalized epoch's first, and each
+   * round target's, at the slot that starts at (or holds) the target time,
+   * ordered by slot then {@link ReasonOrder}.
    *
-   * @param finalizedSlot - The newest finalized block's slot.
+   * @param finalizedSlot - The newest finalized epoch's first slot.
    * @param targets - The open and last round targets, in seconds.
    * @param time - The chain's slot clock.
    * @returns The slots.
@@ -128,10 +142,37 @@ export namespace LiqEthBalanceRecorder {
       ...(targets.open != null ? [{ slot: time.slotAt(BeaconTime.toDate(targets.open)), reason: StakingBalanceRecordReason.openRound }] : []),
       ...(targets.last != null ? [{ slot: time.slotAt(BeaconTime.toDate(targets.last)), reason: StakingBalanceRecordReason.lastRound }] : [])
     ]
-    return sortBy([{ slot: finalizedSlot, reason: StakingBalanceRecordReason.finalizedBlock }, ...rounds], [
+    return sortBy([{ slot: finalizedSlot, reason: StakingBalanceRecordReason.finalizedEpoch }, ...rounds], [
       wanted => Number(wanted.slot),
       wanted => ReasonOrder.indexOf(wanted.reason)
     ])
+  }
+
+  /**
+   * The epochs of the last day before the finalized one, and which of them the
+   * store has no beacon reading of. They are counted from the store's first
+   * reading: the epochs before it were nobody's to record.
+   *
+   * @param store - The profile's balance store.
+   * @param finalizedEpoch - The newest finalized epoch, which the pass itself records.
+   * @param time - The chain's slot clock.
+   * @returns The epochs.
+   */
+  export function recentEpochs(store: BeaconBalanceStore, finalizedEpoch: bigint, time: BeaconTime): StakingBalanceRecord.RecentEpochs {
+    const started = store.firstSlot(BeaconBalanceSource.beacon)
+    if (started == null) return { epochs: 0, missed: [] }
+    const slotsPerEpoch = Number(time.slotsPerEpoch),
+      finalizedSlot = Number(time.epochSlot(finalizedEpoch)),
+      oldest = Math.max(
+        Number(time.epochSlot(finalizedEpoch - RecentPeriodSec / time.secondsPerEpoch)),
+        Math.ceil(started / slotsPerEpoch) * slotsPerEpoch
+      ),
+      slots = oldest < finalizedSlot ? range(oldest, finalizedSlot, slotsPerEpoch) : [],
+      stored = new Set(store.slots(BeaconBalanceSource.beacon, oldest, finalizedSlot))
+    return {
+      epochs: slots.length,
+      missed: slots.filter(slot => !stored.has(slot)).map(slot => ({ slot, time: time.slotTime(BigInt(slot)) }))
+    }
   }
 
   /** What the beacon pass did. */
@@ -139,24 +180,26 @@ export namespace LiqEthBalanceRecorder {
     read: boolean
     error?: string
     records: StakingBalanceRecord[]
+    recent?: StakingBalanceRecord.RecentEpochs
   }
 
-  /** Store the finalized slot's balances, and say what became of each round target. */
+  /** Store the finalized epoch's balances, and say what became of each round target. */
   async function recordBeacon(context: Context, input: Input): Promise<BeaconPass> {
     const { beacon } = context
     if (!beacon.configured || input.indexes.length === 0) return { read: false, records: [] }
     try {
-      const [genesis, spec, finalized] = [
+      const [genesis, spec, { finalized }] = [
           await beacon.genesis(),
           await beacon.spec(),
-          await beacon.header(BeaconClient.NamedState.finalized)
+          await beacon.finalityCheckpoints(BeaconClient.NamedState.head)
         ],
         time = BeaconTime.fromBeacon(genesis, spec),
-        finalizedSlot = BigInt(finalized.header.message.slot),
+        finalizedEpoch = BigInt(finalized.epoch),
+        finalizedSlot = time.epochSlot(finalizedEpoch),
         records = await mapSeries(wantedSlots(finalizedSlot, input.targets, time), wanted =>
           recordSlot(context, input, wanted, finalizedSlot, time)
         )
-      return { read: true, records }
+      return { read: true, records, recent: recentEpochs(context.store, finalizedEpoch, time) }
     } catch (error) {
       if (!(error instanceof BeaconUnavailableError)) throw error
       log.warn(`[explorer] ${error.message}; no balances recorded from the beacon chain`)
@@ -196,12 +239,14 @@ export namespace LiqEthBalanceRecorder {
         storedAt: input.storedAt.toISOString(),
         balances: Object.fromEntries(balances.map(({ index, balance }) => [index, balance]))
       }),
-      absent = missing.filter(index => !balances.some(balance => balance.index === index))
+      absent = missing.filter(index => !balances.some(balance => balance.index === index)),
+      // None stored: another run stored them meanwhile, or the state has none of them.
+      unstored = balances.length > 0 ? StakingBalanceRecordOutcome.alreadyStored : StakingBalanceRecordOutcome.unavailable
     return {
       ...entry,
       stored: stored.length,
       from,
-      outcome: stored.length > 0 ? StakingBalanceRecordOutcome.stored : StakingBalanceRecordOutcome.unavailable,
+      outcome: stored.length > 0 ? StakingBalanceRecordOutcome.stored : unstored,
       ...(absent.length > 0 && { detail: `the beacon state has no balance for validator(s) ${absent.join(", ")}` })
     }
   }

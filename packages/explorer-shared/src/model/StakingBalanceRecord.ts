@@ -3,10 +3,10 @@ import type { StakingSource } from "./StakingSource.js"
 /** Why the recorder wanted a slot's balances (identity enum). */
 export enum StakingBalanceRecordReason {
   /**
-   * The newest finalized block's slot: the oldest state beacon nodes still
-   * serve, and the slot a yield crank starting now would target.
+   * The newest finalized epoch's first slot: the oldest state beacon nodes
+   * still serve, whether or not that slot has a block.
    */
-  finalizedBlock = "finalizedBlock",
+  finalizedEpoch = "finalizedEpoch",
   /** The open yield round's target. */
   openRound = "openRound",
   /** The last finalized yield round's target. */
@@ -70,5 +70,43 @@ export namespace StakingBalanceRecord {
     records: StakingBalanceRecord[]
     /** The snapshot directory, when the profile names one. */
     snapshots?: Snapshots
+    /** The day's epochs, and those no run stored; absent when the beacon chain was not read. */
+    recent?: RecentEpochs
   }
+
+  /** The epochs of the last day: the ones a regularly run recorder has stored. */
+  export interface RecentEpochs {
+    /** How many there are, counted from the store's first reading when that is less than a day old. */
+    epochs: number
+    /** Those with no balance stored, oldest first. Beacon nodes serve them no longer. */
+    missed: MissedEpoch[]
+  }
+
+  /** An epoch no run stored a balance of. */
+  export interface MissedEpoch {
+    /** Its first slot. */
+    slot: number
+    /** When that slot started. */
+    time: Date
+  }
+
+  /**
+   * Why a run failed at what it is for: keeping the finalized epoch's balances.
+   *
+   * @param list - The run.
+   * @returns The reason; nothing when the balances are kept, or there were none to keep (no
+   *   validator in the pool, or no beacon node in the profile).
+   */
+  export function failure(list: List): string {
+    if (list.validators === 0 || list.beacon.nodes.length === 0) return undefined
+    const { read, error = NoUsableNodeMessage } = list.beacon,
+      unavailable = list.records.find(
+        ({ reason, outcome }) =>
+          reason === StakingBalanceRecordReason.finalizedEpoch && outcome === StakingBalanceRecordOutcome.unavailable
+      )
+    return read ? unavailable?.detail : error
+  }
+
+  /** {@link failure} when every beacon node the profile names was left out (its variable is not set). */
+  export const NoUsableNodeMessage = "none of the profile's beacon nodes can be used"
 }

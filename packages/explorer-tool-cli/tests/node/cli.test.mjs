@@ -382,7 +382,10 @@ describe("wex", () => {
 /** A liqETH pool of one validator behind stub Ethereum and beacon nodes, recorded twice by the built `wex staking record`. */
 describe("wex staking record", () => {
   const ValidatorIndex = "1657045",
-    FinalizedSlot = "4545470",
+    /** The finalized epoch, its first slot — which has no block — and the finalized block's slot, whose state the node no longer has. */
+    FinalizedEpoch = "142046",
+    FinalizedSlot = "4545472",
+    FinalizedBlockSlot = "4545470",
     Balance = "32082923579",
     HeadBlock = 100,
     BlockTimestamp = 1_796_759_040,
@@ -396,7 +399,7 @@ describe("wex staking record", () => {
     NetworksFile = Path.join(Sandbox, "record-networks.json"),
     /** The access key in the profile's RPC URL, which nothing may print. */
     RpcKey = "0123456789abcdef"
-  let ethereumServer, beaconServer, balanceReads = 0
+  let ethereumServer, beaconServer, balanceReads = 0, refusesBalances = false
   /** How many of the next HTTP requests naming a method the Ethereum node answers with a 504, by method. */
   const gatewayTimeouts = new Map()
 
@@ -445,8 +448,12 @@ describe("wex staking record", () => {
       return { genesis_time: "1742213400", genesis_validators_root: ZeroWord, genesis_fork_version: "0x10000910" }
     }
     if (path === "/eth/v1/config/spec") return { SECONDS_PER_SLOT: "12", SLOTS_PER_EPOCH: "32" }
-    if (path === "/eth/v1/beacon/headers/finalized") return { root: ZeroWord, canonical: true, header: { message: { slot: FinalizedSlot } } }
-    if (path === `/eth/v1/beacon/states/${FinalizedSlot}/validator_balances`) {
+    if (path === "/eth/v1/beacon/headers/finalized") return { root: ZeroWord, canonical: true, header: { message: { slot: FinalizedBlockSlot } } }
+    if (path === "/eth/v1/beacon/states/head/finality_checkpoints") {
+      const checkpoint = { epoch: FinalizedEpoch, root: ZeroWord }
+      return { previous_justified: checkpoint, current_justified: checkpoint, finalized: checkpoint }
+    }
+    if (path === `/eth/v1/beacon/states/${FinalizedSlot}/validator_balances` && !refusesBalances) {
       balanceReads++
       return [{ index: ValidatorIndex, balance: Balance }]
     }
@@ -521,7 +528,7 @@ describe("wex staking record", () => {
     Assert.match(views.stdout, /wex staking record/)
   })
 
-  it("stores the finalized slot's balance into the profile's cache, then finds it stored", async () => {
+  it("stores the finalized epoch's balance, though its first slot has no block, into the profile's cache, then finds it stored", async () => {
     const environment = { ...RunEnvironment, XDG_CACHE_HOME: CacheHome },
       args = ["staking", "record", "-n", "stub-pool", "--networks-file", NetworksFile, "--json"],
       first = await run(args, environment),
@@ -536,7 +543,7 @@ describe("wex staking record", () => {
     Assert.equal(firstRun.beacon.nodes.length, 1)
     Assert.deepEqual(
       firstRun.records.map(record => [record.slot, record.reason, record.outcome, record.stored]),
-      [[Number(FinalizedSlot), "finalizedBlock", "stored", 1]]
+      [[Number(FinalizedSlot), "finalizedEpoch", "stored", 1]]
     )
     Assert.deepEqual(
       secondRun.records.map(record => [record.slot, record.outcome, record.stored]),
@@ -555,7 +562,22 @@ describe("wex staking record", () => {
     })
     Assert.equal(status, 0)
     Assert.match(stdout, /1 validator · 0 balance\(s\) stored/)
-    Assert.match(stdout, /4545470 {2}\S+ \S+ {2}finalized block {2}already stored/)
+    Assert.match(stdout, /4545472 {2}\S+ \S+ {2}finalized epoch {2}already stored/)
+  })
+
+  it("prints a run the beacon node gives no balances to, and exits 1 saying why", async () => {
+    refusesBalances = true
+    const { status, stdout, stderr } = await run(["staking", "record", "-n", "stub-pool", "--networks-file", NetworksFile], {
+      ...RunEnvironment,
+      XDG_CACHE_HOME: Path.join(Sandbox, "refused-cache")
+    })
+    refusesBalances = false
+    Assert.equal(status, 1)
+    Assert.match(stdout, /1 validator · 0 balance\(s\) stored/)
+    Assert.match(
+      stderr,
+      /staking record failed: the finalized epoch's balances were not recorded: beacon unavailable: no node answered \/eth\/v1\/beacon\/states\/4545472\/validator_balances/
+    )
   })
 
   it("reads past a node's gateway timeouts, naming the node by its host only", async () => {

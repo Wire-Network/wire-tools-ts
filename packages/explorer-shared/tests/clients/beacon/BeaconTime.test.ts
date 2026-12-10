@@ -10,6 +10,7 @@ describe("BeaconTime", () => {
     expect(time.secondsPerEpoch).toBe(384n)
     expect(time.slotTime(0n)).toEqual(new Date(Number(GenesisTime) * 1_000))
     expect(time.slotTime(10n)).toEqual(new Date((Number(GenesisTime) + 120) * 1_000))
+    expect(time.epochSlot(142_350n)).toBe(4_555_200n)
     expect(time.epochTime(2n)).toEqual(new Date((Number(GenesisTime) + 768) * 1_000))
   })
 
