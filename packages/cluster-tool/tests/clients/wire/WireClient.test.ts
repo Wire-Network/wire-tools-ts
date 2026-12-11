@@ -1293,9 +1293,9 @@ describe("WireClient", () => {
           details: [
             {
               message: `assertion failure with message: ${reason}`,
-              file: "wasm_interface.cpp",
+              file: "cf_system.cpp",
               line_number: 1,
-              method: "sysio_assert"
+              method: "sysio_assert_message"
             }
           ]
         }
