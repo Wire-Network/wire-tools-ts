@@ -1,4 +1,4 @@
-import { mapConcurrent, MinConcurrency } from "@wireio/explorer-shared"
+import { mapConcurrent, MinimumConcurrency } from "@wireio/explorer-shared"
 
 /** A promise resolved after `turns` turns of the event loop. */
 function after<T>(turns: number, value: T): Promise<T> {
@@ -31,7 +31,7 @@ describe("mapConcurrent", () => {
   it.each([Number.NaN, undefined, 0, -1, 1.5, Infinity])("refuses a concurrency of %p, mapping nothing", async concurrency => {
     const mapper = jest.fn(async (item: number) => item * 10)
     await expect(mapConcurrent([1, 2, 3], concurrency, mapper)).rejects.toThrow(
-      `concurrency must be a whole number of at least ${MinConcurrency}, got ${concurrency}`
+      `concurrency must be a whole number of at least ${MinimumConcurrency}, got ${concurrency}`
     )
     await expect(mapConcurrent([], concurrency, mapper)).rejects.toThrow("concurrency must be")
     expect(mapper).not.toHaveBeenCalled()

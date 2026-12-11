@@ -42,10 +42,10 @@ describe("DirectoryPublication", () => {
     )
   }
 
-  /** Stage files and publish them over the ones in {@link Earlier}. */
-  function publish(files: Record<string, string>, obsolete: string[] = Object.keys(Earlier)): Promise<void> {
+  /** Stage files and publish them over an earlier run's: by default the ones in {@link Earlier}. */
+  function publish(files: Record<string, string>, earlier: string[] = Object.keys(Earlier)): Promise<void> {
     write(stagingPath, files)
-    return publication.publish(stagingPath, Object.keys(files), obsolete)
+    return publication.publish(stagingPath, Object.keys(files), earlier)
   }
 
   /** Let `moves` files be moved; the rest fail. */
@@ -77,6 +77,38 @@ describe("DirectoryPublication", () => {
     await publish(Later)
     expect(contents()).toEqual({ dropped: undefined, "kept.json": "2", "manifest.json": "2", new: undefined, "new/deep.json": "2", "notes.txt": "mine" })
     expect(publication.unfinished).toBe(false)
+  })
+
+  it.each([
+    ["a file", (file: string) => Fs.writeFileSync(file, "mine")],
+    ["a link", (file: string) => Fs.symlinkSync("notes.txt", file)],
+    ["a link to nothing", (file: string) => Fs.symlinkSync("nowhere", file)]
+  ])("changes nothing when %s no earlier run wrote is where one is to be, and publishes once it is gone", async (_what, create) => {
+    write(path, { ...Earlier, "notes.txt": "mine", "new/mine.json": "mine" })
+    const taken = Path.join(path, "new", "deep.json"),
+      before = contents()
+    create(taken)
+    const withTaken = Fs.readdirSync(path, { recursive: true }).sort()
+    await expect(publish(Later)).rejects.toThrow(`${path} holds new/deep.json, which no earlier run wrote`)
+    expect(Fs.readdirSync(path, { recursive: true }).sort()).toEqual(withTaken)
+    expect(publication.unfinished).toBe(false)
+    Fs.rmSync(taken)
+    expect(contents()).toEqual(before)
+    await publish(Later)
+    expect(contents()).toMatchObject({ ...Later, "notes.txt": "mine", "new/mine.json": "mine" })
+  })
+
+  it("changes nothing when a file no earlier run wrote is where a directory is to be", async () => {
+    write(path, { ...Earlier, new: "mine" })
+    const before = contents()
+    await expect(publish(Later)).rejects.toThrow("which holds what it held before")
+    expect(contents()).toEqual(before)
+  })
+
+  it("says how many more such files there are", async () => {
+    write(path, { ...Earlier, "new/deep.json": "mine" })
+    await expect(publish(Later, ["dropped/deep.json"])).rejects.toThrow(`${path} holds kept.json and 2 more, which no earlier run wrote`)
+    expect(contents()).toMatchObject({ ...Earlier, "new/deep.json": "mine" })
   })
 
   it("takes the last file away first and puts it in place last, so while it is there all of them are", async () => {
@@ -165,11 +197,11 @@ describe("DirectoryPublication", () => {
       process.chdir(rootPath)
       publication = new DirectoryPublication(new ConfinedDirectory(Path.basename(path)))
       write(path, { "a.json": "0", "manifest.json": "0" })
-      await publish(first, [])
-      await publish(second, [])
+      await publish(first, Object.keys(first))
+      await publish(second, Object.keys(first))
       expect(contents()).toEqual(second)
       failMovesAfter(0)
-      await expect(publish(first, [])).rejects.toThrow("could not put new files in")
+      await expect(publish(first, Object.keys(second))).rejects.toThrow("could not put new files in")
       expect(contents()).toEqual(second)
     } finally {
       process.chdir(workingPath)
@@ -241,7 +273,7 @@ describe("DirectoryPublication", () => {
 
     it("replaces a link itself, not the file it leads to", async () => {
       Fs.symlinkSync(Path.join(rootPath, "elsewhere", "deep.json"), Path.join(path, "kept.json"))
-      await publish({ "kept.json": "2" }, [])
+      await publish({ "kept.json": "2" })
       expect(Fs.lstatSync(Path.join(path, "kept.json")).isFile()).toBe(true)
       expect(outside()).toEqual({ "deep.json": "theirs" })
     })

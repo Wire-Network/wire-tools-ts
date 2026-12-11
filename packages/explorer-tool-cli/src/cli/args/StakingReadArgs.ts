@@ -1,4 +1,4 @@
-import { LiqEthReader, MinConcurrency, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
+import { LiqEthReader, MinimumConcurrency, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
 import type { Argv } from "yargs"
 
 import { ExplorerUsageError } from "../exit/index.js"
@@ -54,7 +54,7 @@ export function toStakingReadOptions(args: StakingReadArgs): StakingReadOptions 
   const { block, concurrency, refresh = false } = args
   return {
     block: block == null ? undefined : toBlock(block),
-    read: { concurrency: assertWholeNumber("concurrency", concurrency, MinConcurrency) },
+    read: { concurrency: assertWholeNumber("concurrency", concurrency, MinimumConcurrency) },
     refresh
   }
 }

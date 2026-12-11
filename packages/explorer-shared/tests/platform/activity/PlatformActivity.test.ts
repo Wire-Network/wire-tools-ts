@@ -1,4 +1,6 @@
-import { collectAsyncIterable, OppValue, PlatformActivity, type ChainInspector } from "@wireio/explorer-shared"
+import { setImmediate as nextTurn } from "node:timers/promises"
+
+import { collectAsyncIterable, OppValue, PlatformActivity, type ChainInspector, type DecodedTransaction } from "@wireio/explorer-shared"
 import { ChainKind, Envelope } from "@wireio/opp-typescript-models"
 
 import { createEnvelope, toHex } from "../opp/oppFixtures.js"
@@ -84,6 +86,25 @@ describe("PlatformActivity", () => {
       )
       expect(transactions.map(({ id }) => id).sort()).toEqual(["evm-1", "evm-5", "wire-3"])
       expect(inspectors.get(ChainKind.SVM).activity).not.toHaveBeenCalled()
+    })
+
+    it("fails with a chain's error met while a followed transaction is shown, and closes the inspectors", async () => {
+      const shown: string[] = [],
+        show = async (stream: AsyncIterable<DecodedTransaction>): Promise<void> => {
+          for await (const { id } of stream) {
+            shown.push(id)
+            await nextTurn()
+          }
+        }
+      inspectors.get(ChainKind.WIRE).activity.mockImplementation(async function* () {
+        yield createTransaction(ChainKind.WIRE, "wire-3", 3)
+        yield* failActivity("node down")
+      })
+      await expect(show(PlatformActivity.stream(registry, createWindow(true), { createInspector, chains: [ChainKind.WIRE] }))).rejects.toThrow(
+        "node down"
+      )
+      expect(shown).toEqual(["wire-3"])
+      expect(inspectors.get(ChainKind.WIRE).close).toHaveBeenCalledTimes(1)
     })
 
     it("closes the inspectors when a chain fails", async () => {

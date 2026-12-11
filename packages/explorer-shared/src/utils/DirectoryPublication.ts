@@ -1,3 +1,4 @@
+import Assert from "node:assert"
 import Fs from "node:fs"
 import Path from "node:path"
 
@@ -28,7 +29,8 @@ export type DirectoryPublicationJournal = z.infer<typeof DirectoryPublicationJou
 export const DirectoryPublicationJournalCodec = SchemaCodec.create<DirectoryPublicationJournal>(DirectoryPublicationJournalSchema)
 
 /**
- * Replaces files of a directory with new ones, all of them or none. Until the
+ * Replaces the files an earlier run put in a directory with new ones, all of
+ * them or none, and no file that is not an earlier run's. Until the
  * last is in place, the files replaced or removed are kept aside, with a
  * journal of them, so that they can be put back: at once when the publication
  * fails, or by {@link restore} when it was interrupted. Its callers hold a lock
@@ -46,21 +48,24 @@ export class DirectoryPublication {
   }
 
   /**
-   * Put files in place, in order, after taking away those they replace and
-   * those to be removed. The last file is the first taken away: while it is
-   * there, so is everything put in place with it.
+   * Put files in place, in order, in the stead of those an earlier run put
+   * there: each of the earlier ones is replaced by the new one of its path, or
+   * removed. The last file is the first taken away: while it is there, so is
+   * everything put in place with it.
    *
    * @param stagingPath - The directory that holds the new files, on the same file system.
    * @param files - The new files, as paths under both directories.
-   * @param obsoleteFiles - Files to be removed, as paths under the directory;
-   *   one that is not there, or not in the directory, is left alone.
-   * @throws When a new file is not in the directory, or what is at a file's
-   *   path cannot be told, before anything is changed; or when one cannot be
-   *   put in place, after putting back those replaced.
+   * @param earlierFiles - The earlier run's files, as paths under the
+   *   directory; one that is not there, or not in the directory, is left alone.
+   * @throws When a new file is not in the directory, or would replace one that
+   *   is not an earlier run's, or what is at a file's path cannot be told,
+   *   before anything is changed; or when one cannot be put in place, after
+   *   putting back those replaced.
    */
-  async publish(stagingPath: string, files: string[], obsoleteFiles: string[]): Promise<void> {
-    const replaced = files.filter(file => this.replaces(file)),
-      removed = difference(obsoleteFiles, files).filter(file => this.isRemovable(file)),
+  async publish(stagingPath: string, files: string[], earlierFiles: string[]): Promise<void> {
+    const replaced = files.filter(file => this.replaces(file))
+    this.assertEarlier(replaced, earlierFiles)
+    const removed = difference(earlierFiles, files).filter(file => this.isRemovable(file)),
       journal: DirectoryPublicationJournal = {
         movedAside: [...reverse([...replaced]), ...removed],
         added: difference(files, replaced)
@@ -142,6 +147,16 @@ export class DirectoryPublication {
       present = ConfinedDirectory.statsOf(target)
     if (present?.isDirectory()) throw new Error(`${target} is a directory`)
     return present != null
+  }
+
+  /** Fail when a file that would be replaced is not an earlier run's. */
+  private assertEarlier(replaced: string[], earlierFiles: string[]): void {
+    const [file, ...others] = difference(replaced, earlierFiles)
+    Assert.ok(
+      file == null,
+      `${this.directory.path} holds ${file}${others.length > 0 ? ` and ${others.length} more` : ""}, which no earlier run wrote, ` +
+        "where this one's files are to be; move them away, or name another directory"
+    )
   }
 
   /** Whether an obsolete file is there to be removed; fails when that cannot be told, as nothing would list the file again. */

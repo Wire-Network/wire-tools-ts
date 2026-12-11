@@ -72,9 +72,10 @@ export class StagedDirectory {
    * touched; nothing at all when no file was written.
    *
    * @param earlierFiles - Reads the earlier run's files, as paths under the
-   *   directory, once no other run can publish; one that leads out of the
-   *   directory is left alone.
-   * @throws When the files cannot be put in place; the directory then holds what it held before.
+   *   directory, once no other run can publish: the only ones replaced or
+   *   removed. One that leads out of the directory is left alone.
+   * @throws When the files cannot be put in place, or one would replace a file
+   *   that is not an earlier run's; the directory then holds what it held before.
    */
   async publish(earlierFiles: () => string[]): Promise<void> {
     if (this.written.size === 0) return

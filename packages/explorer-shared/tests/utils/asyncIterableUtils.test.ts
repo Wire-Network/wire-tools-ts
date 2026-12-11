@@ -1,4 +1,4 @@
-import { setImmediate as nextTurn } from "node:timers/promises"
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises"
 
 import { collectAsyncIterable, mapAsyncIterable, mergeAsyncIterables } from "@wireio/explorer-shared"
 import { Deferred } from "@wireio/shared"
@@ -37,6 +37,21 @@ async function* yieldThenWait(value: string, onClose: () => void): AsyncGenerato
   }
 }
 
+/** Read at most `most` values into `seen`, busy with each until `work` is done. */
+async function readBusily<T>(iterable: AsyncIterable<T>, seen: T[], work: () => Promise<unknown>, most: number): Promise<void> {
+  for await (const value of iterable) {
+    seen.push(value)
+    if (seen.length === most) break
+    await work()
+  }
+}
+
+/** Yield `values`, then fail. */
+async function* yieldThenFail<T>(values: T[], message: string): AsyncGenerator<T> {
+  yield* values
+  throw new Error(message)
+}
+
 /** Yield `name` forever, recording it in `closed` when closed. */
 async function* yieldForever(name: string, closed: string[]): AsyncGenerator<string> {
   try {
@@ -47,6 +62,11 @@ async function* yieldForever(name: string, closed: string[]): AsyncGenerator<str
 }
 
 describe("asyncIterableUtils", () => {
+  /** How long a consumer is busy with a value, in milliseconds. */
+  const BusyMs = 15,
+    /** The most values a consumer reads, of iterables that are to fail sooner. */
+    MostValues = 4
+
   it("maps and collects", async () => {
     expect(await collectAsyncIterable(mapAsyncIterable(yieldAll([1, 2, 3]), value => value * 10))).toEqual([10, 20, 30])
     expect(await collectAsyncIterable(yieldAll([]))).toEqual([])
@@ -70,6 +90,26 @@ describe("asyncIterableUtils", () => {
         "node down"
       )
       expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it("delivers an error met while the consumer is busy when it reads on, leaving no rejection unhandled", async () => {
+      const unhandled = jest.fn(),
+        seen: string[] = []
+      process.on("unhandledRejection", unhandled)
+      try {
+        const merged = mergeAsyncIterables([yieldThenFail(["first"], "node down")])
+        await expect(readBusily(merged, seen, () => delay(BusyMs), MostValues)).rejects.toThrow("node down")
+      } finally {
+        process.off("unhandledRejection", unhandled)
+      }
+      expect(seen).toEqual(["first"])
+      expect(unhandled).not.toHaveBeenCalled()
+    })
+
+    it.each([0, 1])("stops with an iterable's error, though one that always has a value is at position %i", async position => {
+      const iterables = [failSoon("node down")]
+      iterables.splice(position, 0, yieldForever("value", []))
+      await expect(readBusily(mergeAsyncIterables(iterables), [], nextTurn, MostValues)).rejects.toThrow("node down")
     })
 
     it("closes every iterable when the consumer stops early", async () => {

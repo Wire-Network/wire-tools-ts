@@ -65,6 +65,69 @@ describe("fileUtils", () => {
     })
   })
 
+  describe("appendLines, of a file that holds much already", () => {
+    const { TailChunkBytes } = fileUtils
+
+    /** How many bytes of files are read while something runs. */
+    function bytesReadBy(section: () => void): number {
+      const { readSync, readFileSync } = Fs
+      let bytes = 0
+      jest.spyOn(Fs, "readSync").mockImplementation(((...args: Parameters<typeof Fs.readSync>) => {
+        const count = readSync(...args)
+        bytes += count
+        return count
+      }) as typeof Fs.readSync)
+      jest.spyOn(Fs, "readFileSync").mockImplementation(((...args: Parameters<typeof Fs.readFileSync>) => {
+        const content = readFileSync(...args)
+        bytes += content.length
+        return content
+      }) as typeof Fs.readFileSync)
+      section()
+      jest.restoreAllMocks()
+      return bytes
+    }
+
+    it("reads one byte for each append when the last line was finished", () => {
+      const lines = Array.from({ length: 64 }, (_line, position) => `${position}`.padEnd(1_023, "."))
+      fileUtils.appendLines(file, [lines[0]])
+      expect(bytesReadBy(() => lines.slice(1).forEach(line => fileUtils.appendLines(file, [line])))).toBe(lines.length - 1)
+      expect(fileUtils.readLines(file)).toEqual(lines)
+    })
+
+    it("reads no further back than the last line break when the last line was not finished", () => {
+      const finished = `${"x".repeat(8 * TailChunkBytes)}\n`
+      leave(`${finished}unfinished`)
+      expect(bytesReadBy(() => fileUtils.appendLines(file, ["next"]))).toBeLessThanOrEqual(TailChunkBytes + 1)
+      expect(Fs.readFileSync(file, "utf8")).toBe(`${finished}next\n`)
+    })
+
+    it.each([-2, -1, 0, 1, 2].flatMap(offset => [1, 3].map(chunks => chunks * TailChunkBytes + offset)))(
+      "removes an unfinished line of %i bytes, whole, and nothing before it",
+      length => {
+        const finished = "one\n\nt\u00e9\u20acwo\n"
+        leave(`${finished}${"x".repeat(length)}`)
+        fileUtils.appendLines(file, ["three"])
+        expect(Fs.readFileSync(file, "utf8")).toBe(`${finished}three\n`)
+        leave("x".repeat(length))
+        fileUtils.appendLines(file, ["one"])
+        expect(Fs.readFileSync(file, "utf8")).toBe("one\n")
+      }
+    )
+
+    it("changes nothing when it cannot read the end of the file", () => {
+      leave("one\ntw")
+      jest.spyOn(Fs, "readSync").mockImplementation(() => {
+        throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" })
+      })
+      expect(() => fileUtils.appendLines(file, ["two"])).toThrow("EIO")
+      jest.restoreAllMocks()
+      jest.spyOn(Fs, "readSync").mockReturnValue(0)
+      expect(() => fileUtils.appendLines(file, ["two"])).toThrow("could not be read in full")
+      jest.restoreAllMocks()
+      expect(Fs.readFileSync(file, "utf8")).toBe("one\ntw")
+    })
+  })
+
   describe("replace", () => {
     it("writes a whole file, creating its directory, and leaves nothing else beside it", () => {
       fileUtils.replace(file, "first")

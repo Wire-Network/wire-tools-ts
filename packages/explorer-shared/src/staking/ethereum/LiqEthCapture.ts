@@ -6,7 +6,7 @@ import { ProtocolTiming } from "@wireio/cluster-tool"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger, NestedError } from "@wireio/shared"
-import { defaults, identity } from "lodash"
+import { defaults } from "lodash"
 import { z } from "zod"
 
 import { BeaconClient, BeaconUnavailableError, EthereumProvider } from "../../clients/index.js"
@@ -224,6 +224,8 @@ export namespace LiqEthCapture {
    * @param outputPath - The directory (created; no file but a capture's is touched).
    * @param options - Overrides of {@link createLiqEthCaptureDefaultOptions}.
    * @returns The manifest (also written as {@link ManifestFilename}).
+   * @throws When it cannot be completed, or a file of the directory that is
+   *   not an earlier capture's has the name of one of its own.
    */
   export async function run(context: Context, outputPath: string, options: LiqEthCaptureOptions = {}): Promise<Manifest> {
     const { registry, createInspector: create = createInspector } = context,
@@ -241,8 +243,8 @@ export namespace LiqEthCapture {
   }
 
   /**
-   * The files of the capture in a directory, as its manifest lists them; none
-   * when it holds no capture's manifest. Fails when the manifest is there and
+   * The files of the capture in a directory, as its manifest lists them, with
+   * the manifest; none when it holds no capture's manifest. Fails when the manifest is there and
    * cannot be read: replaced by another, it could not tell the next capture
    * which files to remove.
    */
@@ -256,10 +258,10 @@ export namespace LiqEthCapture {
       .getOrThrow()
     return Either.try(() => LiqEthCapturedFilesCodec.deserialize(text).files).match({
       Left: error => {
-        log.warn(`[explorer] ${file} does not list a capture's files, so none is removed: ${error.message}`)
+        log.warn(`[explorer] ${file} does not list a capture's files, so none there is taken to be one's: ${error.message}`)
         return []
       },
-      Right: identity
+      Right: files => [...files, ManifestFilename]
     })
   }
 

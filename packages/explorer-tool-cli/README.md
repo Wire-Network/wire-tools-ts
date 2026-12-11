@@ -729,7 +729,8 @@ wex staking capture -n mainnet --out /tmp/mainnet --block 24600000 --json
 
 The capture reads at one block, by default 3 below the latest. An earlier copy in the
 directory stays as it was until this one is complete; then its files are replaced all at
-once, and those this copy does not hold are removed. Files no copy wrote are left alone. If
+once, and those this copy does not hold are removed. Files no copy wrote are left alone: when
+one has the name of a file this copy is to write, the copy fails and changes nothing. If
 the files cannot all be replaced, those of the earlier copy are put back; if `wex` is killed
 while it replaces them, the next copy into the directory does so first. Two copies into one
 directory do not mix: the last to finish is the one kept. A copy that cannot read the earlier

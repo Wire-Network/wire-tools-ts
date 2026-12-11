@@ -86,6 +86,16 @@ describe("StagedDirectory", () => {
     expect(Fs.readFileSync(Path.join(rootPath, "outside.txt"), "utf8")).toBe("mine")
   })
 
+  it("publishes nothing over a file an earlier run did not write", async () => {
+    Fs.mkdirSync(path)
+    Fs.writeFileSync(Path.join(path, "a.json"), "mine")
+    const directory = staged({ "a.json": "1", "b.json": "1" })
+    await expect(directory.publish(noFiles)).rejects.toThrow(`${path} holds a.json, which no earlier run wrote`)
+    directory.discard()
+    expect(list()).toEqual(["a.json"])
+    expect(read("a.json")).toBe("mine")
+  })
+
   it("refuses to write outside it, or through a symbolic link", () => {
     expect(() => staged({ "../outside.json": "1" })).toThrow(`../outside.json is not a file under ${path}`)
     expect(Fs.existsSync(path)).toBe(false)
@@ -167,7 +177,7 @@ describe("StagedDirectory", () => {
     const seen: string[] = []
     await next.publish(() => {
       seen.push(...list().filter(file => !StagedDirectory.isReserved(file)))
-      return ["dropped.json"]
+      return ["kept.json", "dropped.json"]
     })
     expect(seen).toEqual(["dropped.json", "kept.json"])
   })
@@ -175,17 +185,17 @@ describe("StagedDirectory", () => {
   it("puts back what a killed run was replacing when it publishes, without being told to recover", async () => {
     await staged({ "kept.json": "1", "dropped.json": "1" }).publish(noFiles)
     jest.spyOn(Fs.promises, "rename").mockImplementationOnce(rename).mockRejectedValue(new Error("killed"))
-    await expect(staged({ "kept.json": "2" }).publish(() => ["dropped.json"])).rejects.toThrow()
+    await expect(staged({ "kept.json": "2" }).publish(() => ["kept.json", "dropped.json"])).rejects.toThrow("could not put back")
     jest.restoreAllMocks()
     const next = staged({ "kept.json": "3" })
-    await next.publish(noFiles)
+    await next.publish(() => ["kept.json"])
     expect([read("kept.json"), read("dropped.json")]).toEqual(["3", "1"])
   })
 
   it("keeps the runs' files apart, and each removes those of the run it replaces", async () => {
     const manifest = (): string[] => (Fs.existsSync(Path.join(path, "manifest.json")) ? (JSON.parse(read("manifest.json")) as string[]) : []),
-      first = staged({ "a.json": "first", "only-first.json": "first", "manifest.json": JSON.stringify(["a.json", "only-first.json"]) }),
-      second = staged({ "a.json": "second", "only-second.json": "second", "manifest.json": JSON.stringify(["a.json", "only-second.json"]) })
+      first = staged({ "a.json": "first", "only-first.json": "first", "manifest.json": JSON.stringify(["a.json", "only-first.json", "manifest.json"]) }),
+      second = staged({ "a.json": "second", "only-second.json": "second", "manifest.json": JSON.stringify(["a.json", "only-second.json", "manifest.json"]) })
     await Promise.all([first.publish(manifest), second.publish(manifest)])
     first.discard()
     second.discard()

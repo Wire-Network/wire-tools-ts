@@ -290,7 +290,8 @@ network profile rather than a cluster directory.
   the next (`recover`). They stay kept aside until all are put back, so a disk that cannot be
   read loses none. A capture that succeeds removes the files of the one it replaces, as
   listed in the manifest there once it holds the lock, that it did not write; when it
-  cannot read that manifest or look at those files, it fails before it changes any. No file is
+  cannot read that manifest or look at those files, or a file that manifest does not list is
+  where one of its own is to be, it fails before it changes any. No file is
   written, moved or removed through a symbolic link (`ConfinedDirectory`).
   `wex staking capture` is its command line.
 - **Keys.** `LiqEthDiscovery` finds every key digest: KeyBondManager's pending queue,

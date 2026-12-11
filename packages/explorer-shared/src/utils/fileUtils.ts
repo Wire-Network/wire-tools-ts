@@ -1,3 +1,4 @@
+import Assert from "node:assert"
 import Fs from "node:fs"
 import Path from "node:path"
 
@@ -12,6 +13,8 @@ const log = getLogger(__filename)
 export namespace fileUtils {
   /** What ends every line. */
   export const LineBreak = "\n"
+  /** How many bytes at a time the start of a file's unfinished last line is sought by. */
+  export const TailChunkBytes = 65_536
   /** What a whole file is called while it is written. */
   export const TemporarySuffix = ".tmp"
 
@@ -34,7 +37,8 @@ export namespace fileUtils {
   /**
    * Append lines to a file, creating it. A last line whose writer died is
    * removed first, so that the first one appended does not continue it; the
-   * caller holds the lock its writers share.
+   * caller holds the lock its writers share. Of the file only its last byte is
+   * read, or its last line when that was not finished.
    *
    * @param file - The file.
    * @param lines - The lines, without their line breaks.
@@ -42,8 +46,13 @@ export namespace fileUtils {
   export function appendLines(file: string, lines: string[]): void {
     if (lines.length === 0) return
     Fs.mkdirSync(Path.dirname(file), { recursive: true })
-    removeUnfinishedLine(file)
-    Fs.appendFileSync(file, lines.map(line => `${line}${LineBreak}`).join(""))
+    const descriptor = Fs.openSync(file, OpenFlag)
+    try {
+      removeUnfinishedLine(file, descriptor)
+      Fs.appendFileSync(descriptor, lines.map(line => `${line}${LineBreak}`).join(""))
+    } finally {
+      Fs.closeSync(descriptor)
+    }
   }
 
   /**
@@ -61,13 +70,26 @@ export namespace fileUtils {
     Fs.renameSync(temporaryFile, file)
   }
 
-  /** Cut a file after its last line break. */
-  function removeUnfinishedLine(file: string): void {
-    if (!Fs.existsSync(file)) return
-    const content = Fs.readFileSync(file),
-      end = content.lastIndexOf(LineBreak) + 1
-    if (end === content.length) return
+  /** How a file of lines is opened: to be read and appended to, and created when there is none. */
+  const OpenFlag = "a+"
+
+  /** Cut an open file after its last line break. */
+  function removeUnfinishedLine(file: string, descriptor: number): void {
+    const { size } = Fs.fstatSync(descriptor),
+      end = finishedSize(file, descriptor, size, 1)
+    if (end === size) return
     log.warn(`[explorer] ${file} ends in a line that was never finished; removing it`)
-    Fs.truncateSync(file, end)
+    Fs.ftruncateSync(descriptor, end)
+  }
+
+  /** How many of an open file's first `end` bytes its finished lines are, sought back from there, the first `length` bytes at once. */
+  function finishedSize(file: string, descriptor: number, end: number, length: number): number {
+    if (end === 0) return 0
+    const chunk = Buffer.alloc(Math.min(length, end)),
+      start = end - chunk.length
+    // A part taken for the whole could hide a line break, and the lines up to it would be cut off.
+    Assert.equal(Fs.readSync(descriptor, chunk, 0, chunk.length, start), chunk.length, `${file} could not be read in full`)
+    const position = chunk.lastIndexOf(LineBreak)
+    return position >= 0 ? start + position + 1 : finishedSize(file, descriptor, start, TailChunkBytes)
   }
 }

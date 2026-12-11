@@ -508,10 +508,36 @@ describe("LiqEthCapture", () => {
       expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ counts: { transactions: 1 } })
     })
 
-    it("removes nothing a manifest that is not a capture's lists", async () => {
+    it("changes nothing when a file that is not the earlier one's has the name of one it writes", async () => {
+      provider.send.mockResolvedValueOnce([])
+      const transactionFile = Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`),
+        earlier = await LiqEthCapture.run(contextAt(400), outputPath)
+      expect(earlier.files).not.toContain(transactionFile)
+      Fs.mkdirSync(Path.join(outputPath, LiqEthCapture.TransactionsSubpath), { recursive: true })
+      Fs.writeFileSync(Path.join(outputPath, transactionFile), "mine")
+      await expect(LiqEthCapture.run(context, outputPath)).rejects.toThrow(`holds ${transactionFile}, which no earlier run wrote`)
+      expect(files()).toEqual([...earlier.files, transactionFile, LiqEthCapture.ManifestFilename].sort())
+      expect(Fs.readFileSync(Path.join(outputPath, transactionFile), "utf8")).toBe("mine")
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
+    })
+  })
+
+  describe("into a directory that holds no capture", () => {
+    it.each([
+      ["a file of the name of one it writes", LiqEthCapture.ContractsFilename, "mine"],
+      ["a manifest that is not a capture's", LiqEthCapture.ManifestFilename, JSON.stringify({ files: ["notes.txt"] })]
+    ])("changes nothing when there is %s", async (_what, file, content) => {
+      const own = { [file]: content, "notes.txt": "mine" }
+      Fs.mkdirSync(outputPath)
+      Object.entries(own).forEach(([name, text]) => Fs.writeFileSync(Path.join(outputPath, name), text))
+      await expect(LiqEthCapture.run(context, outputPath)).rejects.toThrow(`${outputPath} holds ${file}, which no earlier run wrote`)
+      expect(Fs.readdirSync(outputPath).sort()).toEqual(Object.keys(own).sort())
+      Object.entries(own).forEach(([name, text]) => expect(Fs.readFileSync(Path.join(outputPath, name), "utf8")).toBe(text))
+    })
+
+    it("leaves the files there that have other names", async () => {
       Fs.mkdirSync(outputPath)
       Fs.writeFileSync(Path.join(outputPath, "notes.txt"), "mine")
-      Fs.writeFileSync(Path.join(outputPath, LiqEthCapture.ManifestFilename), JSON.stringify({ files: ["notes.txt"] }))
       await LiqEthCapture.run(context, outputPath)
       expect(Fs.readFileSync(Path.join(outputPath, "notes.txt"), "utf8")).toBe("mine")
     })
