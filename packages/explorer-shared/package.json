@@ -1,0 +1,46 @@
+{
+  "name": "@wireio/explorer-shared",
+  "version": "0.1.0",
+  "description": "WIRE platform explorer core: decode and trace contract activity on the WIRE depot and the Ethereum and Solana outposts",
+  "private": false,
+  "type": "commonjs",
+  "publishConfig": {
+    "access": "public"
+  },
+  "types": "lib/cjs/index.d.ts",
+  "main": "lib/cjs/index.js",
+  "files": [
+    "lib/cjs",
+    "README.md"
+  ],
+  "scripts": {
+    "compile": "tsc -b tsconfig.json",
+    "compile:watch": "tsc -b tsconfig.json -w",
+    "build": "pnpm run compile",
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest",
+    "clean": "rm -rf lib"
+  },
+  "dependencies": {
+    "@3fv/prelude-ts": "^0.8.41",
+    "@coral-xyz/anchor": "^0.31.0",
+    "@protobuf-ts/runtime": "^2.11.1",
+    "@solana/spl-token": "^0.4.9",
+    "@solana/web3.js": "^1.98.0",
+    "@wireio/cluster-tool": "workspace:*",
+    "@wireio/cluster-tool-shared": "workspace:*",
+    "@wireio/debugging-shared": "workspace:*",
+    "@wireio/opp-typescript-models": "^1.0.56",
+    "@wireio/sdk-core": "^1.0.119",
+    "@wireio/shared": "^1.0.109",
+    "ethers": "^6.14.0",
+    "lodash": "^4.17.23",
+    "ts-pattern": "^5.9.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/lodash": "^4.17.24",
+    "@types/node": "25.5.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "^6.0.2"
+  }
+}

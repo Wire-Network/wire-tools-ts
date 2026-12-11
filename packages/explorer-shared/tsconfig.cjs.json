@@ -1,0 +1,13 @@
+{
+  "extends": "../../etc/tsconfig/tsconfig.base.cjs.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/cjs"
+  },
+  "references": [
+    { "path": "../cluster-tool-shared/tsconfig.json" },
+    { "path": "../cluster-tool/tsconfig.json" },
+    { "path": "../debugging-shared/tsconfig.json" }
+  ],
+  "include": ["src", "src/**/*.json"]
+}

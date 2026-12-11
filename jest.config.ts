@@ -30,7 +30,9 @@ const config: Config = {
     "packages/debugging-client-tool-tui",
     "packages/ql-shared",
     "packages/ql-tool-cli",
-    "packages/ql-tool-app"
+    "packages/ql-tool-app",
+    "packages/explorer-shared",
+    "packages/explorer-tool-cli"
   ]
 }
 

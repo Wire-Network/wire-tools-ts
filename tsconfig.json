@@ -49,6 +49,8 @@
     { "path": "./packages/test-app-server/tsconfig.json" },
     { "path": "./packages/ql-shared/tsconfig.json" },
     { "path": "./packages/ql-tool-cli/tsconfig.json" },
-    { "path": "./packages/ql-tool-app/tsconfig.json" }
+    { "path": "./packages/ql-tool-app/tsconfig.json" },
+    { "path": "./packages/explorer-shared/tsconfig.json" },
+    { "path": "./packages/explorer-tool-cli/tsconfig.json" }
   ]
 }

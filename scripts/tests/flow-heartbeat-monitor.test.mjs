@@ -33,6 +33,7 @@ import {
   overdueChains,
   plateauDirection,
   probeAggregateLog,
+  quotableLine,
   resolveChainEpochDurations,
   slugCellCodename,
   stallReprobeDueChains,
@@ -99,6 +100,67 @@ test("unknown errors and longer selectors remain fatal under --expect-freeze", a
     Assert.equal(result.fatalCount, 1)
     Assert.equal(result.noiseCount, 0)
   }
+})
+
+/** anvil's log of a failed RPC request: the request line, then its failure line. */
+function failedRequestLines(request, reason) {
+  return [
+    "RPC request failed:",
+    `    Request: ${request}(WithOtherFields { inner: TransactionRequest { from: None, to: Some(Call(0x9694e832792c52c5f7598db74728e407f7efc9da)) } })`,
+    `    Error: Execution error: execution reverted: ${reason}`
+  ]
+}
+
+test("a reverted eth_call read is noise, quoted by its revert reason", async () => {
+  const lines = [
+      ...failedRequestLines("EthCall", "custom error 0xe07c8dba"),
+      ...failedRequestLines("EthCall", "custom error 0xf92ee8a9")
+    ],
+    result = await probe(lines, false)
+  Assert.equal(result.fatalCount, 0)
+  Assert.deepEqual(result.fatalTail, [])
+  Assert.equal(result.noiseCount, 2)
+  Assert.equal(result.noiseTail, "execution reverted: custom error 0xf92ee8a9")
+})
+
+test("a quoted line carries no control character, so a line filter never sees binary", async () => {
+  const revertData = `\0\0\0\x05${"\0".repeat(28)}`,
+    noise = await probe(failedRequestLines("EthCall", `custom error 0xad0857a0:${revertData}`), false),
+    fatal = await probe([`Error: execution reverted: custom error 0xdeadbeef:${revertData}`], false)
+  Assert.equal(noise.noiseTail, "execution reverted: custom error 0xad0857a0:")
+  Assert.deepEqual(fatal.fatalTail, ["Error: execution reverted: custom error 0xdeadbeef:"])
+  Assert.equal(quotableLine("a\tb\r\n\x7fc "), "a b c")
+})
+
+test("a reverted write, a plugin revert and a revert not directly after a read stay fatal", async () => {
+  for (const lines of [
+    failedRequestLines("EstimateGas", "custom error 0xe07c8dba"),
+    ["error outpost_ethereum_client: execution reverted: OPP_InvalidEnvelope()"],
+    [...failedRequestLines("EthCall", "custom error 0xe07c8dba").slice(0, 2), "eth_call", "    Error: Execution error: execution reverted: custom error 0xe07c8dba"]
+  ]) {
+    const result = await probe(lines, false)
+    Assert.equal(result.fatalCount, 1)
+    Assert.equal(result.noiseCount, 0)
+  }
+})
+
+test("a plugin revert logged directly after a read stays fatal, and is quoted whole", async () => {
+  const [, request] = failedRequestLines("EthCall", "custom error 0xe07c8dba"),
+    revert = "error outpost_ethereum_client: eth_call failed: execution reverted: OPP_InvalidEnvelope()",
+    result = await probe([request, revert], false)
+  Assert.equal(result.fatalCount, 1)
+  Assert.deepEqual(result.fatalTail, [revert])
+  Assert.equal(result.noiseCount, 0)
+})
+
+test("a read reverted by a freeze refusal keeps the freeze classing", async () => {
+  const lines = failedRequestLines("EthCall", "EnforcedPause()"),
+    expected = await probe(lines, true),
+    ordinary = await probe(lines, false)
+  Assert.equal(ordinary.fatalCount, 1)
+  Assert.equal(ordinary.noiseCount, 0)
+  Assert.equal(expected.fatalCount, 0)
+  Assert.equal(expected.noiseCount, 1)
 })
 
 test("Solana freeze refusal remains conditional on --expect-freeze", async () => {

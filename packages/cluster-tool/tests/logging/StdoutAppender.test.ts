@@ -67,4 +67,19 @@ describe("StdoutAppender", () => {
       )
     })
   })
+
+  describe("isTTY", () => {
+    const { isTTY } = process.stdout
+
+    afterEach(() => {
+      process.stdout.isTTY = isTTY
+    })
+
+    it("is true only when stdout says it is a terminal", () => {
+      process.stdout.isTTY = true
+      expect(StdoutAppender.isTTY()).toBe(true)
+      process.stdout.isTTY = undefined
+      expect(StdoutAppender.isTTY()).toBe(false)
+    })
+  })
 })

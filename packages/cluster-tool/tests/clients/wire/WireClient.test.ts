@@ -793,6 +793,50 @@ describe("WireClient", () => {
     })
   })
 
+  describe("decodeTraceData", () => {
+    const { Abi } = NewAccountTraceFixture
+
+    it("decodes any contract's action data with that contract's ABI", async () => {
+      const abis = { getAbi: jest.fn().mockResolvedValue(Abi) }
+      await expect(
+        WireClient.decodeTraceData(abis, "sysio", NewAccountTraceFixture.raw("alice"))
+      ).resolves.toEqual(NewAccountTraceFixture.data("alice"))
+      expect(String(abis.getAbi.mock.calls[0][0])).toBe("sysio")
+    })
+
+    it("fails with a NestedError naming the account and action when the data does not decode", async () => {
+      const trace = NewAccountTraceFixture.raw("alice"),
+        abis = { getAbi: jest.fn().mockResolvedValue(Abi) }
+      await expect(
+        WireClient.decodeTraceData(abis, "sysio", { ...trace, data: trace.data.slice(0, -2) })
+      ).rejects.toThrow(/sysio::newaccount .* does not decode with the sysio ABI/)
+    })
+  })
+
+  describe("trace API response shapes", () => {
+    it("types a get_actions record with its ordinals, authorization and usage", () => {
+      const record: WireClient.TraceActionRecord = {
+          ...NewAccountTraceFixture.raw("alice"),
+          action_ordinal: 2,
+          creator_action_ordinal: 1,
+          authorization: [{ actor: "sysio", permission: "active" }],
+          account_ram_deltas: [{ account: "alice", delta: 128 }],
+          cpu_usage_us: 100,
+          trx_id: "ab",
+          block_num: 7,
+          block_time: "2026-12-04T00:00:00.000",
+          block_status: WireClient.BlockTraceStatus.pending
+        },
+        response: WireClient.GetActionsResponse = {
+          block_num_start: 1,
+          block_num_end: 7,
+          actions: [record]
+        }
+      expect(response.actions[0].authorization[0].actor).toBe("sysio")
+      expect(response.actions[0].account_ram_deltas[0].delta).toBe(128)
+    })
+  })
+
   describe("getTransactionId", () => {
     it("extracts from an object", () => {
       expect(WireClient.getTransactionId({ transaction_id: "abc" })).toBe("abc")

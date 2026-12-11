@@ -58,4 +58,14 @@ export namespace StdoutAppender {
   export function category(name?: string): string {
     return name == null ? Category : `${Category}${SubCategorySeparator}${name}`
   }
+
+  /**
+   * Whether the stream this appender writes is an interactive terminal, so a
+   * command can default to colour, or to text a person reads, there.
+   *
+   * @returns `true` only when `process.stdout.isTTY` is exactly `true`.
+   */
+  export function isTTY(): boolean {
+    return process.stdout.isTTY === true
+  }
 }

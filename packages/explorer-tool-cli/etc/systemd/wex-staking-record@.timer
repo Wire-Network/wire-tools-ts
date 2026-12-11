@@ -1,0 +1,14 @@
+# Runs wex-staking-record@<profile>.service every 2 minutes. Beacon nodes serve no state older
+# than the newest finalized epoch's first slot, which moves once an epoch (6.4 minutes on
+# Ethereum), so a 2-minute period gives each epoch three tries before its balances are gone.
+
+[Unit]
+Description=wex: record the %i liqETH validators' balances every 2 minutes
+
+[Timer]
+OnCalendar=*:0/2
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

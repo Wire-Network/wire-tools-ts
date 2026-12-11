@@ -127,6 +127,18 @@
       ],
       "@wireio/ql-tool-app/*": [
         "./packages/ql-tool-app/src/*"
+      ],
+      "@wireio/explorer-shared": [
+        "./packages/explorer-shared/src"
+      ],
+      "@wireio/explorer-shared/*": [
+        "./packages/explorer-shared/src/*"
+      ],
+      "@wireio/explorer-tool-cli": [
+        "./packages/explorer-tool-cli/src"
+      ],
+      "@wireio/explorer-tool-cli/*": [
+        "./packages/explorer-tool-cli/src/*"
       ]
     }
   },

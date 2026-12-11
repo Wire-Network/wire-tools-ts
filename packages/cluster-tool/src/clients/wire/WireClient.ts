@@ -1900,9 +1900,17 @@ export namespace WireClient {
 
   /**
    * `trace`'s encoded `data` decoded with `account`'s ABI, as the plain object
-   * its generated type describes.
+   * its generated type describes — for any contract, generated or not.
+   *
+   * @param abis - Reads the contract's ABI; the caller picks the cache lifetime
+   *   (an sdk-core `ABICache` per scan).
+   * @param account - The contract the action belongs to.
+   * @param trace - A traced action of `account`.
+   * @returns The action's data.
+   * @throws The ABI read's own error when it fails; NestedError when `data`
+   *   does not decode as `trace.name` with the ABI.
    */
-  async function decodeTraceData<Data>(
+  export async function decodeTraceData<Data>(
     abis: AbiProvider,
     account: string,
     trace: TraceAction
@@ -1980,6 +1988,20 @@ export namespace WireClient {
     block_num: number
     block_time: string
   }
+  /** One permission level that authorized a traced action. */
+  export interface TraceAuthorization {
+    /** The authorizing account. */
+    actor: string
+    /** The account's permission that authorized it. */
+    permission: string
+  }
+  /** One account's RAM usage change caused by a traced action. */
+  export interface TraceRamDelta {
+    /** The account billed. */
+    account: string
+    /** The change in bytes (negative when RAM was freed). */
+    delta: number
+  }
   /** One executed action in a trace-API response, inline actions and notifications included. */
   export interface TraceAction {
     /** The account whose code ran the action: `account` itself, or a notified one. */
@@ -1996,10 +2018,75 @@ export namespace WireClient {
      * — read it through {@link decodeTraceActionData}.
      */
     params?: unknown
+    /** Why the node could not decode `data` / `return_value`, when it could not. */
+    decode_error?: string
+    /** The action's 1-based position in its transaction's execution. */
+    action_ordinal?: number
+    /** The {@link action_ordinal} of the action that sent this one; 0 for an input action. */
+    creator_action_ordinal?: number
+    /** The {@link action_ordinal} of the closest ancestor that is not a notification. */
+    closest_unnotified_ancestor_action_ordinal?: number
+    /** The chain-wide execution sequence number. */
+    global_sequence?: number
+    /** The permission levels that authorized the action. */
+    authorization?: TraceAuthorization[]
+    /** The raw return value, as hex (empty when none). */
+    return_value?: string
+    /** The return value, decoded with the ABI, when its action declares a return type. */
+    return_data?: unknown
+    /** RAM usage changes the action caused. */
+    account_ram_deltas?: TraceRamDelta[]
+    /** CPU microseconds billed to the action's receipt entry. */
+    cpu_usage_us?: number
+    /** NET bytes billed to the action (input actions only). */
+    net_usage?: number
   }
   /** One transaction in a traced block; failed transactions are never traced. */
   export interface TraceTransaction extends GetTransactionResponse {
     actions: TraceAction[]
+    /** The block id as its producer reported it (absent for a pending block). */
+    producer_block_id?: string
+    /** The transaction's billed CPU microseconds. */
+    cpu_usage_us?: number
+    /** The transaction's billed NET words (8 bytes each). */
+    net_usage_words?: number
+    /** The transaction's signatures. */
+    signatures?: string[]
+  }
+  /** The `/v1/trace_api/get_actions` request: a block range and optional filters. */
+  export interface GetActionsRequest {
+    /** The first block to scan. */
+    block_num_start: number
+    /** The last block to scan; the node clamps it to its maximum range. */
+    block_num_end: number
+    /** Only actions run by this receiver. */
+    receiver?: string
+    /** Only actions of this contract. */
+    account?: string
+    /** Only actions with this name. */
+    action?: string
+    /** Include notifications (receiver ≠ account) of the filtered actions. */
+    include_notifications?: boolean
+  }
+  /** One action of a `get_actions` response, with its transaction and block. */
+  export interface TraceActionRecord extends TraceAction {
+    /** The transaction's id. */
+    trx_id: string
+    /** The block number. */
+    block_num: number
+    /** The block time (ISO 8601). */
+    block_time: string
+    /** Whether the block is final yet. */
+    block_status: BlockTraceStatus
+  }
+  /** The `/v1/trace_api/get_actions` response. */
+  export interface GetActionsResponse {
+    /** The first block scanned. */
+    block_num_start: number
+    /** The last block actually scanned — resume at the next one. */
+    block_num_end: number
+    /** The matching actions. */
+    actions: TraceActionRecord[]
   }
   /** Whether the trace API holds a block as final. */
   export enum BlockTraceStatus {
