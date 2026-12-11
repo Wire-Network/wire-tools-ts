@@ -786,11 +786,15 @@ readable only for the 6.4 minutes its epoch is the finalized one. `wex staking r
 it in the profile's **balance store**,
 `~/.cache/wex/<profile>/<chain id>/balances/` (one JSON Lines file per 100,000 slots).
 
-Earlier versions kept both caches one directory up, without the chain id. The first staking
-command moves the balances whose source the profile names (one of its beacon nodes, or its
-`yieldSnapshotsPath`), and warns of any it leaves in `~/.cache/wex/<profile>/balances/`:
-add their source to the profile to have them moved too. Events are scanned again, so
-`~/.cache/wex/<profile>/logs/` may be deleted.
+Earlier versions kept both caches one directory up, without the chain id. They are no longer
+read, because nothing in them tells which chain they are from. Events are scanned again. To
+keep the balances, move them to the chain you know they are from, before the first run (stop
+the recorder's timer while you update):
+
+```bash
+mkdir -p ~/.cache/wex/hoodi-bdj5/560048
+mv -n ~/.cache/wex/hoodi-bdj5/balances ~/.cache/wex/hoodi-bdj5/560048/
+```
 
 Each run:
 

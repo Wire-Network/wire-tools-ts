@@ -2,7 +2,6 @@ import { getLogger, getStdoutLogger, StdoutAppender } from "@wireio/cluster-tool
 import Path from "node:path"
 
 import {
-  BeaconBalanceReading,
   BeaconBalanceStore,
   BeaconClient,
   ChainInspector,
@@ -165,24 +164,11 @@ export class ExplorerContext {
   ): Promise<StakingInspector.Context> {
     const { block, read, refresh } = options,
       registry = await this.createNetworkRegistry(network, environment, block, read.concurrency),
-      logs = new EthereumLogCache(Path.join(ExplorerPaths.networkCachePath(network, { environment }), EthereumLogCache.LogsSubpath)),
-      balances = await this.openBalances(network, environment)
+      cachePath = ExplorerPaths.networkCachePath(network, { environment }),
+      logs = new EthereumLogCache(Path.join(cachePath, EthereumLogCache.LogsSubpath)),
+      balances = new BeaconBalanceStore(Path.join(cachePath, BeaconBalanceStore.BalancesSubpath))
     if (refresh) await logs.clear()
     return { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs, balances }
-  }
-
-  /**
-   * A network's balance store, with the profile's balances from when the cache
-   * directory did not name the chain: those whose source the profile names.
-   */
-  private async openBalances(network: NetworkProfile.Named, environment: NodeJS.ProcessEnv): Promise<BeaconBalanceStore> {
-    const { ethereum } = network.profile,
-      [balances, earlier] = [
-        ExplorerPaths.networkCachePath(network, { environment }),
-        ExplorerPaths.profileCachePath(network.name, { environment })
-      ].map(path => new BeaconBalanceStore(Path.join(path, BeaconBalanceStore.BalancesSubpath)))
-    await balances.adopt(earlier, reading => BeaconBalanceReading.isFromProfile(reading, ethereum))
-    return balances
   }
 
   /**

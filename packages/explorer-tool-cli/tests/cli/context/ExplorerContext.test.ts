@@ -139,14 +139,9 @@ describe("ExplorerContext", () => {
       return Path.join(directory, "wex", TestNetworkName, String(chainId), BeaconBalanceStore.BalancesSubpath)
     }
 
-    /** The profile's balance store from when its directory did not name the chain. */
-    function createEarlierStore(): BeaconBalanceStore {
-      return new BeaconBalanceStore(Path.join(directory, "wex", TestNetworkName, BeaconBalanceStore.BalancesSubpath))
-    }
-
     /** A reading of validator 17 at slot 256 (the gwei `balance`) from a beacon node. */
-    function createReading(balance: string, from = "beacon.example"): BeaconBalanceReading {
-      return { slot: 256, source: BeaconBalanceSource.beacon, from, storedAt: "2026-12-08T20:00:00.000Z", balances: { "17": balance } }
+    function createReading(balance: string): BeaconBalanceReading {
+      return { slot: 256, source: BeaconBalanceSource.beacon, from: "beacon.example", storedAt: "2026-12-08T20:00:00.000Z", balances: { "17": balance } }
     }
 
     /** The staking context of the test's profile, as `networksFile` (default the test's own) has it. */
@@ -196,20 +191,16 @@ describe("ExplorerContext", () => {
       }
     })
 
-    it("takes over the balances kept before the directory named the chain, when the profile names their source", async () => {
-      const earlier = createEarlierStore()
-      await earlier.store(createReading("32000000017"))
-      await earlier.store({ ...createReading("31000000000", "elsewhere.example"), slot: 512 })
-      const { balances } = await openStaking()
-      expect(balances.history("17").map(({ slot, gwei }) => [slot, gwei])).toEqual([[256, 32_000_000_017n]])
-      expect(earlier.history("17").map(({ slot, from }) => [slot, from])).toEqual([[512, "elsewhere.example"]])
-    })
-
-    it("does not read the logs kept before the directory named the chain", async () => {
-      const earlier = writeCachedLogs(Path.join(directory, "wex", TestNetworkName, EthereumLogCache.LogsSubpath)),
-        { logs } = await openStaking(file, true)
-      expect(logs.readState()).toEqual({ addresses: {} })
-      expect(earlier.readState()).not.toEqual({ addresses: {} })
+    it("reads nothing kept for the profile without a chain, and leaves it as it is", async () => {
+      const earlierPath = Path.join(directory, "wex", TestNetworkName),
+        logs = writeCachedLogs(Path.join(earlierPath, EthereumLogCache.LogsSubpath)),
+        balances = new BeaconBalanceStore(Path.join(earlierPath, BeaconBalanceStore.BalancesSubpath))
+      await balances.store(createReading("32000000017"))
+      const staking = await openStaking(file, true)
+      expect(staking.balances.missing(256, ["17"])).toEqual(["17"])
+      expect(staking.logs.readState()).toEqual({ addresses: {} })
+      expect(balances.balancesAt(256).get("17")).toBe(32_000_000_017n)
+      expect(logs.readState()).not.toEqual({ addresses: {} })
     })
 
     it("runs the reads through an inspector made for the chain and the read, and closes it", async () => {

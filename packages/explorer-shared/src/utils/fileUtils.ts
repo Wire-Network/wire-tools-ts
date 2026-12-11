@@ -2,7 +2,11 @@ import Assert from "node:assert"
 import Fs from "node:fs"
 import Path from "node:path"
 
+import { Either } from "@3fv/prelude-ts"
 import { getLogger } from "@wireio/shared"
+import { identity } from "lodash"
+
+import { ConfinedDirectory } from "./ConfinedDirectory.js"
 
 const log = getLogger(__filename)
 
@@ -19,15 +23,37 @@ export namespace fileUtils {
   export const TemporarySuffix = ".tmp"
 
   /**
+   * A file's text.
+   *
+   * @param file - The file.
+   * @returns The text; `undefined` when there is no such file.
+   * @throws When the file could not be read: one that is there is never taken for absent.
+   */
+  export function readText(file: string): string {
+    return unlessAbsent(() => Fs.readFileSync(file, "utf8"), undefined)
+  }
+
+  /**
+   * The names in a directory.
+   *
+   * @param path - The directory.
+   * @returns The names; none when there is no such directory.
+   * @throws When the directory could not be read: one that is there is never taken for absent.
+   */
+  export function readNames(path: string): string[] {
+    return unlessAbsent(() => Fs.readdirSync(path), [])
+  }
+
+  /**
    * A file's lines. A last line without its line break is still being written,
    * or its writer died; it is not one of them.
    *
    * @param file - The file.
    * @returns The lines, without empty ones; none when there is no such file.
+   * @throws When the file could not be read (as {@link readText}).
    */
   export function readLines(file: string): string[] {
-    if (!Fs.existsSync(file)) return []
-    const text = Fs.readFileSync(file, "utf8")
+    const text = readText(file) ?? ""
     return text
       .slice(0, text.lastIndexOf(LineBreak) + 1)
       .split(LineBreak)
@@ -68,6 +94,17 @@ export namespace fileUtils {
     Fs.mkdirSync(Path.dirname(file), { recursive: true })
     Fs.writeFileSync(temporaryFile, text)
     Fs.renameSync(temporaryFile, file)
+  }
+
+  /** What a read gives, or `absent` when there is nothing at its path; any other failure is thrown. */
+  function unlessAbsent<T>(read: () => T, absent: T): T {
+    return Either.try(read).match({
+      Left: (error: NodeJS.ErrnoException) => {
+        if (error.code !== ConfinedDirectory.AbsenceCode.ENOENT) throw error
+        return absent
+      },
+      Right: identity<T>
+    })
   }
 
   /** How a file of lines is opened: to be read and appended to, and created when there is none. */

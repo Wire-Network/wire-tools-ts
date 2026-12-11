@@ -24,6 +24,45 @@ describe("fileUtils", () => {
     Fs.writeFileSync(file, text)
   }
 
+  describe("readText", () => {
+    it("gives a file's text, and nothing when there is no such file", () => {
+      expect(fileUtils.readText(file)).toBeUndefined()
+      leave("one\ntwo")
+      expect(fileUtils.readText(file)).toBe("one\ntwo")
+      leave("")
+      expect(fileUtils.readText(file)).toBe("")
+    })
+
+    it("fails on one it cannot read, with the failure's own code", () => {
+      expect(() => fileUtils.readText(directory)).toThrow(expect.objectContaining({ code: "EISDIR" }))
+    })
+
+    it("reads the file whatever a check for it says", () => {
+      leave("one\n")
+      jest.spyOn(Fs, "existsSync").mockReturnValue(false)
+      expect(fileUtils.readText(file)).toBe("one\n")
+    })
+  })
+
+  describe("readNames", () => {
+    it("gives the names in a directory, and none when there is no such directory", () => {
+      expect(fileUtils.readNames(Path.dirname(file))).toEqual([])
+      leave("one\n")
+      expect(fileUtils.readNames(Path.dirname(file))).toEqual([Path.basename(file)])
+    })
+
+    it("fails on one it cannot read, with the failure's own code", () => {
+      leave("one\n")
+      expect(() => fileUtils.readNames(file)).toThrow(expect.objectContaining({ code: "ENOTDIR" }))
+    })
+
+    it("reads the directory whatever a check for it says", () => {
+      leave("one\n")
+      jest.spyOn(Fs, "existsSync").mockReturnValue(false)
+      expect(fileUtils.readNames(Path.dirname(file))).toEqual([Path.basename(file)])
+    })
+  })
+
   describe("readLines", () => {
     it("gives the lines of a file, and none when there is no such file", () => {
       expect(fileUtils.readLines(file)).toEqual([])
@@ -39,6 +78,10 @@ describe("fileUtils", () => {
       leave('{"on')
       expect(fileUtils.readLines(file)).toEqual([])
     })
+  })
+
+  it("does not take the lines of a file it cannot read for none", () => {
+    expect(() => fileUtils.readLines(directory)).toThrow(expect.objectContaining({ code: "EISDIR" }))
   })
 
   describe("appendLines", () => {

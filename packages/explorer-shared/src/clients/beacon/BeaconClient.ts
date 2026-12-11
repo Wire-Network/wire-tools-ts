@@ -82,7 +82,7 @@ export class BeaconClient {
 
   /** The nodes as messages name them (hosts or variables), in order. */
   describe(): string {
-    return this.nodes.map(({ description }) => description).join(BeaconClient.DescriptionSeparator) || BeaconClient.NoNodesDescription
+    return this.nodes.map(({ description }) => description).join(", ") || BeaconClient.NoNodesDescription
   }
 
   /**
@@ -208,8 +208,6 @@ export namespace BeaconClient {
   export const DefaultRetries = 1
   /** The most validator ids one request names by default (keeps URLs short). */
   export const DefaultBatchSize = 50
-  /** What {@link BeaconClient.describe} puts between two nodes. */
-  export const DescriptionSeparator = ", "
   /** What {@link BeaconClient.describe} shows with no node. */
   export const NoNodesDescription = "no beacon node configured"
   /** `GET` the chain's genesis. */

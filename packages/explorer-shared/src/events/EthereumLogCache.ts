@@ -144,8 +144,8 @@ export class EthereumLogCache {
 
   /** The cache's state; empty when none is written. */
   readState(): EthereumLogCacheState {
-    const file = Path.join(this.path, EthereumLogCache.StateFilename)
-    return Fs.existsSync(file) ? EthereumLogCacheStateCodec.deserialize(Fs.readFileSync(file, "utf8")) : { addresses: {} }
+    const text = fileUtils.readText(Path.join(this.path, EthereumLogCache.StateFilename))
+    return text == null ? { addresses: {} } : EthereumLogCacheStateCodec.deserialize(text)
   }
 
   /**

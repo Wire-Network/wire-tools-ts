@@ -6,6 +6,7 @@ import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { z } from "zod"
 
 import { BeaconTime } from "../../clients/index.js"
+import { fileUtils } from "../../utils/index.js"
 import { LiqEthYieldRounds } from "./LiqEthYieldRounds.js"
 
 /** A non-negative integer written in decimal. */
@@ -76,7 +77,7 @@ export namespace LiqEthYieldSnapshots {
    * @returns The snapshots and the unreadable files.
    */
   export function read(path: string): Directory {
-    const names = Fs.existsSync(path) ? Fs.readdirSync(path).filter(name => FilePattern.test(name)).sort() : [],
+    const names = fileUtils.readNames(path).filter(name => FilePattern.test(name)).sort(),
       results = names.map(name =>
         Either.try(() => LiqEthYieldSnapshotCodec.deserialize(Fs.readFileSync(Path.join(path, name), "utf8"))).match({
           Left: (error): File | Unreadable => ({ name, error: error.message }),

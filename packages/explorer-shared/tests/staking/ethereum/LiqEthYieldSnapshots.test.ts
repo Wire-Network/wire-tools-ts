@@ -25,7 +25,10 @@ describe("LiqEthYieldSnapshots", () => {
     directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-snapshots-"))
   })
 
-  afterEach(() => Fs.rmSync(directory, { recursive: true, force: true }))
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(directory, { recursive: true, force: true })
+  })
 
   it("reads the snapshots oldest target first, reporting the files that are not valid ones and ignoring other files", () => {
     Fs.writeFileSync(Path.join(directory, "snapshot_1796759040.json"), JSON.stringify(Bdj5Snapshot))
@@ -44,6 +47,18 @@ describe("LiqEthYieldSnapshots", () => {
 
   it("reads no snapshots from a missing directory", () => {
     expect(LiqEthYieldSnapshots.read(Path.join(directory, "absent"))).toEqual({ files: [], unreadable: [] })
+  })
+
+  it("fails on a directory it cannot read, rather than report no snapshots", () => {
+    const file = Path.join(directory, "snapshots")
+    Fs.writeFileSync(file, "")
+    expect(() => LiqEthYieldSnapshots.read(file)).toThrow(expect.objectContaining({ code: "ENOTDIR" }))
+  })
+
+  it("reads a directory's snapshots whatever a check for it says", () => {
+    Fs.writeFileSync(Path.join(directory, "snapshot_1796759040.json"), JSON.stringify(Bdj5Snapshot))
+    jest.spyOn(Fs, "existsSync").mockReturnValue(false)
+    expect(LiqEthYieldSnapshots.read(directory).files).toHaveLength(1)
   })
 
   it("refuses a snapshot without its balances or with a malformed root", () => {

@@ -62,7 +62,26 @@ describe("EthereumLogCache", () => {
     cache = new EthereumLogCache(Path.join(directory, EthereumLogCache.LogsSubpath))
   })
 
-  afterEach(() => Fs.rmSync(directory, { recursive: true, force: true }))
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(directory, { recursive: true, force: true })
+  })
+
+  it("does not take a state it cannot read for none, nor scan again over it", async () => {
+    Fs.mkdirSync(Path.join(cache.path, EthereumLogCache.StateFilename), { recursive: true })
+    const { scanner, scans } = createScanner(logs)
+    expect(() => cache.readState()).toThrow(expect.objectContaining({ code: "EISDIR" }))
+    await expect(cache.logs(scanner, [pool], 100, 200, 200)).rejects.toThrow(expect.objectContaining({ code: "EISDIR" }))
+    expect(scans).toEqual([])
+  })
+
+  it("stores no log again when a check says its files are not there", async () => {
+    const { scanner, scans } = createScanner(logs)
+    await cache.logs(scanner, [pool], 100, 200, 200)
+    jest.spyOn(Fs, "existsSync").mockReturnValue(false)
+    expect((await cache.logs(scanner, [pool], 100, 200, 200)).map(entry => Number(entry.blockNumber))).toEqual([105, 180])
+    expect(scans).toHaveLength(1)
+  })
 
   it("caches finalized blocks and reads newer ones fresh", async () => {
     const { scanner, scans } = createScanner(logs),

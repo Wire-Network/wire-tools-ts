@@ -2,7 +2,7 @@ import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
 
-import { BeaconBalanceReadingCodec, BeaconBalanceSource, BeaconBalanceStore, type BeaconBalanceReading } from "@wireio/explorer-shared"
+import { BeaconBalanceSource, BeaconBalanceStore, type BeaconBalanceReading } from "@wireio/explorer-shared"
 import { Logger } from "@wireio/shared"
 
 /** A beacon reading at a slot. */
@@ -84,95 +84,25 @@ describe("BeaconBalanceStore", () => {
     expect(store.history("1").map(entry => entry.slot)).toEqual([500, 501])
   })
 
+  it("stores no balance again when a check says its files are not there", async () => {
+    await store.store(reading(500, { "1": "10" }))
+    jest.spyOn(Fs, "existsSync").mockReturnValue(false)
+    expect(await store.store(reading(500, { "1": "10" }))).toEqual([])
+    expect(store.history("1").map(({ slot, gwei }) => [slot, gwei])).toEqual([[500, 10n]])
+  })
+
+  it("stores nothing beside a file it cannot read, rather than take it for an empty one", async () => {
+    const file = Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`)
+    Fs.mkdirSync(file, { recursive: true })
+    await expect(store.store(reading(500, { "1": "10" }))).rejects.toThrow(expect.objectContaining({ code: "EISDIR" }))
+    expect(() => store.missing(500, ["1"])).toThrow(expect.objectContaining({ code: "EISDIR" }))
+    expect(() => store.history("1")).toThrow(expect.objectContaining({ code: "EISDIR" }))
+  })
+
   it("fails on a whole line that is not a reading, rather than leave it out", async () => {
     await store.store(reading(500, { "1": "10" }))
     Fs.appendFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), '{"slot":501,"sou\n')
     expect(() => store.balancesAt(500)).toThrow()
-  })
-
-  it("writes a reading as one line", () => {
-    const line = BeaconBalanceStore.toLine(reading(500, { "1": "10" }))
-    expect(line.endsWith("\n")).toBe(true)
-    expect(BeaconBalanceReadingCodec.deserialize(line.trimEnd())).toEqual(reading(500, { "1": "10" }))
-  })
-
-  describe("adopt", () => {
-    const isOwn = ({ from }: BeaconBalanceReading) => from === "beacon.example"
-    let earlier: BeaconBalanceStore
-
-    beforeEach(() => {
-      earlier = new BeaconBalanceStore(Path.join(directory, "earlier"))
-    })
-
-    it("moves the readings that are its own, in every file, and leaves the others", async () => {
-      await earlier.store(reading(500, { "1": "10" }))
-      await earlier.store(reading(501, { "2": "20" }, "other.example"))
-      await earlier.store(reading(4_545_470, { "1": "12" }))
-      await store.adopt(earlier, isOwn)
-      expect(store.history("1").map(({ slot, gwei }) => [slot, gwei])).toEqual([[500, 10n], [4_545_470, 12n]])
-      expect(store.history("2")).toEqual([])
-      expect(earlier.history("1")).toEqual([])
-      expect(earlier.history("2").map(({ slot, gwei }) => [slot, gwei])).toEqual([[501, 20n]])
-      expect(Fs.readdirSync(earlier.path)).toEqual([`0${BeaconBalanceStore.ShardExtension}`])
-    })
-
-    it("keeps where and when each reading was made", async () => {
-      await earlier.store(reading(500, { "1": "10", "2": "20" }))
-      const line = Fs.readFileSync(Path.join(earlier.path, `0${BeaconBalanceStore.ShardExtension}`), "utf8")
-      await store.adopt(earlier, isOwn)
-      expect(Fs.readFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), "utf8")).toBe(line)
-    })
-
-    it("adds to what it holds, keeping its own balance where both have one", async () => {
-      await store.store(reading(500, { "1": "10" }))
-      await earlier.store(reading(500, { "1": "11", "2": "20" }))
-      await store.adopt(earlier, isOwn)
-      expect(store.balancesAt(500)).toEqual(new Map([["1", 10n], ["2", 20n]]))
-      expect(Fs.readdirSync(earlier.path)).toEqual([])
-    })
-
-    it("finishes what a run that died part way left", async () => {
-      await earlier.store(reading(500, { "1": "10" }))
-      await earlier.store(reading(501, { "1": "11" }))
-      await store.store(reading(500, { "1": "10" }))
-      await store.adopt(earlier, isOwn)
-      await store.adopt(earlier, isOwn)
-      expect(store.history("1").map(({ slot }) => slot)).toEqual([500, 501])
-      expect(Fs.readFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), "utf8").trim().split("\n")).toHaveLength(2)
-    })
-
-    it("takes each reading once when two runs adopt at the same time", async () => {
-      await earlier.store(reading(500, { "1": "10" }))
-      await earlier.store(reading(501, { "1": "11" }))
-      await Promise.all([store.adopt(earlier, isOwn), new BeaconBalanceStore(store.path).adopt(earlier, isOwn)])
-      expect(Fs.readFileSync(Path.join(store.path, `0${BeaconBalanceStore.ShardExtension}`), "utf8").trim().split("\n")).toHaveLength(2)
-    })
-
-    it("warns of the readings it leaves, naming their sources, and changes nothing when all are", async () => {
-      await earlier.store(reading(500, { "1": "10" }, "other.example"))
-      await earlier.store(reading(501, { "1": "11" }, "other.example"))
-      const record = jest.spyOn(Logger.prototype, "log"),
-        file = Path.join(earlier.path, `0${BeaconBalanceStore.ShardExtension}`),
-        before = Fs.readFileSync(file, "utf8")
-      await store.adopt(earlier, isOwn)
-      expect(Fs.readFileSync(file, "utf8")).toBe(before)
-      expect(Fs.existsSync(store.path)).toBe(false)
-      expect(record.mock.calls.filter(([level, message]) => level === "warn" && String(message).includes("keeps 2 readings from other.example,"))).toHaveLength(1)
-    })
-
-    it("gives up none of a file it cannot read", async () => {
-      await earlier.store(reading(500, { "1": "10" }))
-      const file = Path.join(earlier.path, `0${BeaconBalanceStore.ShardExtension}`)
-      Fs.appendFileSync(file, '{"slot":501,"sou\n')
-      const before = Fs.readFileSync(file, "utf8")
-      await expect(store.adopt(earlier, isOwn)).rejects.toThrow()
-      expect(Fs.readFileSync(file, "utf8")).toBe(before)
-    })
-
-    it("makes nothing when there is no earlier store", async () => {
-      await store.adopt(earlier, isOwn)
-      expect(Fs.readdirSync(directory)).toEqual([])
-    })
   })
 
   describe("history", () => {
