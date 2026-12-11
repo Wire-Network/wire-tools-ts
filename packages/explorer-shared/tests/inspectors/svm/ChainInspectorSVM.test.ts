@@ -22,6 +22,7 @@ import {
 } from "@wireio/explorer-shared"
 import { ChainInspectorSVM } from "@wireio/explorer-shared/inspectors/svm"
 import { ChainKind } from "@wireio/opp-typescript-models"
+import { Logger } from "@wireio/shared"
 
 /** A deterministic public key, every byte `fill`. */
 function key(fill: number): PublicKey {
@@ -607,6 +608,53 @@ describe("ChainInspectorSVM", () => {
       const following = { from: new Date(now - 10_000), to: new Date(now + 200), follow: true },
         found = await collect(inspector.activity(following, { targets: [Program], pollIntervalMs: 10, arrivalGraceMs: 100 }))
       expect(found.map(({ id }) => id)).toEqual(["late"])
+    })
+
+    /** Serve every transaction but these, which the node lists without having them; those served have no block time. */
+    function stubMissing(missing: ReadonlySet<string>) {
+      return jest
+        .spyOn(Connection.prototype, "getParsedTransaction")
+        .mockImplementation(async signature => (missing.has(signature) ? null : { ...createParsed(), blockTime: null }))
+    }
+
+    it("leaves out what the node lists but does not have, dated or not, saying so, and shows the rest", async () => {
+      const record = jest.spyOn(Logger.prototype, "log")
+      stubHistory([info("c", 30, 15), info("b", 20, 14), undated(info("a", 10, 0))])
+      stubMissing(new Set(["a", "b"]))
+      const found = await collect(inspector.activity(window, { targets: [Program] }))
+      expect(found.map(({ id }) => id)).toEqual(["c"])
+      const warnings = record.mock.calls.filter(([level]) => level === "warn").map(([, message]) => String(message))
+      expect(warnings).toEqual(["a", "b"].map(id => `[explorer] the node lists ${id} but does not have its transaction; it is not shown`))
+    })
+
+    it("leaves out what has no metadata, as it cannot be decoded", async () => {
+      stubHistory([info("b", 20, 15), info("a", 10, 14)])
+      jest
+        .spyOn(Connection.prototype, "getParsedTransaction")
+        .mockImplementation(async signature => (signature === "a" ? { ...createParsed(), meta: null } : createParsed()))
+      const found = await collect(inspector.activity(window, { targets: [Program] }))
+      expect(found.map(({ id }) => id)).toEqual(["b"])
+    })
+
+    it("asks for it again while it follows, and yields it once the node has it", async () => {
+      const now = Date.now(),
+        seconds = Math.floor(now / 1_000) - BlockTime,
+        missing = new Set(["late", "never"]),
+        record = jest.spyOn(Logger.prototype, "log")
+      stubHistory([info("b", 30, seconds), info("never", 20, seconds), info("late", 10, seconds)])
+      stubMissing(missing)
+      setTimeout(() => missing.delete("late"), 50)
+      const following = { from: new Date(now - 10_000), to: new Date(now + 200), follow: true },
+        found = await collect(inspector.activity(following, { targets: [Program], pollIntervalMs: 10, arrivalGraceMs: 100 }))
+      expect(found.map(({ id }) => id)).toEqual(["b", "late"])
+      const warnings = record.mock.calls.filter(([level]) => level === "warn").map(([, message]) => String(message))
+      expect(warnings).toEqual([expect.stringContaining("the node lists never but does not have")])
+    })
+
+    it("fails when the node cannot be asked for one", async () => {
+      stubHistory([info("a", 10, 14)])
+      jest.spyOn(Connection.prototype, "getParsedTransaction").mockRejectedValue(new Error("node gone"))
+      await expect(collect(inspector.activity(window, { targets: [Program] }))).rejects.toThrow("node gone")
     })
 
     it("needs a target", async () => {

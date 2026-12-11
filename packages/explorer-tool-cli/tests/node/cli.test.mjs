@@ -304,6 +304,15 @@ describe("wex", () => {
     Assert.match(stderr, /name the network profile with -n <profile>/)
   })
 
+  it("exits 2 when --block names no block, rather than reading the first", async () => {
+    const blocks = ["--block", "--block=", "--no-block", "--block=-1", "--block=1.5", "--block=latest", "--block=1 --block=2"],
+      outcomes = await Promise.all(blocks.map(block => run(["staking", "validators", "-n", "stub-net", ...block.split(" ")])))
+    outcomes.forEach(({ status, stderr }, position) => {
+      Assert.equal(status, 2, blocks[position])
+      Assert.match(stderr, /--block must be a whole number of at least 0, got "/)
+    })
+  })
+
   it("exits 1 on a Solana pool before reading the profile's node", async () => {
     const networksFile = Path.join(Sandbox, "solana-networks.json")
     Fs.writeFileSync(

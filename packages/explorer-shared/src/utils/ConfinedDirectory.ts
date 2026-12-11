@@ -1,7 +1,8 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
-import { getValue } from "@wireio/shared"
+import { Either } from "@3fv/prelude-ts"
+import { identity } from "lodash"
 
 /**
  * A directory whose files are found without leaving it: a path leads to one
@@ -9,10 +10,15 @@ import { getValue } from "@wireio/shared"
  * The directory itself may be such a link.
  */
 export class ConfinedDirectory {
+  /** The directory, absolute: where a file is does not change with the process's working directory. */
+  readonly path: string
+
   /**
    * @param path - The directory.
    */
-  constructor(readonly path: string) {}
+  constructor(path: string) {
+    this.path = Path.resolve(path)
+  }
 
   /**
    * A file's path under the directory, in its shortest form.
@@ -47,13 +53,31 @@ export namespace ConfinedDirectory {
   /** The path segment that leads out of a directory. */
   export const ParentSegment = ".."
 
+  /** The codes of the errors that say nothing is at a path: no such name, or one under a file. */
+  export enum AbsenceCode {
+    ENOENT = "ENOENT",
+    ENOTDIR = "ENOTDIR"
+  }
+
   /**
    * What is at a path: a link itself, not what it leads to.
    *
    * @param path - The path.
    * @returns Its kind; `undefined` when nothing is there.
+   * @throws When what is there cannot be told.
    */
   export function statsOf(path: string): Fs.Stats {
-    return getValue(() => Fs.lstatSync(path), undefined)
+    return Either.try(() => Fs.lstatSync(path)).match({
+      Left: error => {
+        if (!isAbsence(error)) throw error
+        return undefined
+      },
+      Right: identity<Fs.Stats>
+    })
+  }
+
+  /** Whether an error says nothing is at a path. */
+  function isAbsence({ code }: NodeJS.ErrnoException): boolean {
+    return Object.values<string>(AbsenceCode).includes(code)
   }
 }

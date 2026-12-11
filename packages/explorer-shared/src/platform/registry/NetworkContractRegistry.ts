@@ -1,3 +1,4 @@
+import Assert from "node:assert"
 import Fs from "node:fs"
 
 import { retry } from "@wireio/cluster-tool"
@@ -48,8 +49,9 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
    * @param environment - Where endpoint variables are read (default `process.env`).
    * @param block - The block (default {@link NetworkContractRegistry.defaultBlock}).
    * @returns The registry.
-   * @throws When the RPC variable is unset, the node does not answer or reports
-   *   another chain, or the address book cannot be read.
+   * @throws When the block is not a block number, the RPC variable is unset, the
+   *   node does not answer or reports another chain, or the address book cannot
+   *   be read.
    */
   static async create(
     network: NetworkProfile.Named,
@@ -60,6 +62,10 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
       { rpc, chainId, addressBook, artifactsPath, labels } = profile.ethereum,
       endpoint = NetworkEndpoint.resolve(rpc, environment),
       node = NetworkContractRegistry.describeEthereumNode(network)
+    Assert.ok(
+      block == null || NetworkContractRegistry.isBlock(block),
+      `a block must be a whole number of at least ${NetworkContractRegistry.GenesisBlock}, got ${block}`
+    )
     await NetworkContractRegistry.assertChainId(endpoint, chainId, node)
     const book = NetworkContractRegistry.readAddressBook(addressBook, name),
       pinned = block ?? (await NetworkContractRegistry.defaultBlock(endpoint, chainId)),
@@ -93,6 +99,8 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
 export namespace NetworkContractRegistry {
   /** How many blocks below the latest a deployment is read by default, so that every node behind a load balancer has the block. */
   export const PinDepth = 3
+  /** A chain's first block. */
+  export const GenesisBlock = 0
   /** How long the chain id check waits for the node. */
   export const ChainIdTimeoutMs = 15_000
   /** The JSON-RPC method that reports the chain id. */
@@ -117,8 +125,20 @@ export namespace NetworkContractRegistry {
   }
 
   /**
+   * Whether a number names one block. A negative one does not: providers count
+   * it back from the latest, so it names another block with every new one.
+   *
+   * @param block - The number.
+   * @returns `true` for a whole number from {@link NetworkContractRegistry.GenesisBlock} up.
+   */
+  export function isBlock(block: number): boolean {
+    return Number.isSafeInteger(block) && block >= GenesisBlock
+  }
+
+  /**
    * The block a deployment is read at when none is named:
-   * {@link NetworkContractRegistry.PinDepth} below the node's latest.
+   * {@link NetworkContractRegistry.PinDepth} below the node's latest, or the
+   * first of a chain shorter than that.
    *
    * @param endpoint - The node's RPC URL.
    * @param chainId - Its chain id.
@@ -127,7 +147,7 @@ export namespace NetworkContractRegistry {
   export async function defaultBlock(endpoint: string, chainId: number): Promise<number> {
     const provider = new EthereumProvider(endpoint, { chainId })
     try {
-      return (await provider.getBlockNumber()) - PinDepth
+      return Math.max(GenesisBlock, (await provider.getBlockNumber()) - PinDepth)
     } finally {
       provider.destroy()
     }

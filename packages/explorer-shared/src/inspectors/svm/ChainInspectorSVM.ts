@@ -150,15 +150,18 @@ export class ChainInspectorSVM implements ChainInspector {
       newest = new Map<string, string>(),
       seen = new Set<string>()
     let read = (key: PublicKey) => this.signaturesInWindow(key, window, newest),
-      undated: ConfirmedSignatureInfo[] = []
+      pending: ConfirmedSignatureInfo[] = []
     while (!signal?.aborted) {
       const closed = TimeWindow.hasClosed(window, arrivalGraceMs),
-        infos = [...undated, ...(await Promise.all(keys.map(read))).flat()]
-      undated = []
+        infos = [...pending, ...(await Promise.all(keys.map(read))).flat()],
+        missing: ConfirmedSignatureInfo[] = [],
+        undated: ConfirmedSignatureInfo[] = []
       for (const info of ChainInspectorSVM.oldestFirst(infos, seen)) {
-        const transaction = await this.transaction(info.signature),
-          time = info.blockTime == null ? transaction.time : ChainInspectorSVM.blockTime(info.blockTime)
-        if (time == null) {
+        const transaction = await this.findTransaction(info.signature),
+          time = info.blockTime == null ? transaction?.time : ChainInspectorSVM.blockTime(info.blockTime)
+        if (transaction == null) {
+          missing.push(info)
+        } else if (time == null) {
           undated.push(info)
         } else {
           seen.add(info.signature)
@@ -166,11 +169,15 @@ export class ChainInspectorSVM implements ChainInspector {
         }
       }
       if (closed) {
+        missing.forEach(({ signature }) =>
+          log.warn(`[explorer] the node lists ${signature} but does not have its transaction; it is not shown`)
+        )
         undated.forEach(({ signature }) =>
           log.warn(`[explorer] the node does not know when ${signature} ran, so it may not be in the window; it is not shown`)
         )
         return
       }
+      pending = [...missing, ...undated]
       read = key => this.signaturesSince(key, window, newest)
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
         log.debug(`[explorer] Solana follow wait ended: ${error}`)
@@ -180,12 +187,18 @@ export class ChainInspectorSVM implements ChainInspector {
 
   /** @inheritDoc */
   async transaction(id: string): Promise<DecodedTransaction> {
+    const transaction = await this.findTransaction(id)
+    Assert.ok(transaction != null, `ChainInspectorSVM: no transaction ${id}`)
+    return transaction
+  }
+
+  /** A transaction, when the node has it: a node may list a signature before it does, or after it no longer does. */
+  private async findTransaction(id: string): Promise<DecodedTransaction> {
     const parsed = await this.connection.getParsedTransaction(id, {
       commitment: ChainInspectorSVM.Commitment,
       maxSupportedTransactionVersion: ChainInspectorSVM.MaxTransactionVersion
     })
-    Assert.ok(parsed?.meta != null, `ChainInspectorSVM: no transaction ${id}`)
-    return this.decode(id, parsed)
+    return parsed?.meta == null ? undefined : this.decode(id, parsed)
   }
 
   /**

@@ -66,7 +66,7 @@ describe("StakingValidatorsCommand", () => {
   it("reads the selection through the profile's staking inspector, closes it, and prints the table", async () => {
     const staking = createFakeStakingInspector([Validator]),
       { context, written, createNetworkRegistry, createStakingInspector } = createTestContext(createFakeInspector(), undefined, undefined, staking),
-      options = toStakingValidatorsCommandOptions({ network: TestNetworkName, block: 777, state: [StakingValidatorStage.active] }, false, environment)
+      options = toStakingValidatorsCommandOptions({ network: TestNetworkName, block: "777", state: [StakingValidatorStage.active] }, false, environment)
     await runStakingValidators(context, options)
     expect(createNetworkRegistry).toHaveBeenCalledWith(options.view.network, environment, 777)
     expect(createStakingInspector).toHaveBeenCalledWith(ChainKind.EVM, expect.objectContaining({ network: options.view.network }), {

@@ -102,6 +102,36 @@ describe("StagedDirectory", () => {
     expect(Fs.readdirSync(path)).toEqual([])
   })
 
+  it("writes no file once they are discarded", () => {
+    const directory = staged({ "a.json": "1" })
+    directory.discard()
+    expect(() => directory.write("b.json", "1")).toThrow(`b.json was written to ${path} after its run ended`)
+    expect(Fs.readdirSync(path)).toEqual([])
+    const unused = new StagedDirectory(path)
+    unused.discard()
+    expect(() => unused.write("a.json", "1")).toThrow("after its run ended")
+    expect(Fs.readdirSync(path)).toEqual([])
+  })
+
+  it("puts its files in the directory a relative path named when it was made", async () => {
+    const workingPath = process.cwd(),
+      elsewherePath = Path.join(rootPath, "elsewhere")
+    Fs.mkdirSync(elsewherePath)
+    try {
+      process.chdir(rootPath)
+      const directory = new StagedDirectory("out")
+      expect(directory.path).toBe(path)
+      process.chdir(elsewherePath)
+      directory.write("a.json", "1")
+      await directory.publish(noFiles)
+      directory.discard()
+    } finally {
+      process.chdir(workingPath)
+    }
+    expect(Fs.readdirSync(elsewherePath)).toEqual([])
+    expect(list()).toEqual(["a.json"])
+  })
+
   it("removes the files a killed run left, but no running one's, nor another host's", () => {
     const { pid } = spawnSync(process.execPath, ["--version"]),
       names = {

@@ -260,9 +260,10 @@ network profile rather than a cluster directory.
   profile, then reads the address book through the same discovery as a cluster: each
   proxy matched to its implementation artifact, labels and interfaces registered.
   It is a `PinnedContractRegistry`: as of one `block` (`create(network, environment, block)`,
-  by default `PinDepth` below the latest), at which each proxy is matched to the
-  implementation it had and from which every staking view and capture reads. State the node
-  does not keep there is an error, not a guess at the version.
+  a whole number from 0 up; by default `PinDepth` below the latest, or 0 on a chain shorter
+  than that), at which each proxy is matched to the implementation it had and from which
+  every staking view and capture reads. State the node does not keep there is an error, not
+  a guess at the version.
 - **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
   ranges no wider than its learned limit (`blockRangeLimit`), which halves the span of
   each request the node refuses and holds for the scanner's life; a request the node did
@@ -286,7 +287,8 @@ network profile rather than a cluster directory.
   the run's own, then put in place all at once, under a lock (`DirectoryPublication`). The
   files replaced are kept aside, with a journal, until the last is in place, so a capture
   that fails leaves an earlier one there unchanged, and one that is killed has it put back by
-  the next (`recover`). One that succeeds removes the files of the capture it replaces, as
+  the next (`recover`). They stay kept aside until all are put back, so a disk that cannot be
+  read loses none. A capture that succeeds removes the files of the one it replaces, as
   listed in the manifest there once it holds the lock, that it did not write. No file is
   written, moved or removed through a symbolic link (`ConfinedDirectory`).
   `wex staking capture` is its command line.

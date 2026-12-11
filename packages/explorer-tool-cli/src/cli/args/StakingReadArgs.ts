@@ -1,10 +1,18 @@
 import { LiqEthReader, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
 import type { Argv } from "yargs"
 
+import { ExplorerUsageError } from "../exit/index.js"
+
+/** A block number, as `--block` takes it. */
+const BlockPattern = /^\d+$/
+
 /** Parsed flags of a command that reads a staking deployment at one block. */
 export interface StakingReadArgs {
-  /** `--block`: the block to read at (default a few below the latest). */
-  block?: number
+  /**
+   * `--block`: the block to read at (default a few below the latest), as it is
+   * written: yargs would read a number from none at all (`--block=`) as 0.
+   */
+  block?: string
   /** `--refresh`: rebuild the profile's event cache from the deploy block. */
   refresh?: boolean
   /** `--concurrency`: reads in flight at once. */
@@ -29,7 +37,7 @@ export interface StakingReadOptions {
  */
 export function applyStakingReadArgs(builder: Argv): Argv {
   return builder
-    .option("block", { type: "number", describe: `the block to read at (default ${NetworkContractRegistry.PinDepth} below the latest)` })
+    .option("block", { type: "string", describe: `the number of the block to read at (default ${NetworkContractRegistry.PinDepth} below the latest)` })
     .option("refresh", { type: "boolean", describe: "rebuild the profile's event cache from the deploy block" })
     .option("concurrency", { type: "number", describe: `reads in flight at once (default ${LiqEthReader.DefaultConcurrency})` })
 }
@@ -39,8 +47,18 @@ export function applyStakingReadArgs(builder: Argv): Argv {
  *
  * @param args - The parsed flags.
  * @returns The block, the reads in flight, and whether to refresh the cache.
+ * @throws {@link ExplorerUsageError} when `--block` is not a block number.
  */
 export function toStakingReadOptions(args: StakingReadArgs): StakingReadOptions {
   const { block, concurrency, refresh = false } = args
-  return { block, read: { concurrency }, refresh }
+  return { block: block == null ? undefined : toBlock(block), read: { concurrency }, refresh }
+}
+
+/** The block a `--block` flag names. */
+function toBlock(text: string): number {
+  const block = BlockPattern.test(text) ? Number(text) : Number.NaN
+  if (!NetworkContractRegistry.isBlock(block)) {
+    throw new ExplorerUsageError(`--block must be a whole number of at least ${NetworkContractRegistry.GenesisBlock}, got "${text}"`)
+  }
+  return block
 }

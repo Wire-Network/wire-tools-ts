@@ -41,7 +41,7 @@ export class DirectoryPublication {
 
   /** Whether a publication is under way, or was interrupted. */
   get unfinished(): boolean {
-    return Fs.existsSync(this.workPath)
+    return ConfinedDirectory.statsOf(this.workPath) != null
   }
 
   /**
@@ -83,12 +83,13 @@ export class DirectoryPublication {
    * Put back the files an unfinished publication moved aside, and remove those
    * it added. Nothing is changed when none is unfinished.
    *
-   * @throws When a file cannot be put back, or those kept aside cannot be
-   *   removed; another try continues where this one stopped.
+   * @throws When a file cannot be put back, or whether there is one cannot be
+   *   told, or those kept aside cannot be removed; another try continues where
+   *   this one stopped.
    */
   async restore(): Promise<void> {
     if (!this.unfinished) return
-    if (Fs.existsSync(this.journalFile)) {
+    if (ConfinedDirectory.statsOf(this.journalFile) != null) {
       const { movedAside, added } = this.readJournal()
       log.warn(`[explorer] ${this.directory.path}: putting back the files an unfinished run had replaced`)
       for (const file of added) await this.remove(file)
@@ -111,14 +112,14 @@ export class DirectoryPublication {
     return this.directory.locate(Path.join(DirectoryPublication.WorkSubpath, DirectoryPublication.JournalFilename))
   }
 
-  /** Where the files moved aside are. */
+  /** Where the files moved aside are, as messages name it. */
   private get previousPath(): string {
     return Path.join(this.workPath, DirectoryPublication.PreviousSubpath)
   }
 
-  /** Where one is, or would be. */
+  /** Where one of them is, or would be. */
   private previousFile(file: string): string {
-    return this.directory.locate(Path.join(this.previousPath, file))
+    return this.directory.locate(Path.join(DirectoryPublication.WorkSubpath, DirectoryPublication.PreviousSubpath, file))
   }
 
   /** The journal's content. */

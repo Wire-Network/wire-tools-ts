@@ -97,6 +97,35 @@ describe("NetworkContractRegistry", () => {
     expect(new Set(getCode.mock.calls.map(([, block]) => block))).toEqual(new Set([registry.block]))
   })
 
+  it.each([0, 2, NetworkContractRegistry.PinDepth])("is as of the first block when the latest is %i", async latest => {
+    stubChainId(ChainId)
+    const { getBlockNumber, getStorage } = stubEthereumNode()
+    getBlockNumber.mockResolvedValue(latest)
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(registry.block).toBe(NetworkContractRegistry.GenesisBlock)
+    expect(new Set(getStorage.mock.calls.map(([, , block]) => block))).toEqual(new Set([NetworkContractRegistry.GenesisBlock]))
+  })
+
+  it("is as of the first block when it is named", async () => {
+    stubChainId(ChainId)
+    const { getBlockNumber } = stubEthereumNode()
+    expect((await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }, 0)).block).toBe(0)
+    expect(getBlockNumber).not.toHaveBeenCalled()
+  })
+
+  it.each([-1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("refuses block %d before dialling anything", async block => {
+    const fetchSpy = jest.spyOn(globalThis, "fetch")
+    await expect(NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }, block)).rejects.toThrow(
+      `a block must be a whole number of at least 0, got ${block}`
+    )
+    expect(NetworkContractRegistry.isBlock(block)).toBe(false)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it("takes a whole number from the first block up as a block", () => {
+    expect([0, 1, Number.MAX_SAFE_INTEGER].every(NetworkContractRegistry.isBlock)).toBe(true)
+  })
+
   it("names its node by the profile and the endpoint's variable, never the URL", async () => {
     stubChainId(ChainId)
     stubEthereumNode()

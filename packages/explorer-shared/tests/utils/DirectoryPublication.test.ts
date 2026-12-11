@@ -58,6 +58,15 @@ describe("DirectoryPublication", () => {
     })
   }
 
+  /** Fail to look at one path, as a disk does that cannot read it. */
+  function failToLookAt(unreadable: string): jest.SpyInstance {
+    const { lstatSync } = Fs
+    return jest.spyOn(Fs, "lstatSync").mockImplementation(((file: string) => {
+      if (file === unreadable) throw Object.assign(new Error(`EIO: i/o error, lstat '${file}'`), { code: "EIO" })
+      return lstatSync(file)
+    }) as typeof Fs.lstatSync)
+  }
+
   /** What the directory holds before, the last file a manifest. */
   const Earlier = { "kept.json": "1", "dropped/deep.json": "1", "manifest.json": "1" },
     /** What is published over it. */
@@ -125,6 +134,46 @@ describe("DirectoryPublication", () => {
     jest.restoreAllMocks()
     await publication.restore()
     expect(contents()).toEqual(before)
+  })
+
+  it.each([
+    ["the publication", WorkSubpath],
+    ["its journal", Path.join(WorkSubpath, JournalFilename)],
+    ["a file it kept aside", Path.join(WorkSubpath, PreviousSubpath, "kept.json")],
+    ["a file it added", Path.join("new", "deep.json")]
+  ])("loses nothing when it cannot look at %s, and puts everything back once it can", async (_what, unreadable) => {
+    write(path, Earlier)
+    const before = contents()
+    failMovesAfter(5)
+    await expect(publish(Later)).rejects.toThrow("could not put back")
+    jest.restoreAllMocks()
+    const keptAside = { [Path.join(WorkSubpath, JournalFilename)]: expect.any(String), [Path.join(WorkSubpath, PreviousSubpath, "kept.json")]: "1" }
+    expect(contents()).toMatchObject(keptAside)
+
+    failToLookAt(Path.join(path, unreadable))
+    await expect(publication.restore()).rejects.toThrow("EIO")
+    expect(contents()).toMatchObject(keptAside)
+    jest.restoreAllMocks()
+    await publication.restore()
+    expect(contents()).toEqual(before)
+  })
+
+  it("puts back what it last replaced, in a directory under the working one given by its name", async () => {
+    const workingPath = process.cwd(),
+      [first, second] = ["1", "2"].map(content => ({ "a.json": content, "manifest.json": content }))
+    try {
+      process.chdir(rootPath)
+      publication = new DirectoryPublication(new ConfinedDirectory(Path.basename(path)))
+      write(path, { "a.json": "0", "manifest.json": "0" })
+      await publish(first, [])
+      await publish(second, [])
+      expect(contents()).toEqual(second)
+      failMovesAfter(0)
+      await expect(publish(first, [])).rejects.toThrow("could not put new files in")
+      expect(contents()).toEqual(second)
+    } finally {
+      process.chdir(workingPath)
+    }
   })
 
   it("puts a file back where an added directory of its name was", async () => {

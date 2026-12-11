@@ -17,7 +17,7 @@ import { DecodedEvent, type ContractState, type DecodedValue } from "../../model
 import type { PinnedContractRegistry } from "../../platform/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { OutputFormat, ExplorerRenderer } from "../../rendering/index.js"
-import { jsonUtils, mapConcurrent, StagedDirectory } from "../../utils/index.js"
+import { ConfinedDirectory, jsonUtils, mapConcurrent, StagedDirectory } from "../../utils/index.js"
 import { LiqEthCallPlan } from "./LiqEthCallPlan.js"
 import type { LiqEthContract } from "./LiqEthContract.js"
 import { LiqEthDeployment } from "./LiqEthDeployment.js"
@@ -232,7 +232,7 @@ export namespace LiqEthCapture {
     try {
       await directory.recover()
       const manifest = await capture(context, inspector, directory, options)
-      await directory.publish(() => capturedFiles(outputPath))
+      await directory.publish(() => capturedFiles(directory.path))
       return manifest
     } finally {
       directory.discard()
@@ -243,7 +243,7 @@ export namespace LiqEthCapture {
   /** The files of the capture in a directory, as its manifest lists them; none when it holds no capture's manifest. */
   function capturedFiles(outputPath: string): string[] {
     const file = Path.join(outputPath, ManifestFilename)
-    if (!Fs.existsSync(file)) return []
+    if (ConfinedDirectory.statsOf(file) == null) return []
     return Either.try(() => LiqEthCapturedFilesCodec.deserialize(Fs.readFileSync(file, "utf8")).files).match({
       Left: error => {
         log.warn(`[explorer] ${file} does not list a capture's files, so none is removed: ${error.message}`)

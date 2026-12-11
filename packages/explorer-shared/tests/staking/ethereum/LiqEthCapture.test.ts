@@ -25,6 +25,7 @@ import {
 } from "@wireio/explorer-shared"
 import type { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
+import { Deferred } from "@wireio/shared"
 import { ethers } from "ethers"
 
 import type { GetLogsFilter } from "../../events/eventFixtures.js"
@@ -361,6 +362,46 @@ describe("LiqEthCapture", () => {
       expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block, counts: { transactionErrors: 0 } })
     })
 
+    it("waits, when it fails, for the transactions it was reading, and writes none of them", async () => {
+      const earlier = await LiqEthCapture.run(context, outputPath),
+        { write } = StagedDirectory.prototype,
+        heldHash = `0x${"cd".repeat(32)}`,
+        decode = jest.mocked(fake.transaction).getMockImplementation(),
+        held = new Deferred<DecodedTransaction>(),
+        refused = new Deferred<void>(),
+        written: string[] = []
+      provider.send.mockImplementation(async (method: string, [filter]: [GetLogsFilter]) =>
+        method === EthereumLogScanner.GetLogsMethod && Number(filter.fromBlock) <= 500
+          ? [createRawLog(), { ...createRawLog(), transactionHash: heldHash, logIndex: "0x1" }]
+          : []
+      )
+      jest.mocked(fake.transaction).mockImplementation(id => (id === heldHash ? held.promise : decode(id)))
+      jest.spyOn(StagedDirectory.prototype, "write").mockImplementation(function (this: StagedDirectory, file, content) {
+        if (file.includes(Hash)) {
+          refused.resolve()
+          throw new Error("no space left on device")
+        }
+        write.call(this, file, content)
+        written.push(file)
+      })
+      let settled = false
+      const failing = LiqEthCapture.run({ ...contextAt(600), logs: new EthereumLogCache(Path.join(directory, "empty")) }, outputPath).finally(() => {
+          settled = true
+        }),
+        failure = expect(failing).rejects.toThrow("no space left on device")
+      await refused.promise
+      await new Promise(resolve => setImmediate(resolve))
+      expect(settled).toBe(false)
+      expect(fake.close).toHaveBeenCalledTimes(1)
+      held.resolve(await decode(heldHash))
+      await failure
+      expect(written).toContain(Path.join(LiqEthCapture.TransactionsSubpath, `${heldHash}.json`))
+      expect(fake.close).toHaveBeenCalledTimes(2)
+      expect(Fs.readdirSync(outputPath).filter(StagedDirectory.isReserved)).toEqual([])
+      expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
+    })
+
     it("leaves the earlier capture as it was when a file cannot be put in place", async () => {
       const earlier = await LiqEthCapture.run({ ...context, beacon: answering }, outputPath),
         contentsOf = () => files().map(file => [file, Fs.readFileSync(Path.join(outputPath, file), "utf8")]),
@@ -423,6 +464,19 @@ describe("LiqEthCapture", () => {
       expect(Fs.readdirSync(elsewherePath)).toEqual([`${Hash}.json`])
       expect(Fs.readFileSync(Path.join(elsewherePath, `${Hash}.json`), "utf8")).toBe("theirs")
       expect(Fs.readdirSync(outputPath)).toEqual([LiqEthCapture.TransactionsSubpath])
+    })
+
+    it("fails when it cannot tell whether there is one, leaving it as it was", async () => {
+      const earlier = await LiqEthCapture.run(context, outputPath),
+        { lstatSync } = Fs,
+        manifestFile = Path.join(outputPath, LiqEthCapture.ManifestFilename)
+      jest.spyOn(Fs, "lstatSync").mockImplementation(((file: string) => {
+        if (file === manifestFile) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" })
+        return lstatSync(file)
+      }) as typeof Fs.lstatSync)
+      await expect(LiqEthCapture.run(contextAt(400), outputPath)).rejects.toThrow("EIO")
+      expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
     })
 
     it("removes nothing a manifest that is not a capture's lists", async () => {

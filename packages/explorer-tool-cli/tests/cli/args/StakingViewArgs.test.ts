@@ -29,7 +29,7 @@ describe("StakingViewArgs", () => {
   })
 
   it("maps the flags to a view of the named profile, on Ethereum by default", () => {
-    const view = toStakingViewOptions({ network: TestNetworkName, block: 5, json: true }, false, environment)
+    const view = toStakingViewOptions({ network: TestNetworkName, block: "5", json: true }, false, environment)
     expect(view).toMatchObject({
       chain: ChainKind.EVM,
       block: 5,

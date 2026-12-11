@@ -14,7 +14,10 @@ describe("ConfinedDirectory", () => {
     directory = new ConfinedDirectory(path)
   })
 
-  afterEach(() => Fs.rmSync(rootPath, { recursive: true, force: true }))
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(rootPath, { recursive: true, force: true })
+  })
 
   it("locates a file, there or not, by its path under the directory or its absolute one", () => {
     const located = Path.join(path, "a", "b.json")
@@ -23,6 +26,20 @@ describe("ConfinedDirectory", () => {
       expect(directory.relative(file)).toBe(Path.join("a", "b.json"))
     })
     expect(directory.locate("..data/b.json")).toBe(Path.join(path, "..data", "b.json"))
+  })
+
+  it("is the same directory, given by a relative path, wherever the process goes", () => {
+    const workingPath = process.cwd()
+    try {
+      process.chdir(rootPath)
+      const relative = new ConfinedDirectory("out")
+      expect(relative.path).toBe(path)
+      process.chdir(path)
+      expect(relative.locate("a/b.json")).toBe(Path.join(path, "a", "b.json"))
+      expect(relative.relative(Path.join(path, "a", "b.json"))).toBe(Path.join("a", "b.json"))
+    } finally {
+      process.chdir(workingPath)
+    }
   })
 
   it("refuses a path that leads out of the directory, and the directory itself", () => {
@@ -58,5 +75,14 @@ describe("ConfinedDirectory", () => {
     expect(ConfinedDirectory.statsOf(Path.join(file, "deep"))).toBeUndefined()
     expect(ConfinedDirectory.statsOf(Path.join(path, "absent"))).toBeUndefined()
     expect(() => directory.locate("file/deep/b.json")).not.toThrow()
+  })
+
+  it.each(["EIO", "EACCES"])("fails with %s where what is at a path cannot be told", code => {
+    const failure = Object.assign(new Error(`${code}: could not look`), { code })
+    jest.spyOn(Fs, "lstatSync").mockImplementation(() => {
+      throw failure
+    })
+    expect(() => ConfinedDirectory.statsOf(path)).toThrow(failure)
+    expect(() => directory.locate("a/b.json")).toThrow(failure)
   })
 })

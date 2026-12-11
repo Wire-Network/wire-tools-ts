@@ -712,7 +712,7 @@ Every staking view takes:
 | `-n`, `--network` | The network profile (required) |
 | `--networks-file` | The profiles document (default `$WEX_NETWORKS_FILE`, else `~/.config/wex/networks.json`) |
 | `--chain` | The pool's chain: `EVM` (default). `SVM` exits 1: Solana staking is not supported yet |
-| `--block` | The block to read at (default 3 below the latest). The contracts' versions and the beacon records are those of that block; an Ethereum node that does not keep its state fails the command |
+| `--block` | The number of the block to read at, 0 or more (default 3 below the latest, or 0 on a chain shorter than that). The contracts' versions and the beacon records are those of that block; an Ethereum node that does not keep its state fails the command |
 | `--refresh` | Scan the profile's events again from `deployBlock` (the balance store is never cleared) |
 | `--concurrency` | Reads in flight at once (default 4) |
 | `--json` | Print JSON (bigints as decimal strings) |
@@ -903,6 +903,9 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
   without one when the window closes, is left out, with a warning.
 - **A Solana node may not know when a transaction ran.** It is then not shown in a history,
   whose window it may be outside, with a warning; `tx` shows its time as `unknown time`.
+- **A Solana node may list a transaction it does not have.** It is asked for again on each
+  poll. One the node still does not have when the window closes is left out, with a warning;
+  `tx` fails on it.
 - **Ethereum history traces every transaction** with `debug_traceTransaction`. anvil
   supports it; a node without it falls back to receipt logs for each transaction.
 - **Solana history keeps what the validator keeps.** A `solana-test-validator` started

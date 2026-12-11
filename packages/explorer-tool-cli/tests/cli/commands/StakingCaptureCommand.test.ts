@@ -74,7 +74,7 @@ describe("StakingCaptureCommand", () => {
 
   it("maps the flags to a run", () => {
     const options = toStakingCaptureCommandOptions(
-      { network: TestNetworkName, out: "relative/out", block: 777, concurrency: 2, json: true },
+      { network: TestNetworkName, out: "relative/out", block: "777", concurrency: 2, json: true },
       false,
       environment
     )
@@ -89,8 +89,9 @@ describe("StakingCaptureCommand", () => {
     expect(options.network.name).toBe(TestNetworkName)
   })
 
-  it("is a usage error without an output directory", () => {
+  it("is a usage error without an output directory, or with a block that is none", () => {
     expect(() => toStakingCaptureCommandOptions({ network: TestNetworkName }, false, environment)).toThrow("--out <dir>")
+    expect(() => toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: "-1" }, false, environment)).toThrow("--block must be")
   })
 
   it("captures through the profile's registry, beacon nodes and event cache, and prints what was written", async () => {
@@ -110,7 +111,7 @@ describe("StakingCaptureCommand", () => {
 
   it("resolves the profile's contracts at the block it captures", async () => {
     const { context, createNetworkRegistry } = createTestContext(createFakeInspector()),
-      options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: 777 }, false, environment)
+      options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: "777" }, false, environment)
     await runStakingCapture(context, options)
     expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, 777)
   })

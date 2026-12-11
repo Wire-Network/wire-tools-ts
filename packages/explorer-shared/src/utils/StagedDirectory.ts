@@ -1,3 +1,4 @@
+import Assert from "node:assert"
 import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
@@ -27,13 +28,19 @@ export class StagedDirectory {
   private readonly directory: ConfinedDirectory
   private readonly publication: DirectoryPublication
   private stagingPath: string
+  private discarded = false
 
   /**
    * @param path - The directory (created when the first file is written).
    */
-  constructor(readonly path: string) {
+  constructor(path: string) {
     this.directory = new ConfinedDirectory(path)
     this.publication = new DirectoryPublication(this.directory)
+  }
+
+  /** The directory, absolute. */
+  get path(): string {
+    return this.directory.path
   }
 
   /** The files written, as paths under the directory, in the order they were first written. */
@@ -46,9 +53,11 @@ export class StagedDirectory {
    *
    * @param file - Its path under the directory.
    * @param content - What it holds.
-   * @throws When the path leads out of the directory, itself or through a link.
+   * @throws When the path leads out of the directory, itself or through a link,
+   *   or the files have been discarded: nothing would remove this one.
    */
   write(file: string, content: string): void {
+    Assert.ok(!this.discarded, `${file} was written to ${this.path} after its run ended`)
     this.directory.locate(file)
     const name = this.directory.relative(file),
       stagedFile = Path.join(this.assertStagingPath(), name)
@@ -84,8 +93,9 @@ export class StagedDirectory {
     if (this.publication.unfinished) await this.locked(() => this.publication.restore())
   }
 
-  /** Remove the temporary directory, with any file not put in place. */
+  /** Remove the temporary directory, with any file not put in place. No other can be written. */
   discard(): void {
+    this.discarded = true
     if (this.stagingPath != null) Fs.rmSync(this.stagingPath, { recursive: true, force: true })
   }
 
