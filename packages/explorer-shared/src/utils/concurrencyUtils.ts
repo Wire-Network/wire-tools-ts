@@ -4,6 +4,10 @@ import { range } from "lodash"
 
 /** The fewest mappers {@link mapConcurrent} runs at once. */
 export const MinimumConcurrency = 1
+/** Reads in flight at once by default, where the node is one that may limit request rates (a public one). */
+export const DefaultConcurrency = 4
+/** No limit on the reads in flight, where the node is a cluster's own. */
+export const UnlimitedConcurrency = Number.MAX_SAFE_INTEGER
 
 /**
  * Map items through an async function, at most `concurrency` at once, starting

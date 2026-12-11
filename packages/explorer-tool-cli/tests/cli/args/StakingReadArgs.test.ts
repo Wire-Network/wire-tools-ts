@@ -1,4 +1,4 @@
-import { LiqEthReader, NetworkContractRegistry } from "@wireio/explorer-shared"
+import { DefaultConcurrency, NetworkContractRegistry } from "@wireio/explorer-shared"
 import { applyStakingReadArgs, ExplorerUsageError, toStakingReadOptions } from "@wireio/explorer-tool-cli"
 
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
@@ -10,7 +10,7 @@ describe("StakingReadArgs", () => {
     expect(options.get("block")).toMatchObject({ type: "string" })
     expect(options.get("block").describe).toContain(`${NetworkContractRegistry.PinDepth} below the latest`)
     expect(options.get("refresh")).toMatchObject({ type: "boolean" })
-    expect(options.get("concurrency").describe).toContain(`default ${LiqEthReader.DefaultConcurrency}`)
+    expect(options.get("concurrency").describe).toContain(`default ${DefaultConcurrency}`)
   })
 
   it("maps the flags to the read and the cache refresh", () => {

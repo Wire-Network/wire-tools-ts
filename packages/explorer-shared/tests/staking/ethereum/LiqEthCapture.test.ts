@@ -6,6 +6,7 @@ import {
   BeaconClient,
   BeaconUnavailableError,
   DecodedEvent,
+  DefaultConcurrency,
   DirectoryPublication,
   EthereumLogCache,
   EthereumLogScanner,
@@ -23,13 +24,14 @@ import {
   type NetworkProfile,
   type StateOptions
 } from "@wireio/explorer-shared"
-import type { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
+import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { Deferred } from "@wireio/shared"
 import { ethers } from "ethers"
 
 import type { GetLogsFilter } from "../../events/eventFixtures.js"
 import { FixedRegistry } from "../../platform/registry/registryFixtures.js"
+import { InFlightCounter } from "../../utils/InFlightCounter.js"
 import {
   contractAddress,
   createDeployment,
@@ -205,6 +207,20 @@ describe("LiqEthCapture", () => {
       { arguments: [ethers.getAddress(Deployer)], entry: { kind: "view", name: "ops", value: "1" } }
     ])
     expect(manifest.skippedCalls).toContain("KeyBondManager.retiredPubkeys/1")
+  })
+
+  it.each([
+    [undefined, DefaultConcurrency],
+    [1, 1],
+    [3, 3]
+  ])("reads a contract's views, at most %s at once", async (concurrency, peak) => {
+    const counter = new InFlightCounter(),
+      views = new ChainInspectorEVM({ endpoint: FixedRegistryEndpoint, interfaces: registry.interfaces })
+    jest.spyOn(ethers.JsonRpcProvider.prototype, "call").mockImplementation(counter.count(() => word(0n)))
+    Object.assign(fake, { state: jest.fn((address: string, options: StateOptions) => views.state(address, options)) })
+    await LiqEthCapture.run(context, outputPath, { concurrency })
+    views.close()
+    expect(counter.peak).toBe(peak)
   })
 
   it("reads the keys V1 took from the calls its upload events name", async () => {

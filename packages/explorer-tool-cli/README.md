@@ -750,7 +750,8 @@ the same machine removes. A directory inside `--out` that is a symbolic link is 
 | `beacon/*.json` | Genesis, spec, the finality checkpoints, the validators and balances at head and at finalized, and the pending deposits that are ours |
 
 - **Event cache.** Every staking view scans events once and keeps them under
-  `~/.cache/wex/<profile>/logs/` (`$XDG_CACHE_HOME/wex/…`). A later run scans only the
+  `~/.cache/wex/<profile>/<chain id>/logs/` (`$XDG_CACHE_HOME/wex/…`), so two networks
+  documents may give one profile name to different chains. A later run scans only the
   blocks after the last finalized block it kept; `--refresh` scans again from
   `deployBlock`. The cache is saved after each answered request, so an interrupted first
   scan continues where it stopped. The scanner halves its block range when the node
@@ -765,8 +766,8 @@ the same machine removes. A directory inside `--out` that is a symbolic link is 
   block read, by bytecode or, when a different build compiled it, by functions. A deployment
   on older versions, or read before an upgrade, is decoded with its own ABIs. Calls a version
   does not have are listed in the manifest as skipped.
-- **`--concurrency`** sets how many reads are in flight at once (default 4). Public nodes
-  limit request rates.
+- **`--concurrency`** sets how many reads are in flight at once (default 4), from the first
+  look at the contracts on. Public nodes limit request rates.
 
 ### `wex staking record` — keep each epoch's balances
 
@@ -783,7 +784,15 @@ Beacon nodes serve no state older than the newest finalized epoch's first slot: 
 404 or an error for any earlier one, or not at all. A validator's balance is therefore
 readable only for the 6.4 minutes its epoch is the finalized one. `wex staking record` keeps
 it in the profile's **balance store**,
-`~/.cache/wex/<profile>/balances/` (one JSON Lines file per 100,000 slots). Each run:
+`~/.cache/wex/<profile>/<chain id>/balances/` (one JSON Lines file per 100,000 slots).
+
+Earlier versions kept both caches one directory up, without the chain id. The first staking
+command moves the balances whose source the profile names (one of its beacon nodes, or its
+`yieldSnapshotsPath`), and warns of any it leaves in `~/.cache/wex/<profile>/balances/`:
+add their source to the profile to have them moved too. Events are scanned again, so
+`~/.cache/wex/<profile>/logs/` may be deleted.
+
+Each run:
 
 - stores every pool validator's balance at the newest finalized epoch's first slot, unless
   the store has it. That slot may have no block, and the epoch is read all the same;

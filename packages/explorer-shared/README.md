@@ -37,7 +37,7 @@ offers the same three reads:
 | Method | Ethereum | Solana | WIRE |
 |---|---|---|---|
 | `state(target, options)` | Calls every view function without arguments, or one call: `{ call: "balanceOf(0x…)" }` | Decodes every account the program owns (at most `limit` of each type), or one account | Reads every table in the contract's ABI, or one (`table`, `scope`) |
-| `activity(window, options)` | Scans the window's blocks; traces each transaction (`debug_traceTransaction`, `callTracer`) to find those that reach a target through an inner call or an event. `directOnly` skips the tracing | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
+| `activity(window, options)` | Scans the window's blocks; traces each transaction (`debug_traceTransaction`, `callTracer`) to find those that reach a target through an inner call or an event. `directOnly` finds only those sent straight to a target, and the one that deployed it; `skipTracing` also those a target emitted an event in | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
 | `transaction(id)` | Transaction, receipt and call trace; the fee includes a blob transaction's blob gas | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
 
 `activity` is an async iterable. When the window ends in the future (`follow`), it keeps

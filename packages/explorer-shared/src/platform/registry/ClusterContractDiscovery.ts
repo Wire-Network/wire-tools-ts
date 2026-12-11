@@ -23,6 +23,7 @@ import { match } from "ts-pattern"
 import { EthereumProvider } from "../../clients/index.js"
 import { AddressBook, ContractInterface, type AddressBookEntry } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
+import { mapConcurrent, UnlimitedConcurrency } from "../../utils/index.js"
 import { EthereumArtifactIndex } from "./EthereumArtifactIndex.js"
 
 const log = getLogger(__filename),
@@ -124,6 +125,8 @@ export namespace ClusterContractDiscovery {
      * read the block fails the discovery.
      */
     block?: number
+    /** The most addresses read at once (a whole number, at least 1; default all of them). */
+    concurrency?: number
   }
 
   /** A deploy's address book (`liqeth-addrs-<network>.json`): contract name → address. */
@@ -154,7 +157,7 @@ export namespace ClusterContractDiscovery {
    * @returns The contracts and implementation labels.
    */
   export async function discoverEthereum(addressBooks: EthereumAddressBook[], context: EthereumContext): Promise<ChainContracts> {
-    const { ethereumPath, endpoint, chainId, nodeAnswers, block } = context,
+    const { ethereumPath, endpoint, chainId, nodeAnswers, block, concurrency = UnlimitedConcurrency } = context,
       named = addressBooks.flatMap(addressBook => Object.entries(addressBook)),
       byAddress = groupBy(named, ([, address]) => address.toLowerCase()),
       artifacts = EthereumArtifactIndex.load(ethereumPath),
@@ -162,15 +165,13 @@ export namespace ClusterContractDiscovery {
         ? new EthereumProvider(endpoint, { chainId })
         : undefined
     try {
-      const contracts = await Promise.all(
-        Object.values(byAddress).map(entries =>
-          discoverEthereumAddress(
-            provider,
-            artifacts,
-            entries[0][1],
-            uniq(entries.map(([name]) => name)),
-            block
-          )
+      const contracts = await mapConcurrent(Object.values(byAddress), concurrency, entries =>
+        discoverEthereumAddress(
+          provider,
+          artifacts,
+          entries[0][1],
+          uniq(entries.map(([name]) => name)),
+          block
         )
       )
       return {

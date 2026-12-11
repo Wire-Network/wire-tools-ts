@@ -1,4 +1,4 @@
-import { LiqEthReader, MinimumConcurrency, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
+import { DefaultConcurrency, MinimumConcurrency, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
 import type { Argv } from "yargs"
 
 import { ExplorerUsageError } from "../exit/index.js"
@@ -40,7 +40,7 @@ export function applyStakingReadArgs(builder: Argv): Argv {
   return builder
     .option("block", { type: "string", describe: `the number of the block to read at (default ${NetworkContractRegistry.PinDepth} below the latest)` })
     .option("refresh", { type: "boolean", describe: "rebuild the profile's event cache from the deploy block" })
-    .option("concurrency", { type: "number", describe: `reads in flight at once (default ${LiqEthReader.DefaultConcurrency})` })
+    .option("concurrency", { type: "number", describe: `reads in flight at once (default ${DefaultConcurrency})` })
 }
 
 /**

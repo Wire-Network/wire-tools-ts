@@ -25,6 +25,8 @@ export interface StateOptions {
   limit?: number
   /** Ethereum: the block to read at (default the latest). */
   block?: number
+  /** Ethereum: the most view functions read at once (a whole number, at least 1; default all of them). */
+  concurrency?: number
 }
 
 /** What to show for {@link ChainInspector.activity}. */
@@ -35,8 +37,14 @@ export interface ActivityOptions {
    * (Ethereum, WIRE); Solana requires at least one.
    */
   targets?: string[]
-  /** Ethereum: match only a transaction's direct target and its event emitters, without tracing. */
+  /** Ethereum: match only the transactions sent straight to a target, and the one that deployed it. */
   directOnly?: boolean
+  /**
+   * Ethereum: match a transaction by where it was sent and by the contracts
+   * that emitted its events, without tracing the others to find those that
+   * reach a target through an inner call alone.
+   */
+  skipTracing?: boolean
   /** WIRE: include the implicit `sysio::onblock` transaction of every block. */
   includeOnblock?: boolean
   /** How often a following window polls for new blocks, in milliseconds. */

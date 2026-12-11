@@ -19,6 +19,7 @@ import {
   type StakingValidatorDetail
 } from "../../model/index.js"
 import { NetworkEndpoint } from "../../profiles/index.js"
+import { DefaultConcurrency } from "../../utils/index.js"
 import {
   StakingInspector,
   type StakingOperatorsOptions,
@@ -137,7 +138,7 @@ export class StakingInspectorEVM implements StakingInspector {
   /** {@inheritDoc StakingInspector.record} */
   async record(): Promise<StakingBalanceRecord.List> {
     const { block } = this.context.registry,
-      { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
+      { concurrency = DefaultConcurrency } = this.options,
       pinned = await EthereumProvider.awaitBlock(this.inspector.provider, block),
       deployment = LiqEthDeployment.create(this.context.registry)
     Assert.ok(
@@ -303,7 +304,7 @@ export class StakingInspectorEVM implements StakingInspector {
   private async readValidators(): Promise<StakingInspectorEVM.ValidatorsRead> {
     const { provider } = this.inspector,
       { block } = this.context.registry,
-      { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
+      { concurrency = DefaultConcurrency } = this.options,
       pinned = await EthereumProvider.awaitBlock(provider, block),
       finalized = await EthereumProvider.awaitBlock(provider, StakingInspectorEVM.FinalizedTag),
       deployment = LiqEthDeployment.create(this.context.registry)

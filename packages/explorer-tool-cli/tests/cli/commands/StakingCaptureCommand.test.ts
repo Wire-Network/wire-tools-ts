@@ -13,7 +13,7 @@ import {
   toStakingCaptureCommandOptions
 } from "@wireio/explorer-tool-cli"
 
-import { cachedLogsFile, createFakeInspector, createNetworksFile, createTestContext, TestNetworkName, writeCachedLogs } from "../../common/fixtures.js"
+import { cachedLogsFile, createFakeInspector, createNetworksFile, createTestContext, TestChainId, TestNetworkName, writeCachedLogs } from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
 /** A manifest the capture returns. */
@@ -101,26 +101,26 @@ describe("StakingCaptureCommand", () => {
     const { context, written, createNetworkRegistry, networkRegistry } = createTestContext(createFakeInspector()),
       options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: Path.join(directory, "out") }, false, environment)
     await runStakingCapture(context, options)
-    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, undefined)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, undefined, undefined)
     const [captureContext, outputPath, captureOptions] = run.mock.calls[0]
     expect(captureContext).toMatchObject({ network: options.network, registry: networkRegistry, environment })
     expect(captureContext.beacon.configured).toBe(true)
-    expect(captureContext.logs.path).toBe(Path.join(cachePath, "wex", TestNetworkName, EthereumLogCache.LogsSubpath))
+    expect(captureContext.logs.path).toBe(Path.join(cachePath, "wex", TestNetworkName, String(TestChainId), EthereumLogCache.LogsSubpath))
     expect(outputPath).toBe(Path.join(directory, "out"))
     expect(captureOptions).toEqual({ concurrency: undefined })
     expect(written).toHaveLength(1)
     expect(written[0]).toContain(`${TestNetworkName}  block 777`)
   })
 
-  it("resolves the profile's contracts at the block it captures", async () => {
+  it("resolves the profile's contracts at the block it captures, reading as many at once as it captures with", async () => {
     const { context, createNetworkRegistry } = createTestContext(createFakeInspector()),
-      options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: "777" }, false, environment)
+      options = toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: "777", concurrency: 1 }, false, environment)
     await runStakingCapture(context, options)
-    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, 777)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(options.network, environment, 777, 1)
   })
 
   it("clears the profile's event cache first with --refresh", async () => {
-    const logsPath = Path.join(cachePath, "wex", TestNetworkName, EthereumLogCache.LogsSubpath),
+    const logsPath = Path.join(cachePath, "wex", TestNetworkName, String(TestChainId), EthereumLogCache.LogsSubpath),
       cache = writeCachedLogs(logsPath),
       { context } = createTestContext(createFakeInspector())
     await runStakingCapture(

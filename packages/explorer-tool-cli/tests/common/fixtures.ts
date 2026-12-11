@@ -365,7 +365,7 @@ export function createTestContext(
     createInspector = jest.fn((_chain: ChainKind, _context: ChainInspector.Context) => inspector),
     createRegistry = jest.fn(async (_clusterPath: string) => registry),
     createNetworkRegistry = jest.fn(
-      async (_network: NetworkProfile.Named, _environment: NodeJS.ProcessEnv, _block?: number) => networkRegistry
+      async (_network: NetworkProfile.Named, _environment: NodeJS.ProcessEnv, _block?: number, _concurrency?: number) => networkRegistry
     ),
     createStakingInspector = jest.fn(
       (_chain: ChainKind, _context: StakingInspector.Context, _options: StakingInspector.ReadOptions) => stakingInspector
@@ -401,9 +401,10 @@ export interface NetworksFileFixture {
  * A temporary network profiles document holding one profile, `test-net`,
  * whose addresses and artifacts live beside it.
  *
+ * @param chainId - The chain the profile's network is on.
  * @returns The document's file and its directory.
  */
-export function createNetworksFile(): NetworksFileFixture {
+export function createNetworksFile(chainId = TestChainId): NetworksFileFixture {
   const directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-networks-")),
     file = Path.join(directory, "networks.json")
   Fs.writeFileSync(
@@ -412,7 +413,7 @@ export function createNetworksFile(): NetworksFileFixture {
       networks: {
         [TestNetworkName]: {
           ethereum: {
-            chainId: 560_048,
+            chainId,
             rpc: { url: "https://rpc.example/key/secret" },
             beacon: [{ url: "https://beacon.example" }],
             addressBook: "./book.json",
@@ -428,6 +429,9 @@ export function createNetworksFile(): NetworksFileFixture {
 
 /** The one profile {@link createNetworksFile} writes. */
 export const TestNetworkName = "test-net"
+
+/** The chain {@link TestNetworkName}'s network is on, unless a test names another. */
+export const TestChainId = 560_048
 
 /** A temporary directory holding `files` (name → JSON content). */
 export function createInterfaceDirectory(files: Record<string, unknown>): string {

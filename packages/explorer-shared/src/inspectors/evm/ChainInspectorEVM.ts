@@ -30,6 +30,7 @@ import {
   type StateEntry
 } from "../../model/index.js"
 import { TimeWindow } from "../../time/index.js"
+import { mapConcurrent, UnlimitedConcurrency } from "../../utils/index.js"
 import {
   ChainInspector,
   type ActivityOptions,
@@ -79,7 +80,7 @@ export class ChainInspectorEVM implements ChainInspector {
       contractInterface != null,
       `ChainInspectorEVM: no ABI for ${target} — give one with --abi`
     )
-    const { block = await this.provider.getBlockNumber() } = options,
+    const { block = await this.provider.getBlockNumber(), concurrency = UnlimitedConcurrency } = options,
       fragments =
         options.call != null
           ? [ChainInspectorEVM.assertFunction(contractInterface, options.call)]
@@ -91,10 +92,8 @@ export class ChainInspectorEVM implements ChainInspector {
               ChainInspectorEVM.parseCall(options.call).arguments
             )
           : [],
-      entries = await Promise.all(
-        fragments.map(fragment =>
-          this.readView(contractInterface, target, fragment, callArguments, block)
-        )
+      entries = await mapConcurrent(fragments, concurrency, fragment =>
+        this.readView(contractInterface, target, fragment, callArguments, block)
       )
     return this.interfaces.addressBook.labelState({
       chain: ChainKind.EVM,
@@ -136,7 +135,6 @@ export class ChainInspectorEVM implements ChainInspector {
   ): AsyncIterable<DecodedTransaction> {
     const {
         targets = [],
-        directOnly = false,
         pollIntervalMs = ChainInspector.DefaultPollIntervalMs,
         arrivalGraceMs = ChainInspectorEVM.ArrivalGraceMs,
         signal
@@ -153,7 +151,7 @@ export class ChainInspectorEVM implements ChainInspector {
         if (time < window.from) continue
         for (const transaction of block.prefetchedTransactions) {
           const receipt = await EthereumProvider.awaitReceipt(this.provider, transaction.hash),
-            touching = await this.touching({ transaction, receipt, block }, targetKeys, directOnly)
+            touching = await this.touching({ transaction, receipt, block }, targetKeys, options)
           if (touching != null) yield this.decode(await this.withTrace(touching))
         }
       }
@@ -183,13 +181,14 @@ export class ChainInspectorEVM implements ChainInspector {
     return this.decodeInput(transaction.to, transaction.data).call
   }
 
-  /** The transaction, its receipt and its block. */
+  /**
+   * The transaction, its receipt and its block: one request at a time, so a
+   * caller that limits the transactions it reads at once limits its requests.
+   */
   private async fetch(hash: string): Promise<ChainInspectorEVM.FetchedTransaction> {
-    const [transaction, receipt] = await Promise.all([
-      this.provider.getTransaction(hash),
-      this.provider.getTransactionReceipt(hash)
-    ])
+    const transaction = await this.provider.getTransaction(hash)
     Assert.ok(transaction != null, `ChainInspectorEVM: no transaction ${hash}`)
+    const receipt = await this.provider.getTransactionReceipt(hash)
     Assert.ok(receipt != null, `ChainInspectorEVM: transaction ${hash} is not mined`)
     return { transaction, receipt, block: await EthereumProvider.awaitBlock(this.provider, receipt.blockNumber) }
   }
@@ -230,16 +229,14 @@ export class ChainInspectorEVM implements ChainInspector {
   private async touching(
     fetched: ChainInspectorEVM.FetchedTransaction,
     targetKeys: ReadonlySet<string>,
-    directOnly: boolean
+    { directOnly = false, skipTracing = false }: ActivityOptions
   ): Promise<ChainInspectorEVM.FetchedTransaction> {
-    if (targetKeys.size === 0) return fetched
     const { transaction, receipt } = fetched,
-      direct = [
-        transaction.to,
-        receipt.contractAddress,
-        ...receipt.logs.map(entry => entry.address)
-      ].some(address => address != null && targetKeys.has(address.toLowerCase()))
-    if (direct || directOnly) return direct ? fetched : undefined
+      isTarget = (address: string) => address != null && targetKeys.has(address.toLowerCase())
+    if (targetKeys.size === 0 || isTarget(transaction.to) || isTarget(receipt.contractAddress)) return fetched
+    if (directOnly) return undefined
+    if (receipt.logs.some(entry => isTarget(entry.address))) return fetched
+    if (skipTracing) return undefined
     const traced = await this.withTrace(fetched)
     return ChainInspectorEVM.frameAddresses(traced.frame).some(address => targetKeys.has(address))
       ? traced

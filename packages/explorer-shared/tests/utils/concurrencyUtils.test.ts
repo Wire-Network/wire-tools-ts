@@ -1,4 +1,7 @@
-import { mapConcurrent, MinimumConcurrency } from "@wireio/explorer-shared"
+import { DefaultConcurrency, mapConcurrent, MinimumConcurrency, UnlimitedConcurrency } from "@wireio/explorer-shared"
+import { range } from "lodash"
+
+import { InFlightCounter } from "./InFlightCounter.js"
 
 /** A promise resolved after `turns` turns of the event loop. */
 function after<T>(turns: number, value: T): Promise<T> {
@@ -21,6 +24,16 @@ describe("mapConcurrent", () => {
     expect(started).toEqual([0, 1, 2, 3, 4])
     expect(most).toBe(2)
     expect(results).toEqual([50, 10, 40, 20, 30])
+  })
+
+  it.each([
+    [MinimumConcurrency, 1],
+    [DefaultConcurrency, 4],
+    [UnlimitedConcurrency, 20]
+  ])("keeps at most %i of twenty in flight", async (concurrency, peak) => {
+    const counter = new InFlightCounter()
+    await mapConcurrent(range(20), concurrency, counter.count(String))
+    expect(counter.peak).toBe(peak)
   })
 
   it("maps an empty list, and fewer items than may be in flight", async () => {

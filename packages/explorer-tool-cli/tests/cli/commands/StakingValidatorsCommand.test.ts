@@ -68,7 +68,7 @@ describe("StakingValidatorsCommand", () => {
       { context, written, createNetworkRegistry, createStakingInspector } = createTestContext(createFakeInspector(), undefined, undefined, staking),
       options = toStakingValidatorsCommandOptions({ network: TestNetworkName, block: "777", state: [StakingValidatorStage.active] }, false, environment)
     await runStakingValidators(context, options)
-    expect(createNetworkRegistry).toHaveBeenCalledWith(options.view.network, environment, 777)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(options.view.network, environment, 777, undefined)
     expect(createStakingInspector).toHaveBeenCalledWith(ChainKind.EVM, expect.objectContaining({ network: options.view.network }), {
       concurrency: undefined
     })

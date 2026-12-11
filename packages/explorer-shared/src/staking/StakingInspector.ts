@@ -164,7 +164,7 @@ export namespace StakingInspector {
 
   /** How a staking inspector reads. */
   export interface ReadOptions {
-    /** Calls in flight at once (a whole number, at least 1; default {@link LiqEthReader.DefaultConcurrency}). */
+    /** Calls in flight at once (a whole number, at least 1; default {@link DefaultConcurrency}). */
     concurrency?: number
   }
 

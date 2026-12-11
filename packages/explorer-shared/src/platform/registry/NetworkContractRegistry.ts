@@ -13,6 +13,7 @@ import { EthereumProvider, HttpError, type EthereumRetryOptions } from "../../cl
 import { InterfaceResolver } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
+import { DefaultConcurrency } from "../../utils/index.js"
 import { ClusterContractDiscovery } from "./ClusterContractDiscovery.js"
 import { ContractRegistry, type PinnedContractRegistry } from "./ContractRegistry.js"
 
@@ -48,6 +49,7 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
    * @param network - The profile (paths absolute, as {@link NetworkProfiles.assert} returns it).
    * @param environment - Where endpoint variables are read (default `process.env`).
    * @param block - The block (default {@link NetworkContractRegistry.defaultBlock}).
+   * @param concurrency - The most addresses read at once (a whole number, at least 1).
    * @returns The registry.
    * @throws When the block is not a block number, the RPC variable is unset, the
    *   node does not answer or reports another chain, or the address book cannot
@@ -56,7 +58,8 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
   static async create(
     network: NetworkProfile.Named,
     environment: NodeJS.ProcessEnv = process.env,
-    block?: number
+    block?: number,
+    concurrency = DefaultConcurrency
   ): Promise<NetworkContractRegistry> {
     const { name, profile } = network,
       { rpc, chainId, addressBook, artifactsPath, labels } = profile.ethereum,
@@ -71,7 +74,7 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
       pinned = block ?? (await NetworkContractRegistry.defaultBlock(endpoint, chainId)),
       discovered = await ClusterContractDiscovery.discoverEthereum(
         [book],
-        { ethereumPath: artifactsPath, endpoint, nodeAnswers: true, chainId, block: pinned }
+        { ethereumPath: artifactsPath, endpoint, nodeAnswers: true, chainId, block: pinned, concurrency }
       ),
       interfaces = ContractRegistry.register(new InterfaceResolver(), discovered)
     Object.entries(labels).forEach(([address, label]) => interfaces.addressBook.setDefault(ChainKind.EVM, address, label))

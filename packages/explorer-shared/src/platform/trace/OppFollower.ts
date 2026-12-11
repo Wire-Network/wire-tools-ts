@@ -397,7 +397,7 @@ export namespace OppFollower {
     return { depth, envelope, deliveries, dispatches }
   }
 
-  /** The receiving contract's transactions in the window, enriched. */
+  /** The transactions in the window sent to the receiving contract, or (a delivery another contract passed on) that it emitted an event in, enriched. */
   async function readDeliveryCandidates(
     registry: ClusterContractRegistry,
     route: OppDeliveryRoute,
@@ -411,7 +411,7 @@ export namespace OppFollower {
     })
     try {
       const found = await collectAsyncIterable(
-        inspector.activity(window, { targets: [address], directOnly: true, signal: context.signal })
+        inspector.activity(window, { targets: [address], skipTracing: true, signal: context.signal })
       )
       return found.map(transaction => OppEnricher.enrich(transaction))
     } finally {

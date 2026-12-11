@@ -2,6 +2,7 @@ import { getLogger, getStdoutLogger, StdoutAppender } from "@wireio/cluster-tool
 import Path from "node:path"
 
 import {
+  BeaconBalanceReading,
   BeaconBalanceStore,
   BeaconClient,
   ChainInspector,
@@ -17,7 +18,7 @@ import type { ChainKind } from "@wireio/opp-typescript-models"
 import { defaults } from "lodash"
 import { match, P } from "ts-pattern"
 
-import type { StakingViewOptions } from "../args/index.js"
+import type { StakingReadOptions, StakingViewOptions } from "../args/index.js"
 import { ExplorerExitCode, ExplorerUsageError } from "../exit/index.js"
 
 const log = getLogger(__filename)
@@ -135,14 +136,16 @@ export class ExplorerContext {
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables are read.
    * @param block - The block its contracts are read at (default {@link NetworkContractRegistry.defaultBlock}).
+   * @param concurrency - The most of them read at once (default as {@link NetworkContractRegistry.create}).
    * @returns Its contracts, with their interfaces and endpoint.
    */
   createNetworkRegistry(
     network: NetworkProfile.Named,
     environment: NodeJS.ProcessEnv,
-    block?: number
+    block?: number,
+    concurrency?: number
   ): Promise<NetworkContractRegistry> {
-    return this.config.createNetworkRegistry(network, environment, block)
+    return this.config.createNetworkRegistry(network, environment, block, concurrency)
   }
 
   /**
@@ -151,22 +154,35 @@ export class ExplorerContext {
    * cleared: the beacon states it holds cannot be read again).
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables and the cache directory's base are read.
-   * @param refresh - Whether to rebuild the event cache from the deploy block.
-   * @param block - The block the deployment is read at (default {@link NetworkContractRegistry.defaultBlock}).
+   * @param options - The block the deployment is read at (default {@link NetworkContractRegistry.defaultBlock}),
+   *   the reads in flight, and whether to rebuild the event cache from the deploy block.
    * @returns The staking context.
    */
   async createStakingContext(
     network: NetworkProfile.Named,
     environment: NodeJS.ProcessEnv,
-    refresh: boolean,
-    block?: number
+    options: StakingReadOptions
   ): Promise<StakingInspector.Context> {
-    const registry = await this.createNetworkRegistry(network, environment, block),
-      cachePath = ExplorerPaths.profileCachePath(network.name, { environment }),
-      logs = new EthereumLogCache(Path.join(cachePath, EthereumLogCache.LogsSubpath)),
-      balances = new BeaconBalanceStore(Path.join(cachePath, BeaconBalanceStore.BalancesSubpath))
+    const { block, read, refresh } = options,
+      registry = await this.createNetworkRegistry(network, environment, block, read.concurrency),
+      logs = new EthereumLogCache(Path.join(ExplorerPaths.networkCachePath(network, { environment }), EthereumLogCache.LogsSubpath)),
+      balances = await this.openBalances(network, environment)
     if (refresh) await logs.clear()
     return { network, registry, beacon: BeaconClient.create(network.profile.ethereum.beacon, { environment }), logs, balances }
+  }
+
+  /**
+   * A network's balance store, with the profile's balances from when the cache
+   * directory did not name the chain: those whose source the profile names.
+   */
+  private async openBalances(network: NetworkProfile.Named, environment: NodeJS.ProcessEnv): Promise<BeaconBalanceStore> {
+    const { ethereum } = network.profile,
+      [balances, earlier] = [
+        ExplorerPaths.networkCachePath(network, { environment }),
+        ExplorerPaths.profileCachePath(network.name, { environment })
+      ].map(path => new BeaconBalanceStore(Path.join(path, BeaconBalanceStore.BalancesSubpath)))
+    await balances.adopt(earlier, reading => BeaconBalanceReading.isFromProfile(reading, ethereum))
+    return balances
   }
 
   /**
@@ -196,7 +212,7 @@ export class ExplorerContext {
     StakingInspector.assertSupported(view.chain)
     const inspector = this.createStakingInspector(
       view.chain,
-      await this.createStakingContext(view.network, view.environment, view.refresh, view.block),
+      await this.createStakingContext(view.network, view.environment, view),
       view.read
     )
     try {

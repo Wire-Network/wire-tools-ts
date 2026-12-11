@@ -3,6 +3,8 @@ import Path from "node:path"
 
 import { defaults } from "lodash"
 
+import type { NetworkProfile } from "./NetworkProfile.js"
+
 /** Environment inputs of path resolution (injectable for tests). */
 export interface ExplorerPathsOptions {
   /** Environment variables (default `process.env`). */
@@ -78,7 +80,9 @@ export namespace ExplorerPaths {
   }
 
   /**
-   * A network profile's cache directory: `<cache>/<profile name>`.
+   * The directory of everything cached under a network profile's name:
+   * `<cache>/<profile name>`. What is read from a chain goes in
+   * {@link networkCachePath}.
    *
    * @param profileName - The profile's name.
    * @param options - Environment / home overrides.
@@ -86,6 +90,19 @@ export namespace ExplorerPaths {
    */
   export function profileCachePath(profileName: string, options: ExplorerPathsOptions = {}): string {
     return Path.join(cachePath(options), profileName)
+  }
+
+  /**
+   * A network's cache directory: `<cache>/<profile name>/<chain id>`. Two
+   * profiles documents may give one name to networks of different chains, whose
+   * logs and balances must not be taken for each other's.
+   *
+   * @param network - The profile.
+   * @param options - Environment / home overrides.
+   * @returns The directory.
+   */
+  export function networkCachePath(network: NetworkProfile.Named, options: ExplorerPathsOptions = {}): string {
+    return Path.join(profileCachePath(network.name, options), String(network.profile.ethereum.chainId))
   }
 
   /**

@@ -187,7 +187,7 @@ describe("OppFollower", () => {
       })
       expect(ethereum.activity).toHaveBeenCalledWith(OppFollower.deliveryWindow(new Date(EpochTimestampMs), Now), {
         targets: ["0x01"],
-        directOnly: true,
+        skipTracing: true,
         signal: undefined
       })
       expect(ethereum.close).toHaveBeenCalled()

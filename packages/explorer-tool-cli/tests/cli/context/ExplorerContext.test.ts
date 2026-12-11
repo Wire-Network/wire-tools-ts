@@ -9,7 +9,8 @@ import {
   EthereumLogCache,
   InterfaceResolver,
   NetworkContractRegistry,
-  StakingInspector
+  StakingInspector,
+  type BeaconBalanceReading
 } from "@wireio/explorer-shared"
 import {
   createExplorerContextDefaultOptions,
@@ -27,6 +28,7 @@ import {
   createFakeStakingInspector,
   createNetworksFile,
   createTestContext,
+  TestChainId,
   TestNetworkName,
   writeCachedLogs
 } from "../../common/fixtures.js"
@@ -57,8 +59,8 @@ describe("ExplorerContext", () => {
     const { context, createNetworkRegistry, networkRegistry } = createTestContext(createFakeInspector()),
       network = { name: "test-net", profile: { ethereum: { chainId: 1, rpc: { url: "https://rpc.example" }, beacon: [], addressBook: "/book.json", deployBlock: 0, labels: {} } } },
       environment = { WEX_TEST: "1" }
-    await expect(context.createNetworkRegistry(network, environment, 7)).resolves.toBe(networkRegistry)
-    expect(createNetworkRegistry).toHaveBeenCalledWith(network, environment, 7)
+    await expect(context.createNetworkRegistry(network, environment, 7, 2)).resolves.toBe(networkRegistry)
+    expect(createNetworkRegistry).toHaveBeenCalledWith(network, environment, 7, 2)
   })
 
   it("reads a cluster through its registry factory", async () => {
@@ -127,20 +129,37 @@ describe("ExplorerContext", () => {
     })
     afterEach(() => Fs.rmSync(directory, { recursive: true, force: true }))
 
-    /** The profile's event cache directory under the test's cache home. */
-    function logsPath(): string {
-      return Path.join(directory, "wex", TestNetworkName, EthereumLogCache.LogsSubpath)
+    /** The event cache directory of the profile's network, under the test's cache home. */
+    function logsPath(chainId = TestChainId): string {
+      return Path.join(directory, "wex", TestNetworkName, String(chainId), EthereumLogCache.LogsSubpath)
     }
 
-    /** The profile's balance store directory under the test's cache home. */
-    function balancesPath(): string {
-      return Path.join(directory, "wex", TestNetworkName, BeaconBalanceStore.BalancesSubpath)
+    /** The balance store directory of the profile's network, under the test's cache home. */
+    function balancesPath(chainId = TestChainId): string {
+      return Path.join(directory, "wex", TestNetworkName, String(chainId), BeaconBalanceStore.BalancesSubpath)
+    }
+
+    /** The profile's balance store from when its directory did not name the chain. */
+    function createEarlierStore(): BeaconBalanceStore {
+      return new BeaconBalanceStore(Path.join(directory, "wex", TestNetworkName, BeaconBalanceStore.BalancesSubpath))
+    }
+
+    /** A reading of validator 17 at slot 256 (the gwei `balance`) from a beacon node. */
+    function createReading(balance: string, from = "beacon.example"): BeaconBalanceReading {
+      return { slot: 256, source: BeaconBalanceSource.beacon, from, storedAt: "2026-12-08T20:00:00.000Z", balances: { "17": balance } }
+    }
+
+    /** The staking context of the test's profile, as `networksFile` (default the test's own) has it. */
+    function openStaking(networksFile = file, refresh = false): Promise<StakingInspector.Context> {
+      const networkEnvironment = { ...environment, WEX_NETWORKS_FILE: networksFile },
+        view = toStakingViewOptions({ network: TestNetworkName, refresh }, false, networkEnvironment)
+      return createTestContext(createFakeInspector()).context.createStakingContext(view.network, networkEnvironment, view)
     }
 
     it("reads a profile's registry, its beacon nodes, its event cache and its balance store", async () => {
       const { context, networkRegistry } = createTestContext(createFakeInspector()),
         view = toStakingViewOptions({ network: TestNetworkName }, false, environment),
-        staking = await context.createStakingContext(view.network, environment, false)
+        staking = await context.createStakingContext(view.network, environment, view)
       expect(staking).toMatchObject({ network: view.network, registry: networkRegistry })
       expect(staking.beacon.configured).toBe(true)
       expect(staking.logs.path).toBe(logsPath())
@@ -149,15 +168,48 @@ describe("ExplorerContext", () => {
 
     it("clears the profile's event cache when asked to refresh, and never its balance store", async () => {
       const cache = writeCachedLogs(logsPath()),
-        { context } = createTestContext(createFakeInspector()),
-        view = toStakingViewOptions({ network: TestNetworkName }, false, environment),
-        { balances } = await context.createStakingContext(view.network, environment, false)
+        { balances } = await openStaking()
       await balances.store({ slot: 7, source: BeaconBalanceSource.beacon, from: "beacon.example", storedAt: "2026-12-08T20:00:00.000Z", balances: { "1": "32" } })
       expect(cache.readState()).not.toEqual({ addresses: {} })
-      await context.createStakingContext(view.network, environment, true)
+      await openStaking(file, true)
       expect(cache.readState()).toEqual({ addresses: {} })
       expect(Fs.existsSync(cachedLogsFile(logsPath()))).toBe(false)
       expect(new BeaconBalanceStore(balancesPath()).balancesAt(7).get("1")).toBe(32n)
+    })
+
+    it("keeps the logs and balances of one profile name apart on two chains, through a refresh too", async () => {
+      const other = createNetworksFile(1)
+      try {
+        const cache = writeCachedLogs(logsPath(1)),
+          onMainnet = await openStaking(other.file)
+        await onMainnet.balances.store(createReading("32000000017"))
+        const onHoodi = await openStaking(file, true)
+        expect(onMainnet.balances.path).toBe(balancesPath(1))
+        expect(onHoodi.balances.path).toBe(balancesPath())
+        expect(onHoodi.balances.missing(256, ["17"])).toEqual(["17"])
+        expect(onHoodi.logs.path).toBe(logsPath())
+        expect(onHoodi.logs.readState()).toEqual({ addresses: {} })
+        expect(cache.readState()).not.toEqual({ addresses: {} })
+        expect(onMainnet.balances.balancesAt(256).get("17")).toBe(32_000_000_017n)
+      } finally {
+        Fs.rmSync(other.directory, { recursive: true, force: true })
+      }
+    })
+
+    it("takes over the balances kept before the directory named the chain, when the profile names their source", async () => {
+      const earlier = createEarlierStore()
+      await earlier.store(createReading("32000000017"))
+      await earlier.store({ ...createReading("31000000000", "elsewhere.example"), slot: 512 })
+      const { balances } = await openStaking()
+      expect(balances.history("17").map(({ slot, gwei }) => [slot, gwei])).toEqual([[256, 32_000_000_017n]])
+      expect(earlier.history("17").map(({ slot, from }) => [slot, from])).toEqual([[512, "elsewhere.example"]])
+    })
+
+    it("does not read the logs kept before the directory named the chain", async () => {
+      const earlier = writeCachedLogs(Path.join(directory, "wex", TestNetworkName, EthereumLogCache.LogsSubpath)),
+        { logs } = await openStaking(file, true)
+      expect(logs.readState()).toEqual({ addresses: {} })
+      expect(earlier.readState()).not.toEqual({ addresses: {} })
     })
 
     it("runs the reads through an inspector made for the chain and the read, and closes it", async () => {
@@ -165,7 +217,7 @@ describe("ExplorerContext", () => {
         { context, createNetworkRegistry, createStakingInspector, networkRegistry } = createTestContext(createFakeInspector(), undefined, undefined, staking),
         view = toStakingViewOptions({ network: TestNetworkName, block: "9", concurrency: 2 }, false, environment)
       await expect(context.withStakingInspector(view, async inspector => inspector.chain)).resolves.toBe(ChainKind.EVM)
-      expect(createNetworkRegistry).toHaveBeenCalledWith(view.network, environment, 9)
+      expect(createNetworkRegistry).toHaveBeenCalledWith(view.network, environment, 9, 2)
       expect(createStakingInspector).toHaveBeenCalledTimes(1)
       const [[chain, staked, read]] = createStakingInspector.mock.calls
       expect([chain, read]).toEqual([ChainKind.EVM, { concurrency: 2 }])

@@ -45,7 +45,7 @@ export const EthereumLogCacheStateCodec = SchemaCodec.create<EthereumLogCacheSta
  */
 export class EthereumLogCache {
   /**
-   * @param path - The cache directory (`<profile cache>/logs`).
+   * @param path - The cache directory (`<network cache>/logs`).
    */
   constructor(readonly path: string) {}
 
@@ -204,7 +204,7 @@ export namespace EthereumLogCache {
   export const StateFilename = "state.json"
   /** The extension of an address's logs file. */
   export const LogsExtension = ".jsonl"
-  /** The cache directory under a profile's cache directory. */
+  /** The cache directory under a network's cache directory. */
   export const LogsSubpath = "logs"
   /** The name, in the cache directory, whose `.lock` sibling guards every write. */
   export const LockName = "cache"

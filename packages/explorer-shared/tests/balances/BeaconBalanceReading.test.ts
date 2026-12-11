@@ -1,4 +1,4 @@
-import { BeaconBalanceReadingCodec, BeaconBalanceSource, type BeaconBalanceReading } from "@wireio/explorer-shared"
+import { BeaconBalanceReading, BeaconBalanceReadingCodec, BeaconBalanceSource, type NetworkProfileEthereum } from "@wireio/explorer-shared"
 
 describe("BeaconBalanceReading", () => {
   const reading: BeaconBalanceReading = {
@@ -24,5 +24,42 @@ describe("BeaconBalanceReading", () => {
     expect(() => BeaconBalanceReadingCodec.deserialize(JSON.stringify({ ...reading, source: "archive" }))).toThrow()
     expect(() => BeaconBalanceReadingCodec.deserialize(JSON.stringify({ ...reading, extra: 1 }))).toThrow()
     expect(() => BeaconBalanceReadingCodec.deserialize(JSON.stringify({ ...reading, storedAt: "yesterday" }))).toThrow()
+  })
+
+  describe("isFromProfile", () => {
+    const profile: NetworkProfileEthereum = {
+      chainId: 560_048,
+      rpc: { url: "https://rpc.example" },
+      beacon: [{ url: "https://lodestar.example/key/secret" }, { env: "WEX_BEACON" }],
+      addressBook: "/book.json",
+      deployBlock: 0,
+      yieldSnapshotsPath: "/runs/yield_snapshots",
+      labels: {}
+    }
+
+    it.each([
+      ["lodestar.example", true],
+      ["other.example, $WEX_BEACON", true],
+      ["other.example", false],
+      ["lodestar.example.org", false],
+      ["no beacon node", false]
+    ])("takes a beacon reading from %s: %s", (from, expected) => {
+      expect(BeaconBalanceReading.isFromProfile({ ...reading, from }, profile)).toBe(expected)
+    })
+
+    it.each([
+      ["/runs/yield_snapshots/snapshot_1796759040.json", true],
+      ["/runs/yield_snapshots/older/snapshot_1796759040.json", false],
+      ["/runs/yield_snapshots-2/snapshot_1796759040.json", false],
+      ["lodestar.example", false]
+    ])("takes a snapshot reading from %s: %s", (from, expected) => {
+      const snapshot = { ...reading, source: BeaconBalanceSource.snapshot, from }
+      expect(BeaconBalanceReading.isFromProfile(snapshot, profile)).toBe(expected)
+      expect(BeaconBalanceReading.isFromProfile(snapshot, { ...profile, yieldSnapshotsPath: undefined })).toBe(false)
+    })
+
+    it("takes no beacon reading for a profile without beacon nodes", () => {
+      expect(BeaconBalanceReading.isFromProfile(reading, { ...profile, beacon: [] })).toBe(false)
+    })
   })
 })

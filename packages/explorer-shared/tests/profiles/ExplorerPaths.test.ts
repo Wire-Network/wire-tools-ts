@@ -1,6 +1,6 @@
 import Path from "node:path"
 
-import { createExplorerPathsDefaultOptions, ExplorerPaths } from "@wireio/explorer-shared"
+import { createExplorerPathsDefaultOptions, ExplorerPaths, type NetworkProfile } from "@wireio/explorer-shared"
 
 const Home = "/home/tester"
 
@@ -29,6 +29,15 @@ describe("ExplorerPaths", () => {
     expect(ExplorerPaths.profileCachePath("hoodi-bdj5", { environment: { XDG_CACHE_HOME: "/xdg/cache" }, homePath: Home })).toBe(
       "/xdg/cache/wex/hoodi-bdj5"
     )
+  })
+
+  it.each([1, 560_048])("keeps what is read from chain %i in a directory of the profile's", chainId => {
+    const network: NetworkProfile.Named = {
+        name: "dev",
+        profile: { ethereum: { chainId, rpc: { url: "https://rpc.example" }, beacon: [], addressBook: "/book.json", deployBlock: 0, labels: {} } }
+      },
+      options = { environment: { XDG_CACHE_HOME: "/xdg/cache" }, homePath: Home }
+    expect(ExplorerPaths.networkCachePath(network, options)).toBe(`/xdg/cache/wex/dev/${chainId}`)
   })
 
   it("reads the profiles from networks.json in the configuration directory", () => {

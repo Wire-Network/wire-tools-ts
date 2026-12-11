@@ -96,9 +96,9 @@ export function toStakingCaptureCommandOptions(
  * @param options - Which network, where to, and how to print.
  */
 export async function runStakingCapture(context: ExplorerContext, options: StakingCaptureCommandOptions): Promise<void> {
-  const { network, output, environment } = options,
-    stakingContext = await context.createStakingContext(network, environment, options.refresh, options.block),
-    manifest = await LiqEthCapture.run({ ...stakingContext, environment }, options.outputPath, options.capture)
+  const { network, output, environment, block, refresh, capture } = options,
+    stakingContext = await context.createStakingContext(network, environment, { block, refresh, read: capture }),
+    manifest = await LiqEthCapture.run({ ...stakingContext, environment }, options.outputPath, capture)
   context.write(ExplorerRenderer.capture(output.format, manifest, output.render))
 }
 

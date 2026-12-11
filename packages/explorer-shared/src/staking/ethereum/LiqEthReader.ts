@@ -1,6 +1,6 @@
 import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
 import type { DecodedValue, StateEntry } from "../../model/index.js"
-import { mapConcurrent } from "../../utils/index.js"
+import { DefaultConcurrency, mapConcurrent } from "../../utils/index.js"
 import type { LiqEthContract } from "./LiqEthContract.js"
 import type { LiqEthDeployment } from "./LiqEthDeployment.js"
 
@@ -29,7 +29,7 @@ export class LiqEthReader {
     private readonly inspector: ChainInspectorEVM,
     readonly deployment: LiqEthDeployment,
     readonly block: number,
-    readonly concurrency = LiqEthReader.DefaultConcurrency
+    readonly concurrency = DefaultConcurrency
   ) {}
 
   /**
@@ -117,8 +117,6 @@ export class LiqEthReader {
 }
 
 export namespace LiqEthReader {
-  /** Calls in flight at once by default (public nodes rate-limit bursts). */
-  export const DefaultConcurrency = 4
   /** The most elements {@link LiqEthReader.callUntilError} reads from one array. */
   export const MaxIndexedReads = 1_000
 

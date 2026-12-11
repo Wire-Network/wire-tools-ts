@@ -1,12 +1,13 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
-import { NetworkContractRegistry, type NetworkProfile } from "@wireio/explorer-shared"
+import { DefaultConcurrency, NetworkContractRegistry, type NetworkProfile } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
-import { identity } from "lodash"
+import { identity, range } from "lodash"
 
+import { InFlightCounter } from "../../utils/InFlightCounter.js"
 import {
   createRegistryFixture,
   LatestBlock,
@@ -104,6 +105,25 @@ describe("NetworkContractRegistry", () => {
     const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
     expect(registry.block).toBe(NetworkContractRegistry.GenesisBlock)
     expect(new Set(getStorage.mock.calls.map(([, , block]) => block))).toEqual(new Set([NetworkContractRegistry.GenesisBlock]))
+  })
+
+  it.each([
+    [undefined, DefaultConcurrency],
+    [1, 1],
+    [3, 3]
+  ])("reads the address book's contracts, at most %s at once", async (concurrency, peak) => {
+    const counter = new InFlightCounter(),
+      { getStorage, getCode } = stubEthereumNode()
+    stubChainId(ChainId)
+    getStorage.mockImplementation(counter.count(getStorage.getMockImplementation()))
+    getCode.mockImplementation(counter.count(getCode.getMockImplementation()))
+    Fs.writeFileSync(
+      network.profile.ethereum.addressBook,
+      JSON.stringify(Object.fromEntries(range(8).map(index => [`Contract${index}`, ethers.toBeHex(index + 1, 20)])))
+    )
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }, undefined, concurrency)
+    expect(registry.contracts).toHaveLength(8)
+    expect(counter.peak).toBe(peak)
   })
 
   it("is as of the first block when it is named", async () => {

@@ -17,7 +17,7 @@ import { DecodedEvent, type ContractState, type DecodedValue } from "../../model
 import type { PinnedContractRegistry } from "../../platform/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { OutputFormat, ExplorerRenderer } from "../../rendering/index.js"
-import { ConfinedDirectory, jsonUtils, mapConcurrent, StagedDirectory } from "../../utils/index.js"
+import { ConfinedDirectory, DefaultConcurrency, jsonUtils, mapConcurrent, StagedDirectory } from "../../utils/index.js"
 import { LiqEthCallPlan } from "./LiqEthCallPlan.js"
 import type { LiqEthContract } from "./LiqEthContract.js"
 import { LiqEthDeployment } from "./LiqEthDeployment.js"
@@ -30,7 +30,7 @@ const log = getLogger(__filename)
 
 /** What a caller may set on a capture. */
 export interface LiqEthCaptureOptions {
-  /** Calls and transactions in flight at once (a whole number, at least 1). */
+  /** Views, calls and transactions read at once (a whole number, at least 1). */
   concurrency?: number
 }
 
@@ -56,13 +56,13 @@ export type LiqEthCapturedFiles = z.infer<typeof LiqEthCapturedFilesSchema>
 export const LiqEthCapturedFilesCodec = SchemaCodec.create<LiqEthCapturedFiles>(LiqEthCapturedFilesSchema)
 
 /**
- * The defaults of a capture: {@link LiqEthReader.DefaultConcurrency} reads in
+ * The defaults of a capture: {@link DefaultConcurrency} reads in
  * flight.
  *
  * @returns The default options.
  */
 export function createLiqEthCaptureDefaultOptions(): LiqEthCaptureOptions {
-  return { concurrency: LiqEthReader.DefaultConcurrency }
+  return { concurrency: DefaultConcurrency }
 }
 
 /**
@@ -293,7 +293,7 @@ export namespace LiqEthCapture {
     log.info(`[explorer] capturing ${network.name} at block ${block} into ${directory.path}`)
     write(ContractsFilename, registry.ofChain(ChainKind.EVM))
 
-    const states = await captureViews(context, inspector, block, write),
+    const states = await captureViews(context, inspector, block, config.concurrency, write),
       views = new Map(
         deployment.contracts.map(member => [member.contract, viewValues(states.get(member.registered.address))])
       ),
@@ -356,6 +356,7 @@ export namespace LiqEthCapture {
     context: Context,
     inspector: ChainInspectorEVM,
     block: number,
+    concurrency: number,
     write: (file: string, value: unknown) => void
   ): Promise<Map<string, ContractState>> {
     const contracts = context.registry
@@ -363,7 +364,7 @@ export namespace LiqEthCapture {
         .filter(contract => context.registry.interfaces.forAddress(ChainKind.EVM, contract.address) != null),
       states = new Map<string, ContractState>()
     for (const contract of contracts) {
-      const state = await inspector.state(contract.address, { block })
+      const state = await inspector.state(contract.address, { block, concurrency })
       states.set(contract.address, state)
       write(Path.join(ViewsSubpath, `${contract.label}${JsonExtension}`), JSON.parse(ExplorerRenderer.state(OutputFormat.json, state)))
     }

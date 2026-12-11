@@ -570,7 +570,7 @@ describe("wex staking record", () => {
       [[Number(FinalizedSlot), "alreadyStored", 0]]
     )
     Assert.equal(balanceReads, 1)
-    const stored = Fs.readFileSync(Path.join(CacheHome, "wex", "stub-pool", "balances", "4500000.jsonl"), "utf8").trim().split("\n")
+    const stored = Fs.readFileSync(Path.join(CacheHome, "wex", "stub-pool", String(ProfileChainId), "balances", "4500000.jsonl"), "utf8").trim().split("\n")
     Assert.equal(stored.length, 1)
     Assert.deepEqual(JSON.parse(stored[0]).balances, { [ValidatorIndex]: Balance })
   })

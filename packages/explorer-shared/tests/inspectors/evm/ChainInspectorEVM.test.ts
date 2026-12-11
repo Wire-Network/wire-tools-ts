@@ -9,6 +9,7 @@ import {
   InterfaceResolver,
   StateEntryKind,
   TransactionStatus,
+  type ActivityOptions,
   type DecodedTransaction,
   type TimeWindow
 } from "@wireio/explorer-shared"
@@ -16,6 +17,9 @@ import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { Logger, NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
+import { range } from "lodash"
+
+import { InFlightCounter } from "../../utils/InFlightCounter.js"
 
 const PoolAbi = [
     "function syndicate(uint256 amount, address recipient) payable returns (bool)",
@@ -126,6 +130,18 @@ describe("ChainInspectorEVM", () => {
   })
 
   describe("transaction", () => {
+    it("reads one part of a transaction at a time", async () => {
+      const prototype = ethers.JsonRpcProvider.prototype,
+        counter = new InFlightCounter(),
+        { transaction, receipt, block } = createMined({ data: pool.encodeFunctionData("epoch") })
+      jest.spyOn(prototype, "getTransaction").mockImplementation(counter.count(() => transaction as unknown as ethers.TransactionResponse))
+      jest.spyOn(prototype, "getTransactionReceipt").mockImplementation(counter.count(() => receipt as unknown as ethers.TransactionReceipt))
+      jest.spyOn(prototype, "getBlock").mockImplementation(counter.count(() => block as unknown as ethers.Block))
+      jest.spyOn(prototype, "send").mockImplementation(counter.count(() => ({ type: "CALL", from: Sender, to: Pool, input: transaction.data })))
+      expect((await inspector.transaction(Hash)).calls[0].function).toBe("epoch")
+      expect(counter.peak).toBe(1)
+    })
+
     it("decodes a traced call tree: arguments, value, result, nested events and gas", async () => {
       const input = pool.encodeFunctionData("syndicate", [5n, Recipient]),
         mined = createMined({ data: input, value: 10n ** 17n, logs: [syndicatedLog()] })
@@ -498,6 +514,24 @@ describe("ChainInspectorEVM", () => {
       expect(call.mock.calls.every(([request]) => request.blockTag === 40)).toBe(true)
     })
 
+    it.each([
+      [undefined, 12],
+      [1, 1],
+      [3, 3]
+    ])("reads the view functions, at most %s at once", async (concurrency, peak) => {
+      const counter = new InFlightCounter(),
+        names = range(10, 22).map(index => `getter${index}`),
+        abi = names.map(name => `function ${name}() view returns (uint256)`),
+        interfaces = new InterfaceResolver().add(ContractInterface.createEVM({ contractName: "Wide", abi }, "test", "Wide"), Implementation),
+        wide = new ChainInspectorEVM({ endpoint, interfaces }),
+        answer = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [7n])
+      jest.spyOn(ethers.JsonRpcProvider.prototype, "call").mockImplementation(counter.count(() => answer))
+      const { entries } = await wide.state(Implementation, { block: 40, concurrency })
+      wide.close()
+      expect(entries.map(({ name, value }) => [name, value])).toEqual(names.map(name => [name, 7n]))
+      expect(counter.peak).toBe(peak)
+    })
+
     it("labels a view's value when it is an address the book knows", async () => {
       stubCalls({ epoch: [9n], owner: [Pool] })
       expect((await inspector.state(Pool)).entries[1]).toEqual({
@@ -602,10 +636,10 @@ describe("ChainInspectorEVM", () => {
   })
 
   describe("activity", () => {
-    /** Blocks 0…5, one second apart from BlockTime, block 3 carrying a call to `to`. */
-    function stubChain(to: string) {
+    /** Blocks 0…5, one second apart from BlockTime, block 3 carrying a call to `to` (or what `fields` make of it). */
+    function stubChain(to: string, fields: MinedFields = {}) {
       const prototype = ethers.JsonRpcProvider.prototype,
-        mined = createMined({ to, data: pool.encodeFunctionData("epoch") }),
+        mined = createMined({ to, data: pool.encodeFunctionData("epoch"), ...fields }),
         blocks = [0, 1, 2, 3, 4, 5].map(number => ({
           number,
           timestamp: BlockTime + number,
@@ -652,12 +686,27 @@ describe("ChainInspectorEVM", () => {
       expect(await collect(inspector.activity(later, { pollIntervalMs: 10, arrivalGraceMs: 0 }))).toEqual([])
     })
 
-    it("keeps only transactions touching a target, tracing indirect ones unless direct-only", async () => {
+    it.each<ActivityOptions>([{ directOnly: true }, { skipTracing: true }])("keeps only transactions touching a target, tracing the others unless %j", async options => {
       const send = stubChain(Recipient)
-      expect(await collect(inspector.activity(window(0, 5), { targets: [Pool], directOnly: true }))).toEqual([])
+      expect(await collect(inspector.activity(window(0, 5), { targets: [Pool], ...options }))).toEqual([])
       expect(send).not.toHaveBeenCalled()
       expect(await collect(inspector.activity(window(0, 5), { targets: [Pool] }))).toEqual([])
       expect(await collect(inspector.activity(window(0, 5), { targets: [Recipient.toLowerCase()] }))).toHaveLength(1)
+    })
+
+    it("matches a transaction sent elsewhere by the events of a target, unless direct-only", async () => {
+      stubChain(Recipient, { logs: [syndicatedLog()] })
+      expect(await collect(inspector.activity(window(0, 5), { targets: [Pool], directOnly: true }))).toEqual([])
+      expect(await collect(inspector.activity(window(0, 5), { targets: [Pool], skipTracing: true }))).toHaveLength(1)
+      expect(await collect(inspector.activity(window(0, 5), { targets: [Pool] }))).toHaveLength(1)
+    })
+
+    it.each([
+      ["sent to a target", { to: Pool, logs: [syndicatedLog(Recipient)] }],
+      ["that deployed it", { to: null, contractAddress: Pool }]
+    ])("matches the transaction %s with direct-only", async (_what, fields: MinedFields) => {
+      stubChain(fields.to, fields)
+      expect(await collect(inspector.activity(window(0, 5), { targets: [Pool], directOnly: true }))).toHaveLength(1)
     })
 
     it("traces a transaction once when only its trace tells that it touches a target", async () => {
