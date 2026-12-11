@@ -258,6 +258,22 @@ describe("DirectoryPublication", () => {
     })
   })
 
+  it.each([
+    ["an obsolete file", Path.join("dropped", "deep.json")],
+    ["a directory it is in", "dropped"],
+    ["a file it would replace", "kept.json"]
+  ])("changes nothing when it cannot look at %s, and publishes once it can", async (_what, unreadable) => {
+    write(path, Earlier)
+    const before = contents()
+    failToLookAt(Path.join(path, unreadable))
+    await expect(publish(Later)).rejects.toThrow("EIO")
+    jest.restoreAllMocks()
+    expect(contents()).toEqual(before)
+    expect(publication.unfinished).toBe(false)
+    await publish(Later)
+    expect(contents()).toEqual({ dropped: undefined, new: undefined, ...Later })
+  })
+
   it("leaves an obsolete path alone that is a directory, or not there, and fails where a file would replace a directory", async () => {
     write(path, { "dropped/deep.json": "1", "notes.txt": "mine" })
     await publish({ "kept.json": "2" }, ["dropped", "absent.json", "../staging/kept.json"])

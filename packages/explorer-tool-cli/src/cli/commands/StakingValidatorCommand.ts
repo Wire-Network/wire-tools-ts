@@ -1,7 +1,7 @@
 import { ExplorerRenderer, StakingValidatorDetail, type StakingValidatorDetailOptions } from "@wireio/explorer-shared"
 import type { Argv, CommandModule } from "yargs"
 
-import { applyStakingViewArgs, toStakingViewOptions, type StakingViewArgs, type StakingViewOptions } from "../args/index.js"
+import { applyStakingViewArgs, assertWholeNumber, toStakingViewOptions, type StakingViewArgs, type StakingViewOptions } from "../args/index.js"
 import type { ExplorerContext } from "../context/index.js"
 import { ExplorerUsageError } from "../exit/index.js"
 import { StakingCommand } from "./StakingCommand.js"
@@ -74,7 +74,7 @@ export function toStakingValidatorCommandOptions(
 ): StakingValidatorCommandOptions {
   const { id = "", readings = StakingValidatorDetail.DefaultReadings } = args
   if (id.trim() === "") throw new ExplorerUsageError("name the validator: its index, its public key, or its key's id")
-  if (!Number.isInteger(readings) || readings < 0) throw new ExplorerUsageError(`--readings must be a whole number of at least 0, got ${readings}`)
+  assertWholeNumber("readings", readings, 0)
   return { view: toStakingViewOptions(args, stdoutIsTTY, environment), id: id.trim(), detail: { readings } }
 }
 

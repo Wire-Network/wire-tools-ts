@@ -4,11 +4,12 @@ import Path from "node:path"
 import { Either } from "@3fv/prelude-ts"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { getLogger, NestedError } from "@wireio/shared"
-import { difference, identity, reverse } from "lodash"
+import { difference, reverse } from "lodash"
 import { z } from "zod"
 
 import { ConfinedDirectory } from "./ConfinedDirectory.js"
 import { fileUtils } from "./fileUtils.js"
+import { OutsideDirectoryError } from "./OutsideDirectoryError.js"
 
 const log = getLogger(__filename)
 
@@ -53,8 +54,9 @@ export class DirectoryPublication {
    * @param files - The new files, as paths under both directories.
    * @param obsoleteFiles - Files to be removed, as paths under the directory;
    *   one that is not there, or not in the directory, is left alone.
-   * @throws When a file is not in the directory, before anything is changed;
-   *   or when one cannot be put in place, after putting back those replaced.
+   * @throws When a new file is not in the directory, or what is at a file's
+   *   path cannot be told, before anything is changed; or when one cannot be
+   *   put in place, after putting back those replaced.
    */
   async publish(stagingPath: string, files: string[], obsoleteFiles: string[]): Promise<void> {
     const replaced = files.filter(file => this.replaces(file)),
@@ -142,14 +144,15 @@ export class DirectoryPublication {
     return present != null
   }
 
-  /** Whether an obsolete file is there to be removed. */
+  /** Whether an obsolete file is there to be removed; fails when that cannot be told, as nothing would list the file again. */
   private isRemovable(file: string): boolean {
-    return Either.try(() => ConfinedDirectory.statsOf(this.directory.locate(file))?.isDirectory() === false).match({
+    return Either.try(() => this.directory.locate(file)).match({
       Left: error => {
+        if (!(error instanceof OutsideDirectoryError)) throw error
         log.warn(`[explorer] ${error.message}; it is left as it is`)
         return false
       },
-      Right: identity<boolean>
+      Right: target => ConfinedDirectory.statsOf(target)?.isDirectory() === false
     })
   }
 

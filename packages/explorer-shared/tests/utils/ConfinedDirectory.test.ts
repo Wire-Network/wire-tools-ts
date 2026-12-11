@@ -2,7 +2,7 @@ import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
 
-import { ConfinedDirectory } from "@wireio/explorer-shared"
+import { ConfinedDirectory, OutsideDirectoryError } from "@wireio/explorer-shared"
 
 describe("ConfinedDirectory", () => {
   let rootPath: string, path: string, directory: ConfinedDirectory
@@ -56,6 +56,8 @@ describe("ConfinedDirectory", () => {
     expect(() => directory.locate("a/outside/b.json")).toThrow(`a/outside/b.json is not a file under ${path}: a/outside is a symbolic link`)
     expect(() => directory.locate("a/inside/deep/b.json")).toThrow("a/inside is a symbolic link")
     expect(() => directory.locate("dangling/b.json")).toThrow("dangling is a symbolic link")
+    expect(() => directory.locate("dangling/b.json")).toThrow(OutsideDirectoryError)
+    expect(() => directory.locate("../b.json")).toThrow(OutsideDirectoryError)
     expect(directory.locate("a/outside")).toBe(Path.join(path, "a", "outside"))
   })
 

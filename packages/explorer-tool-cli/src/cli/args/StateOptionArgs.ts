@@ -3,6 +3,7 @@ import { pick } from "lodash"
 import type { Argv } from "yargs"
 
 import type { OutputOptions } from "./OutputArgs.js"
+import { assertWholeNumber } from "./wholeNumberUtils.js"
 
 /** Parsed flags that choose what of a contract's state to read, and how its lists print. */
 export interface StateOptionArgs extends StateOptions {
@@ -38,8 +39,10 @@ export function applyStateOptionArgs(builder: Argv): Argv {
  * What of the state the flags ask for.
  * @param args - The parsed flags.
  * @returns The state options.
+ * @throws {@link ExplorerUsageError} when `--limit` is not a whole number of at least 1.
  */
 export function toStateOptions(args: StateOptionArgs): StateOptions {
+  assertWholeNumber("limit", args.limit, 1)
   return pick(args, StateOptionKeys)
 }
 

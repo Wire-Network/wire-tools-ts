@@ -1,7 +1,8 @@
-import { LiqEthReader, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
+import { LiqEthReader, MinConcurrency, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
 import type { Argv } from "yargs"
 
 import { ExplorerUsageError } from "../exit/index.js"
+import { assertWholeNumber } from "./wholeNumberUtils.js"
 
 /** A block number, as `--block` takes it. */
 const BlockPattern = /^\d+$/
@@ -47,11 +48,15 @@ export function applyStakingReadArgs(builder: Argv): Argv {
  *
  * @param args - The parsed flags.
  * @returns The block, the reads in flight, and whether to refresh the cache.
- * @throws {@link ExplorerUsageError} when `--block` is not a block number.
+ * @throws {@link ExplorerUsageError} when `--block` is not a block number, or `--concurrency` not a whole number of at least 1.
  */
 export function toStakingReadOptions(args: StakingReadArgs): StakingReadOptions {
   const { block, concurrency, refresh = false } = args
-  return { block: block == null ? undefined : toBlock(block), read: { concurrency }, refresh }
+  return {
+    block: block == null ? undefined : toBlock(block),
+    read: { concurrency: assertWholeNumber("concurrency", concurrency, MinConcurrency) },
+    refresh
+  }
 }
 
 /** The block a `--block` flag names. */

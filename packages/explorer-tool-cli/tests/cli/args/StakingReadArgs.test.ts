@@ -27,6 +27,12 @@ describe("StakingReadArgs", () => {
     expect(read).toThrow(`--block must be a whole number of at least 0, got "${block}"`)
   })
 
+  it.each([Number.NaN, 0, -1, 1.5])("refuses a concurrency of %p", concurrency => {
+    const read = () => toStakingReadOptions({ concurrency })
+    expect(read).toThrow(ExplorerUsageError)
+    expect(read).toThrow(`--concurrency must be a whole number of at least 1, got ${concurrency}`)
+  })
+
   it("leaves the block to the registry and the concurrency to the reader, and keeps the cache, when not given", () => {
     expect(toStakingReadOptions({})).toEqual({ block: undefined, read: { concurrency: undefined }, refresh: false })
   })

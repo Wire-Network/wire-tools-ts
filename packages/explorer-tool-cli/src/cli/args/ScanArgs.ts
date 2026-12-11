@@ -1,6 +1,8 @@
 import type { ActivityOptions } from "@wireio/explorer-shared"
 import type { Argv } from "yargs"
 
+import { assertWholeNumber } from "./wholeNumberUtils.js"
+
 /** Parsed flags that tune how transactions in a window are found. */
 export interface ScanArgs {
   /** `--direct-only`: EVM, only transactions sent straight to a shown contract (no tracing). */
@@ -30,8 +32,9 @@ export function applyScanArgs(builder: Argv): Argv {
  * How the scan flags read a window (the targets and the signal come from the command).
  * @param args - The parsed flags.
  * @returns The scan options.
+ * @throws {@link ExplorerUsageError} when `--poll-ms` is not a whole number of at least 1.
  */
 export function toScanOptions(args: ScanArgs): ActivityOptions {
-  const { directOnly, includeOnblock, pollMs: pollIntervalMs } = args
-  return { directOnly, includeOnblock, pollIntervalMs }
+  const { directOnly, includeOnblock, pollMs } = args
+  return { directOnly, includeOnblock, pollIntervalMs: assertWholeNumber("poll-ms", pollMs, 1) }
 }

@@ -1,4 +1,4 @@
-import { applyScanArgs, toScanOptions } from "@wireio/explorer-tool-cli"
+import { applyScanArgs, ExplorerUsageError, toScanOptions } from "@wireio/explorer-tool-cli"
 
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
@@ -17,5 +17,10 @@ describe("ScanArgs", () => {
       pollIntervalMs: 500
     })
     expect(toScanOptions({})).toEqual({ directOnly: undefined, includeOnblock: undefined, pollIntervalMs: undefined })
+  })
+
+  it.each([Number.NaN, 0, -1])("refuses to poll every %p milliseconds", pollMs => {
+    expect(() => toScanOptions({ pollMs })).toThrow(ExplorerUsageError)
+    expect(() => toScanOptions({ pollMs })).toThrow(`--poll-ms must be a whole number of at least 1, got ${pollMs}`)
   })
 })

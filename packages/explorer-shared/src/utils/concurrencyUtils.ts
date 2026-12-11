@@ -1,4 +1,9 @@
+import Assert from "node:assert"
+
 import { range } from "lodash"
+
+/** The fewest mappers {@link mapConcurrent} runs at once. */
+export const MinConcurrency = 1
 
 /**
  * Map items through an async function, at most `concurrency` at once, starting
@@ -7,12 +12,17 @@ import { range } from "lodash"
  * are waited for: when this settles, no mapper is still running.
  *
  * @param items - The items.
- * @param concurrency - The most mappers in flight (at least 1).
+ * @param concurrency - The most mappers in flight (a whole number, at least {@link MinConcurrency}).
  * @param mapper - The async function.
  * @returns The results, in the items' order.
- * @throws The first failure.
+ * @throws The first failure, or when the concurrency is not such a number:
+ *   with none in flight no item would be mapped.
  */
 export async function mapConcurrent<T, R>(items: T[], concurrency: number, mapper: (item: T, position: number) => Promise<R>): Promise<R[]> {
+  Assert.ok(
+    Number.isSafeInteger(concurrency) && concurrency >= MinConcurrency,
+    `concurrency must be a whole number of at least ${MinConcurrency}, got ${concurrency}`
+  )
   const results = new Array<R>(items.length),
     queue = items.map((item, position) => ({ item, position })),
     worker = async (): Promise<void> => {
@@ -25,7 +35,7 @@ export async function mapConcurrent<T, R>(items: T[], concurrency: number, mappe
         }
       }
     },
-    workers = range(Math.max(1, Math.min(concurrency, items.length))).map(worker)
+    workers = range(Math.min(concurrency, items.length)).map(worker)
   await Promise.all(workers).finally(() => Promise.allSettled(workers))
   return results
 }

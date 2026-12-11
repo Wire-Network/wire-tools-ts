@@ -5,7 +5,7 @@ import { Either } from "@3fv/prelude-ts"
 import { ProtocolTiming } from "@wireio/cluster-tool"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { getLogger } from "@wireio/shared"
+import { getLogger, NestedError } from "@wireio/shared"
 import { defaults, identity } from "lodash"
 import { z } from "zod"
 
@@ -30,7 +30,7 @@ const log = getLogger(__filename)
 
 /** What a caller may set on a capture. */
 export interface LiqEthCaptureOptions {
-  /** Calls and transactions in flight at once. */
+  /** Calls and transactions in flight at once (a whole number, at least 1). */
   concurrency?: number
 }
 
@@ -240,11 +240,21 @@ export namespace LiqEthCapture {
     }
   }
 
-  /** The files of the capture in a directory, as its manifest lists them; none when it holds no capture's manifest. */
+  /**
+   * The files of the capture in a directory, as its manifest lists them; none
+   * when it holds no capture's manifest. Fails when the manifest is there and
+   * cannot be read: replaced by another, it could not tell the next capture
+   * which files to remove.
+   */
   function capturedFiles(outputPath: string): string[] {
     const file = Path.join(outputPath, ManifestFilename)
     if (ConfinedDirectory.statsOf(file) == null) return []
-    return Either.try(() => LiqEthCapturedFilesCodec.deserialize(Fs.readFileSync(file, "utf8")).files).match({
+    const text = Either.try(() => Fs.readFileSync(file, "utf8"))
+      .ifLeft(error => {
+        throw new NestedError(`${file} cannot be read, so the files it lists are not replaced`, { cause: error })
+      })
+      .getOrThrow()
+    return Either.try(() => LiqEthCapturedFilesCodec.deserialize(text).files).match({
       Left: error => {
         log.warn(`[explorer] ${file} does not list a capture's files, so none is removed: ${error.message}`)
         return []

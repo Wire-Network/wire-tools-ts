@@ -89,9 +89,12 @@ describe("StakingCaptureCommand", () => {
     expect(options.network.name).toBe(TestNetworkName)
   })
 
-  it("is a usage error without an output directory, or with a block that is none", () => {
+  it("is a usage error without an output directory, or with a block or a concurrency that is none", () => {
     expect(() => toStakingCaptureCommandOptions({ network: TestNetworkName }, false, environment)).toThrow("--out <dir>")
     expect(() => toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, block: "-1" }, false, environment)).toThrow("--block must be")
+    expect(() => toStakingCaptureCommandOptions({ network: TestNetworkName, out: directory, concurrency: Number.NaN }, false, environment)).toThrow(
+      "--concurrency must be"
+    )
   })
 
   it("captures through the profile's registry, beacon nodes and event cache, and prints what was written", async () => {

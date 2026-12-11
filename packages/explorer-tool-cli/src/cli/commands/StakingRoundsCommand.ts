@@ -1,9 +1,8 @@
 import { ExplorerRenderer, LiqEthRounds, type StakingRoundsOptions } from "@wireio/explorer-shared"
 import type { Argv, CommandModule } from "yargs"
 
-import { applyStakingViewArgs, toStakingViewOptions, type StakingViewArgs, type StakingViewOptions } from "../args/index.js"
+import { applyStakingViewArgs, assertWholeNumber, toStakingViewOptions, type StakingViewArgs, type StakingViewOptions } from "../args/index.js"
 import type { ExplorerContext } from "../context/index.js"
-import { ExplorerUsageError } from "../exit/index.js"
 import { StakingCommand } from "./StakingCommand.js"
 
 /** Parsed `staking rounds` flags. */
@@ -63,7 +62,7 @@ export function toStakingRoundsCommandOptions(
   environment: NodeJS.ProcessEnv = process.env
 ): StakingRoundsCommandOptions {
   const { last = LiqEthRounds.DefaultLast, earnings = false } = args
-  if (!Number.isInteger(last) || last < 1) throw new ExplorerUsageError(`--last must be a whole number of at least 1, got ${last}`)
+  assertWholeNumber("last", last, 1)
   return { view: toStakingViewOptions(args, stdoutIsTTY, environment), select: { last, allEarnings: earnings } }
 }
 

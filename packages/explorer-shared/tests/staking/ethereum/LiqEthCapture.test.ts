@@ -479,6 +479,35 @@ describe("LiqEthCapture", () => {
       expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
     })
 
+    it.each([
+      ["its manifest", LiqEthCapture.ManifestFilename, "readFileSync" as const, "cannot be read"],
+      ["a file it lists", Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`), "lstatSync" as const, "EIO"]
+    ])("fails when it cannot read %s, so that the next one still removes its files", async (_what, file, operation, message) => {
+      const earlier = await LiqEthCapture.run(context, outputPath),
+        unreadable = Path.join(outputPath, file),
+        original = Fs[operation] as (path: string, ...rest: unknown[]) => unknown
+      expect(earlier.files).toContain(Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`))
+      jest.spyOn(Fs, operation).mockImplementation(((path: string, ...rest: unknown[]) => {
+        if (path === unreadable) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" })
+        return original(path, ...rest)
+      }) as never)
+      await expect(LiqEthCapture.run(contextAt(400), outputPath)).rejects.toThrow(message)
+      jest.mocked(Fs[operation]).mockRestore()
+      expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
+
+      const next = await LiqEthCapture.run(contextAt(400), outputPath)
+      expect(next.counts.transactions).toBe(0)
+      expect(files()).toEqual([...next.files, LiqEthCapture.ManifestFilename].sort())
+    })
+
+    it("stays as it was when the number of reads in flight is none", async () => {
+      const earlier = await LiqEthCapture.run(context, outputPath)
+      await expect(LiqEthCapture.run(context, outputPath, { concurrency: Number.NaN })).rejects.toThrow("concurrency must be")
+      expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ counts: { transactions: 1 } })
+    })
+
     it("removes nothing a manifest that is not a capture's lists", async () => {
       Fs.mkdirSync(outputPath)
       Fs.writeFileSync(Path.join(outputPath, "notes.txt"), "mine")

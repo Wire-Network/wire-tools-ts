@@ -714,7 +714,7 @@ Every staking view takes:
 | `--chain` | The pool's chain: `EVM` (default). `SVM` exits 1: Solana staking is not supported yet |
 | `--block` | The number of the block to read at, 0 or more (default 3 below the latest, or 0 on a chain shorter than that). The contracts' versions and the beacon records are those of that block; an Ethereum node that does not keep its state fails the command |
 | `--refresh` | Scan the profile's events again from `deployBlock` (the balance store is never cleared) |
-| `--concurrency` | Reads in flight at once (default 4) |
+| `--concurrency` | Reads in flight at once, 1 or more (default 4) |
 | `--json` | Print JSON (bigints as decimal strings) |
 
 ### `wex staking capture` — copy a deployment
@@ -732,9 +732,10 @@ directory stays as it was until this one is complete; then its files are replace
 once, and those this copy does not hold are removed. Files no copy wrote are left alone. If
 the files cannot all be replaced, those of the earlier copy are put back; if `wex` is killed
 while it replaces them, the next copy into the directory does so first. Two copies into one
-directory do not mix: the last to finish is the one kept. A copy that is killed may leave its
-unfinished files in a `.wex-staged-…` directory, which the next one on the same machine
-removes. A directory inside `--out` that is a symbolic link is refused. It writes:
+directory do not mix: the last to finish is the one kept. A copy that cannot read the earlier
+one's manifest, or look at the files it lists, fails and changes nothing. A copy that is
+killed may leave its unfinished files in a `.wex-staged-…` directory, which the next one on
+the same machine removes. A directory inside `--out` that is a symbolic link is refused. It writes:
 
 | Path | Holds |
 |---|---|

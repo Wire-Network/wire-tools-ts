@@ -4,6 +4,8 @@ import Path from "node:path"
 import { Either } from "@3fv/prelude-ts"
 import { identity } from "lodash"
 
+import { OutsideDirectoryError } from "./OutsideDirectoryError.js"
+
 /**
  * A directory whose files are found without leaving it: a path leads to one
  * neither through `..` nor through a symbolic link to a directory elsewhere.
@@ -35,7 +37,9 @@ export class ConfinedDirectory {
    *
    * @param file - The file's path, absolute or under the directory.
    * @returns Its absolute path.
-   * @throws When the path leads out of the directory, itself or through a link.
+   * @throws {@link OutsideDirectoryError} when the path leads out of the
+   *   directory, itself or through a link; the file system's error when that
+   *   cannot be told.
    */
   locate(file: string): string {
     const relative = this.relative(file),
@@ -43,8 +47,8 @@ export class ConfinedDirectory {
       outside = relative === "" || Path.isAbsolute(relative) || segments[0] === ConfinedDirectory.ParentSegment,
       parents = segments.slice(0, -1).map((_segment, position) => segments.slice(0, position + 1).join(Path.sep)),
       link = outside ? undefined : parents.find(parent => ConfinedDirectory.statsOf(Path.join(this.path, parent))?.isSymbolicLink())
-    if (outside) throw new Error(`${file} is not a file under ${this.path}`)
-    if (link != null) throw new Error(`${file} is not a file under ${this.path}: ${link} is a symbolic link`)
+    if (outside) throw new OutsideDirectoryError(`${file} is not a file under ${this.path}`)
+    if (link != null) throw new OutsideDirectoryError(`${file} is not a file under ${this.path}: ${link} is a symbolic link`)
     return Path.join(this.path, relative)
   }
 }

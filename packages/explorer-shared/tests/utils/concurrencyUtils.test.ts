@@ -1,4 +1,4 @@
-import { mapConcurrent } from "@wireio/explorer-shared"
+import { mapConcurrent, MinConcurrency } from "@wireio/explorer-shared"
 
 /** A promise resolved after `turns` turns of the event loop. */
 function after<T>(turns: number, value: T): Promise<T> {
@@ -23,17 +23,18 @@ describe("mapConcurrent", () => {
     expect(results).toEqual([50, 10, 40, 20, 30])
   })
 
-  it("maps an empty list, and runs one at a time below a concurrency of one", async () => {
+  it("maps an empty list, and fewer items than may be in flight", async () => {
     await expect(mapConcurrent([], 4, async item => String(item))).resolves.toEqual([])
-    let inFlight = 0,
-      most = 0
-    await mapConcurrent([1, 2, 3], 0, async item => {
-      inFlight++
-      most = Math.max(most, inFlight)
-      await after(1, item)
-      inFlight--
-    })
-    expect(most).toBe(1)
+    await expect(mapConcurrent([1, 2], 4, async item => item * 10)).resolves.toEqual([10, 20])
+  })
+
+  it.each([Number.NaN, undefined, 0, -1, 1.5, Infinity])("refuses a concurrency of %p, mapping nothing", async concurrency => {
+    const mapper = jest.fn(async (item: number) => item * 10)
+    await expect(mapConcurrent([1, 2, 3], concurrency, mapper)).rejects.toThrow(
+      `concurrency must be a whole number of at least ${MinConcurrency}, got ${concurrency}`
+    )
+    await expect(mapConcurrent([], concurrency, mapper)).rejects.toThrow("concurrency must be")
+    expect(mapper).not.toHaveBeenCalled()
   })
 
   it("rejects with the first failure, not that of the first item", async () => {

@@ -1,5 +1,5 @@
 import { OutputFormat } from "@wireio/explorer-shared"
-import { applyStateOptionArgs, StateOptionKeys, toStateOptions, toStateOutputOptions } from "@wireio/explorer-tool-cli"
+import { applyStateOptionArgs, ExplorerUsageError, StateOptionKeys, toStateOptions, toStateOutputOptions } from "@wireio/explorer-tool-cli"
 
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
@@ -16,6 +16,11 @@ describe("StateOptionArgs", () => {
     const parsed = { table: "epochstate", limit: 2, json: true, emptySlots: true }
     expect(toStateOptions(parsed)).toEqual({ table: "epochstate", limit: 2 })
     expect(toStateOptions({})).toEqual({})
+  })
+
+  it.each([Number.NaN, 0, -1])("refuses a limit of %p", limit => {
+    expect(() => toStateOptions({ limit })).toThrow(ExplorerUsageError)
+    expect(() => toStateOptions({ limit })).toThrow(`--limit must be a whole number of at least 1, got ${limit}`)
   })
 
   it("prints the used slots unless the flags ask for every slot", () => {

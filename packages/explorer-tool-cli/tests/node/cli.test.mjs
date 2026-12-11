@@ -313,6 +313,17 @@ describe("wex", () => {
     })
   })
 
+  it("exits 2 when --concurrency is not a number of reads, capturing nothing", async () => {
+    const out = Path.join(Sandbox, "no-copy"),
+      values = ["--concurrency=abc", "--concurrency=", "--no-concurrency", "--concurrency=0", "--concurrency=-1", "--concurrency=1.5", "--concurrency=1 --concurrency=2"],
+      outcomes = await Promise.all(values.map(value => run(["staking", "capture", "-n", "stub-net", "--out", out, ...value.split(" ")])))
+    outcomes.forEach(({ status, stderr }, position) => {
+      Assert.equal(status, 2, values[position])
+      Assert.match(stderr, /--concurrency must be a whole number of at least 1, got /)
+    })
+    Assert.equal(Fs.existsSync(out), false)
+  })
+
   it("exits 1 on a Solana pool before reading the profile's node", async () => {
     const networksFile = Path.join(Sandbox, "solana-networks.json")
     Fs.writeFileSync(

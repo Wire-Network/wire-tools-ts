@@ -6,6 +6,7 @@ import type { Argv, CommandModule } from "yargs"
 import {
   applyClusterArgs,
   applyOutputArgs,
+  assertWholeNumber,
   PlatformChainNames,
   toClusterPath,
   toOutputOptions,
@@ -14,7 +15,6 @@ import {
   type OutputOptions
 } from "../args/index.js"
 import type { ExplorerContext } from "../context/index.js"
-import { ExplorerUsageError } from "../exit/index.js"
 import { ExplorerCommand } from "./ExplorerCommand.js"
 
 const log = getLogger(__filename)
@@ -102,7 +102,7 @@ export function applyTraceArgs(builder: Argv): Argv {
  */
 export function toTraceCommandOptions(args: TraceArgs, stdoutIsTTY: boolean): TraceCommandOptions {
   const { id, chain, follow = false, hops: maxHops = OppFollower.DefaultMaxHops } = args
-  if (!Number.isInteger(maxHops) || maxHops < 1) throw new ExplorerUsageError(`--hops must be a whole number of at least 1, got ${maxHops}`)
+  assertWholeNumber("hops", maxHops, 1)
   return {
     clusterPath: toClusterPath(args),
     id,
