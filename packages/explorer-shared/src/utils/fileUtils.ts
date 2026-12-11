@@ -2,7 +2,7 @@ import Assert from "node:assert"
 import Fs from "node:fs"
 import Path from "node:path"
 
-import { Either } from "@3fv/prelude-ts"
+import { Either, Option } from "@3fv/prelude-ts"
 import { getLogger } from "@wireio/shared"
 import { identity } from "lodash"
 
@@ -26,11 +26,11 @@ export namespace fileUtils {
    * A file's text.
    *
    * @param file - The file.
-   * @returns The text; `undefined` when there is no such file.
+   * @returns The text; none when there is no such file.
    * @throws When the file could not be read: one that is there is never taken for absent.
    */
-  export function readText(file: string): string {
-    return unlessAbsent(() => Fs.readFileSync(file, "utf8"), undefined)
+  export function readText(file: string): Option<string> {
+    return unlessAbsent(() => Option.some(Fs.readFileSync(file, "utf8")), Option.none<string>())
   }
 
   /**
@@ -53,7 +53,7 @@ export namespace fileUtils {
    * @throws When the file could not be read (as {@link readText}).
    */
   export function readLines(file: string): string[] {
-    const text = readText(file) ?? ""
+    const text = readText(file).getOrElse("")
     return text
       .slice(0, text.lastIndexOf(LineBreak) + 1)
       .split(LineBreak)

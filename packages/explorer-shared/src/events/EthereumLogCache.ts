@@ -144,8 +144,10 @@ export class EthereumLogCache {
 
   /** The cache's state; empty when none is written. */
   readState(): EthereumLogCacheState {
-    const text = fileUtils.readText(Path.join(this.path, EthereumLogCache.StateFilename))
-    return text == null ? { addresses: {} } : EthereumLogCacheStateCodec.deserialize(text)
+    return fileUtils
+      .readText(Path.join(this.path, EthereumLogCache.StateFilename))
+      .map(text => EthereumLogCacheStateCodec.deserialize(text))
+      .getOrElse({ addresses: {} })
   }
 
   /**

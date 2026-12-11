@@ -788,12 +788,17 @@ it in the profile's **balance store**,
 
 Earlier versions kept both caches one directory up, without the chain id. They are no longer
 read, because nothing in them tells which chain they are from. Events are scanned again. To
-keep the balances, move them to the chain you know they are from, before the first run (stop
-the recorder's timer while you update):
+keep the balances, move them to the chain you know they are from, before the new version's
+first run. Stop the recorder's service as well as its timer: a run in progress would otherwise
+finish after the move and write to the old directory. The next run stores what a stopped one
+missed while its epoch is still the finalized one; the stopped run shows as failed until then.
 
 ```bash
+systemctl --user stop wex-staking-record@hoodi-bdj5.timer wex-staking-record@hoodi-bdj5.service
 mkdir -p ~/.cache/wex/hoodi-bdj5/560048
 mv -n ~/.cache/wex/hoodi-bdj5/balances ~/.cache/wex/hoodi-bdj5/560048/
+# update wex, then
+systemctl --user start wex-staking-record@hoodi-bdj5.timer
 ```
 
 Each run:

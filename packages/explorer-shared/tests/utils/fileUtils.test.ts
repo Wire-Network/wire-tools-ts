@@ -25,12 +25,12 @@ describe("fileUtils", () => {
   }
 
   describe("readText", () => {
-    it("gives a file's text, and nothing when there is no such file", () => {
-      expect(fileUtils.readText(file)).toBeUndefined()
+    it("gives a file's text, and none when there is no such file", () => {
+      expect(fileUtils.readText(file).isNone()).toBe(true)
       leave("one\ntwo")
-      expect(fileUtils.readText(file)).toBe("one\ntwo")
+      expect(fileUtils.readText(file).getOrThrow()).toBe("one\ntwo")
       leave("")
-      expect(fileUtils.readText(file)).toBe("")
+      expect(fileUtils.readText(file).getOrThrow()).toBe("")
     })
 
     it("fails on one it cannot read, with the failure's own code", () => {
@@ -40,7 +40,7 @@ describe("fileUtils", () => {
     it("reads the file whatever a check for it says", () => {
       leave("one\n")
       jest.spyOn(Fs, "existsSync").mockReturnValue(false)
-      expect(fileUtils.readText(file)).toBe("one\n")
+      expect(fileUtils.readText(file).getOrThrow()).toBe("one\n")
     })
   })
 

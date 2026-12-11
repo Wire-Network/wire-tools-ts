@@ -67,6 +67,13 @@ describe("EthereumLogCache", () => {
     Fs.rmSync(directory, { recursive: true, force: true })
   })
 
+  it("has no addresses before a state is written, and fails on one that is not a state", () => {
+    expect(cache.readState()).toEqual({ addresses: {} })
+    Fs.mkdirSync(cache.path, { recursive: true })
+    Fs.writeFileSync(Path.join(cache.path, EthereumLogCache.StateFilename), "")
+    expect(() => cache.readState()).toThrow()
+  })
+
   it("does not take a state it cannot read for none, nor scan again over it", async () => {
     Fs.mkdirSync(Path.join(cache.path, EthereumLogCache.StateFilename), { recursive: true })
     const { scanner, scans } = createScanner(logs)
