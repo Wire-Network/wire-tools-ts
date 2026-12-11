@@ -19,7 +19,7 @@ import type {
   StakingYield,
   StakingValidatorStage
 } from "../model/index.js"
-import type { ContractRegistry } from "../platform/index.js"
+import type { PinnedContractRegistry } from "../platform/index.js"
 import type { NetworkProfile } from "../profiles/index.js"
 import { StakingInspectorEVM } from "./ethereum/StakingInspectorEVM.js"
 
@@ -150,8 +150,8 @@ export namespace StakingInspector {
   export interface Context {
     /** The network profile. */
     network: NetworkProfile.Named
-    /** Its contracts, interfaces and endpoint. */
-    registry: ContractRegistry
+    /** Its contracts, interfaces and endpoint, and the block every read is made at. */
+    registry: PinnedContractRegistry
     /** The beacon nodes (possibly none). */
     beacon: BeaconClient
     /** The profile's event cache. */
@@ -164,8 +164,6 @@ export namespace StakingInspector {
 
   /** How a staking inspector reads. */
   export interface ReadOptions {
-    /** The block to read at (default {@link LiqEthReader.PinDepth} below the latest). */
-    block?: number
     /** Calls in flight at once (default {@link LiqEthReader.DefaultConcurrency}). */
     concurrency?: number
   }

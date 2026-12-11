@@ -76,8 +76,8 @@ export namespace LiqEthValidators {
     churnPerEpochGwei: bigint
     /** The chain's clock. */
     time: BeaconTime
-    /** The head's time, which the queue was read at. */
-    headTime: Date
+    /** The time of the slot the queue was read at. */
+    readAt: Date
   }
 
   /** What the validators are built from. */
@@ -273,7 +273,7 @@ export namespace LiqEthValidators {
       earliestAt =
         epochs == null
           ? undefined
-          : new Date(queue.headTime.getTime() + Number(epochs * queue.time.secondsPerEpoch) * ProtocolTiming.MsPerSecond)
+          : new Date(queue.readAt.getTime() + Number(epochs * queue.time.secondsPerEpoch) * ProtocolTiming.MsPerSecond)
     return {
       queue: {
         queue: StakingValidator.Queue.beacon,

@@ -1,5 +1,7 @@
 export * from "./asyncIterableUtils.js"
 export * from "./concurrencyUtils.js"
+export * from "./ConfinedDirectory.js"
+export * from "./DirectoryPublication.js"
 export * from "./fileUtils.js"
 export * from "./jsonUtils.js"
 export * from "./StagedDirectory.js"

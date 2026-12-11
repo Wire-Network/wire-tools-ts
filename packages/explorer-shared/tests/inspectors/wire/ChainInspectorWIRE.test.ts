@@ -131,6 +131,8 @@ interface ChainFixture {
   onBlockTrace?: (block: number) => void
   /** The last block the trace API has for a request with these parameters (default: every one). */
   tracedThrough?: (params: Record<string, unknown>) => number
+  /** The blocks the trace API lacks although it has later ones. */
+  untraced?: Set<number>
 }
 
 /** The last block a fixture's trace API has for a request. */
@@ -188,7 +190,7 @@ function stubChain(fixture: ChainFixture) {
     if (args.path === ChainInspectorWIRE.BlockTracePath) {
       const block = Number(params.block_num)
       fixture.onBlockTrace?.(block)
-      if (block > tracedThrough(fixture, params)) return Promise.reject(missingTrace())
+      if (block > tracedThrough(fixture, params) || fixture.untraced?.has(block)) return Promise.reject(missingTrace())
       return {
         number: block,
         status: WireClient.BlockTraceStatus.irreversible,
@@ -421,6 +423,36 @@ describe("ChainInspectorWIRE", () => {
       expect(found.map(({ id }) => id)).toEqual([idOf(4), idOf(5)])
     })
 
+    it("passes over blocks the trace API lacks although it has later ones, when reading every transaction", async () => {
+      const fixture = createFixture(),
+        warnUntraced = jest.spyOn(ChainInspectorWIRE, "warnUntraced")
+      fixture.transactions.set(8, [createTransferTrace(8)])
+      fixture.untraced = new Set([3, 5, 6, 7])
+      stubChain(fixture)
+      const found = await collect(inspector.activity(blockWindow(3, 9)))
+      expect(found.map(({ id }) => id)).toEqual([idOf(4), idOf(8)])
+      expect(warnUntraced.mock.calls).toEqual([
+        [3, 3],
+        [5, 7]
+      ])
+    })
+
+    it("tells a block that will get its trace from one that never will", async () => {
+      const fixture = createFixture(),
+        warnUntraced = jest.spyOn(ChainInspectorWIRE, "warnUntraced")
+      fixture.head = 7
+      fixture.transactions.set(7, [createTransferTrace(7)])
+      fixture.untraced = new Set([5])
+      let traced = 4
+      fixture.tracedThrough = () => traced
+      stubChain(fixture)
+      setTimeout(() => (traced = 7), 60)
+      const following: TimeWindow = { from: blockWindow(4, 4).from, to: new Date(Date.now() + 300), follow: true },
+        found = await collect(inspector.activity(following, { pollIntervalMs: 10, arrivalGraceMs: 0 }))
+      expect(found.map(({ id }) => id)).toEqual([idOf(4), idOf(7)])
+      expect(warnUntraced.mock.calls).toEqual([[5, 5]])
+    })
+
     it("ends once the window is over although the trace API never reached its last blocks", async () => {
       const fixture = createFixture()
       fixture.tracedThrough = () => 4
@@ -498,6 +530,15 @@ describe("ChainInspectorWIRE", () => {
       expect(ChainInspectorWIRE.isMissingTrace(missingTrace())).toBe(true)
       expect(ChainInspectorWIRE.isMissingTrace(missingTrace(500))).toBe(false)
       expect(ChainInspectorWIRE.isMissingTrace(new Error("HTTP 404"))).toBe(false)
+    })
+
+    it("groups blocks into runs of consecutive ones", () => {
+      expect(ChainInspectorWIRE.consecutive([])).toEqual([])
+      expect(ChainInspectorWIRE.consecutive([3, 5, 6, 7, 9])).toEqual([
+        [3, 3],
+        [5, 7],
+        [9, 9]
+      ])
     })
 
     it("recognizes the onblock transaction", () => {

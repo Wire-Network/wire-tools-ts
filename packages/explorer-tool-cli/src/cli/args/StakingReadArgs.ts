@@ -1,4 +1,4 @@
-import { LiqEthReader, type StakingInspector } from "@wireio/explorer-shared"
+import { LiqEthReader, NetworkContractRegistry, type StakingInspector } from "@wireio/explorer-shared"
 import type { Argv } from "yargs"
 
 /** Parsed flags of a command that reads a staking deployment at one block. */
@@ -13,7 +13,9 @@ export interface StakingReadArgs {
 
 /** How a staking deployment is read. */
 export interface StakingReadOptions {
-  /** The block and the reads in flight. */
+  /** The block the deployment is read at: its contracts' interfaces and their state. */
+  block?: number
+  /** The reads in flight. */
   read: StakingInspector.ReadOptions
   /** Whether to rebuild the event cache first. */
   refresh: boolean
@@ -27,7 +29,7 @@ export interface StakingReadOptions {
  */
 export function applyStakingReadArgs(builder: Argv): Argv {
   return builder
-    .option("block", { type: "number", describe: `the block to read at (default ${LiqEthReader.PinDepth} below the latest)` })
+    .option("block", { type: "number", describe: `the block to read at (default ${NetworkContractRegistry.PinDepth} below the latest)` })
     .option("refresh", { type: "boolean", describe: "rebuild the profile's event cache from the deploy block" })
     .option("concurrency", { type: "number", describe: `reads in flight at once (default ${LiqEthReader.DefaultConcurrency})` })
 }
@@ -40,5 +42,5 @@ export function applyStakingReadArgs(builder: Argv): Argv {
  */
 export function toStakingReadOptions(args: StakingReadArgs): StakingReadOptions {
   const { block, concurrency, refresh = false } = args
-  return { read: { block, concurrency }, refresh }
+  return { block, read: { concurrency }, refresh }
 }

@@ -162,14 +162,15 @@ describe("ExplorerContext", () => {
 
     it("runs the reads through an inspector made for the chain and the read, and closes it", async () => {
       const staking = createFakeStakingInspector(),
-        { context, createNetworkRegistry, createStakingInspector } = createTestContext(createFakeInspector(), undefined, undefined, staking),
+        { context, createNetworkRegistry, createStakingInspector, networkRegistry } = createTestContext(createFakeInspector(), undefined, undefined, staking),
         view = toStakingViewOptions({ network: TestNetworkName, block: 9, concurrency: 2 }, false, environment)
       await expect(context.withStakingInspector(view, async inspector => inspector.chain)).resolves.toBe(ChainKind.EVM)
       expect(createNetworkRegistry).toHaveBeenCalledWith(view.network, environment, 9)
-      expect(createStakingInspector).toHaveBeenCalledWith(ChainKind.EVM, expect.objectContaining({ network: view.network }), {
-        block: 9,
-        concurrency: 2
-      })
+      expect(createStakingInspector).toHaveBeenCalledTimes(1)
+      const [[chain, staked, read]] = createStakingInspector.mock.calls
+      expect([chain, read]).toEqual([ChainKind.EVM, { concurrency: 2 }])
+      expect(staked).toMatchObject({ network: view.network })
+      expect(staked.registry).toBe(networkRegistry)
       expect(staking.close).toHaveBeenCalledTimes(1)
     })
 

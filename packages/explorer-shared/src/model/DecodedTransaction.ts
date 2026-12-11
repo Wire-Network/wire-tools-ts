@@ -148,8 +148,8 @@ export interface DecodedTransaction {
   id: string
   /** The block number (Ethereum, WIRE) or slot (Solana). */
   block: number
-  /** When the block was produced. */
-  time: Date
+  /** When the block was produced; absent when the node does not know (a Solana slot without a block time). */
+  time?: Date
   /** Whether the transaction succeeded. */
   status: TransactionStatus
   /** The account that signed and paid. */

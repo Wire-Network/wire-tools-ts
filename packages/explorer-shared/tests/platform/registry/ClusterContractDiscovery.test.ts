@@ -9,7 +9,7 @@ import {
   toURL,
   WireClient
 } from "@wireio/cluster-tool"
-import { ClusterContractDiscovery } from "@wireio/explorer-shared"
+import { ClusterContractDiscovery, EthereumArtifactIndex } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { SysioContracts } from "@wireio/sdk-core"
 import { ethers } from "ethers"
@@ -58,6 +58,11 @@ describe("ClusterContractDiscovery", () => {
     it("keeps the artifact's or first recorded name otherwise", () => {
       expect(ClusterContractDiscovery.labelOf(["BeaconStateV1"], "BeaconStateV1")).toBe("BeaconStateV1")
       expect(ClusterContractDiscovery.labelOf(["Token", "Accounting"])).toBe("Token")
+    })
+
+    it("is always a recorded name, whichever version the code is", () => {
+      expect(ClusterContractDiscovery.labelOf(["BeaconStateV1"], "BeaconStateV2")).toBe("BeaconStateV1")
+      expect(ClusterContractDiscovery.labelOf(["PoolV2"])).toBe("PoolV2")
     })
   })
 
@@ -142,6 +147,43 @@ describe("ClusterContractDiscovery", () => {
         implementationLabels: [PoolFirstImplementation]
       })
       expect(await poolAt(PoolUpgradeBlock)).toMatchObject({ interfaceName: "PoolV2", implementation: PoolImplementation })
+    })
+
+    it("leaves an address without code unbound: a contract not deployed at the block, or a wallet", async () => {
+      const { getStorage, getCode } = stubEthereumNode()
+      getStorage.mockResolvedValue(ethers.ZeroHash)
+      getCode.mockResolvedValue(EthereumArtifactIndex.NoCode)
+      const { contracts, labels } = await ClusterContractDiscovery.discoverEthereum([{ Pool: PoolAddress, PoolV2: PoolAddress }], {
+        ethereumPath: fixture.config.ethereumPath,
+        endpoint: toURL(fixture.config.bind.anvil.port, Localhost),
+        nodeAnswers: true,
+        chainId: 31_337,
+        block: 1
+      })
+      expect(contracts).toHaveLength(1)
+      expect(contracts[0].contract).toMatchObject({ label: "Pool", aliases: ["PoolV2"], address: PoolAddress })
+      expect(contracts[0].contract.interfaceName).toBeUndefined()
+      expect(contracts[0].contract.interfaceSource).toBeUndefined()
+      expect(contracts[0].contractInterface).toBeUndefined()
+      expect(contracts[0].versionInterfaces).toEqual([])
+      expect(labels).toEqual([])
+    })
+
+    it("matches the code to any compiled version of the name recorded, which may be an earlier or later one", async () => {
+      stubEthereumNode()
+      const poolNamed = async (name: string, block?: number) =>
+        (
+          await ClusterContractDiscovery.discoverEthereum([{ [name]: PoolAddress }], {
+            ethereumPath: fixture.config.ethereumPath,
+            endpoint: toURL(fixture.config.bind.anvil.port, Localhost),
+            nodeAnswers: true,
+            chainId: 31_337,
+            block
+          })
+        ).contracts[0].contract
+      expect(await poolNamed("Pool")).toMatchObject({ label: "Pool", interfaceName: "PoolV2" })
+      expect(await poolNamed("PoolV2", PoolUpgradeBlock - 1)).toMatchObject({ label: "PoolV2", interfaceName: "PoolV1", aliases: [] })
+      expect(await poolNamed("PoolV3")).toMatchObject({ label: "PoolV3", interfaceName: "PoolV2" })
     })
 
     it("fails at a block the node cannot read, rather than match a version that may be newer", async () => {

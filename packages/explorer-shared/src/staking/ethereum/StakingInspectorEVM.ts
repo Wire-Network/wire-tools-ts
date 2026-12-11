@@ -46,7 +46,8 @@ import { LiqEthYieldSnapshots } from "./LiqEthYieldSnapshots.js"
 const log = getLogger(__filename)
 
 /**
- * Ethereum's staking views (liqETH): every contract read at one pinned block,
+ * Ethereum's staking views (liqETH): every contract read at the block its
+ * interface was resolved at,
  * the events from the profile's cache, the pending-key queue from storage, and
  * — when the profile names a beacon node — the beacon chain's records of the
  * deposited keys and its deposit queue; and the recording of the validators'
@@ -135,7 +136,7 @@ export class StakingInspectorEVM implements StakingInspector {
 
   /** {@inheritDoc StakingInspector.record} */
   async record(): Promise<StakingBalanceRecord.List> {
-    const block = await this.pinnedBlock(),
+    const { block } = this.context.registry,
       { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
       pinned = await EthereumProvider.awaitBlock(this.inspector.provider, block),
       deployment = LiqEthDeployment.create(this.context.registry)
@@ -173,12 +174,6 @@ export class StakingInspectorEVM implements StakingInspector {
   /** The profile's beacon nodes, by host or variable. */
   private get beaconNodes(): string[] {
     return this.context.network.profile.ethereum.beacon.map(NetworkEndpoint.describe)
-  }
-
-  /** The block every contract read uses: the one asked for, else {@link LiqEthReader.PinDepth} below the latest. */
-  private async pinnedBlock(): Promise<number> {
-    const { block = (await this.inspector.provider.getBlockNumber()) - LiqEthReader.PinDepth } = this.options
-    return block
   }
 
   /**
@@ -307,7 +302,7 @@ export class StakingInspectorEVM implements StakingInspector {
   /** Every validator, with what it was read from (the other views continue with its reader, events and uploads). */
   private async readValidators(): Promise<StakingInspectorEVM.ValidatorsRead> {
     const { provider } = this.inspector,
-      block = await this.pinnedBlock(),
+      { block } = this.context.registry,
       { concurrency = LiqEthReader.DefaultConcurrency } = this.options,
       pinned = await EthereumProvider.awaitBlock(provider, block),
       finalized = await EthereumProvider.awaitBlock(provider, StakingInspectorEVM.FinalizedTag),
@@ -322,7 +317,7 @@ export class StakingInspectorEVM implements StakingInspector {
       uploads = await LiqEthDiscovery.readUploads(this.inspector, events.decoded, concurrency),
       keys = await this.readKeys(reader, events, pending?.snapshot, uploads),
       blockTime = BeaconTime.toDate(BigInt(pinned.timestamp)),
-      beacon = await this.readBeacon(keys)
+      beacon = await this.readBeacon(keys, block, blockTime)
     if (beacon.read.read) await this.recordMissing(reader)
     const validators = LiqEthValidators.build({
         keys,
@@ -384,10 +379,16 @@ export class StakingInspectorEVM implements StakingInspector {
 
   /**
    * The beacon chain's records of the deposited keys, and its deposit queue when
-   * a deposited key is not on the chain yet. No node configured, or none
-   * answering, leaves both empty and says why.
+   * a deposited key is not on the chain yet, both at the pinned block's slot, so
+   * they describe the moment the contracts are read at. No node configured, none
+   * answering, or none that still has that slot's state leaves both empty and
+   * says why.
    */
-  private async readBeacon(keys: LiqEthValidators.KeyRead[]): Promise<StakingInspectorEVM.BeaconRead> {
+  private async readBeacon(
+    keys: LiqEthValidators.KeyRead[],
+    block: number,
+    blockTime: Date
+  ): Promise<StakingInspectorEVM.BeaconRead> {
     const { beacon } = this.context,
       nodes = this.beaconNodes,
       unread = (error?: string): StakingInspectorEVM.BeaconRead => ({
@@ -400,15 +401,12 @@ export class StakingInspectorEVM implements StakingInspector {
       .filter(LiqEthValidators.isStored)
       .filter(key => !StakingInspectorEVM.QueuedStatuses.includes(LiqEthKeyStatus.of(DecodedValue.toBigInt(key.status))))
       .map(key => String(key.pubkey).toLowerCase())
+    let slot: bigint
     try {
-      const [genesis, spec, head] = [
-          await beacon.genesis(),
-          await beacon.spec(),
-          await beacon.header(BeaconClient.NamedState.head)
-        ],
-        time = BeaconTime.fromBeacon(genesis, spec),
-        slot = BigInt(head.header.message.slot),
-        validators = deposited.length > 0 ? await beacon.validators(Number(slot), deposited) : [],
+      const [genesis, spec] = [await beacon.genesis(), await beacon.spec()],
+        time = BeaconTime.fromBeacon(genesis, spec)
+      slot = time.slotAt(blockTime)
+      const validators = deposited.length > 0 ? await beacon.validators(Number(slot), deposited) : [],
         known = new Set(validators.map(validator => validator.validator.pubkey.toLowerCase())),
         waiting = deposited.filter(pubkey => !known.has(pubkey)),
         queue =
@@ -417,14 +415,16 @@ export class StakingInspectorEVM implements StakingInspector {
                 deposits: await beacon.pendingDeposits(Number(slot)),
                 churnPerEpochGwei: BigInt(spec[StakingInspectorEVM.ChurnLimitKey] ?? 0),
                 time,
-                headTime: time.slotTime(slot)
+                readAt: time.slotTime(slot)
               }
             : undefined
       return { read: { nodes, read: true }, validators, ...(queue != null && { queue }) }
     } catch (error) {
       if (!(error instanceof BeaconUnavailableError)) throw error
-      log.warn(`[explorer] ${error.message}; the beacon columns are left out`)
-      return unread(error.message)
+      const reason =
+        slot == null ? error.message : `${error.message}; beacon nodes keep recent states only, and may not have that of block ${block} (slot ${slot})`
+      log.warn(`[explorer] ${reason}; the beacon columns are left out`)
+      return unread(reason)
     }
   }
 }

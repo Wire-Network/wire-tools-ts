@@ -38,7 +38,7 @@ describe("StakingInspector", () => {
           balances: undefined,
           createInspector: jest.fn(() => ({ close }) as unknown as ChainInspectorEVM)
         },
-        inspector = StakingInspector.create(ChainKind.EVM, context, { block: 5 })
+        inspector = StakingInspector.create(ChainKind.EVM, context, { concurrency: 2 })
       expect(inspector).toBeInstanceOf(StakingInspectorEVM)
       expect(inspector.chain).toBe(ChainKind.EVM)
       inspector.close()

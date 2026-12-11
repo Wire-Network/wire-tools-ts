@@ -11,10 +11,10 @@ import {
   EthereumLogCache,
   EthereumLogScanner,
   EthereumProvider,
+  HttpError,
   LiqEthContract,
   LiqEthDiscovery,
   LiqEthPendingKeys,
-  LiqEthReader,
   LiqEthYieldRounds,
   StakingBalanceRecordOutcome,
   StakingBalanceRecordReason,
@@ -53,8 +53,7 @@ import {
   type FakeAnswer
 } from "./stakingFixtures.js"
 
-const Latest = 1_000,
-  Finalized = 990,
+const Finalized = 990,
   DeployBlock = 100,
   LogBlock = 500,
   BlockTimestamp = 1_796_000_000,
@@ -80,7 +79,10 @@ const Latest = 1_000,
   RoundTarget = BigInt(Bdj5Snapshot.ts),
   Genesis = { genesis_time: "1742213400" },
   Spec = { SECONDS_PER_SLOT: "12", SLOTS_PER_EPOCH: "32", [StakingInspectorEVM.ChurnLimitKey]: "256000000000" },
-  HeadSlot = 4_000_000
+  /** The slot of the finalized epoch the beacon node reports. */
+  FinalizedSlot = 4_000_000,
+  /** The slot running at {@link BlockTimestamp}. */
+  PinnedSlot = Math.floor((BlockTimestamp - Number(Genesis.genesis_time)) / Number(Spec.SECONDS_PER_SLOT))
 
 /** A raw log a contract (the StakingModule unless named) emitted at {@link LogBlock}. */
 function rawLog(topic: string, transactionHash: string, logIndex: number, contract = LiqEthContract.StakingModule): EthereumLog {
@@ -160,8 +162,7 @@ function createBeacon(): BeaconClient {
     genesis: jest.fn(async () => Genesis),
     spec: jest.fn(async () => Spec),
     describe: jest.fn(() => "beacon.example"),
-    header: jest.fn(async () => ({ header: { message: { slot: String(HeadSlot) } } })),
-    finalityCheckpoints: jest.fn(async () => ({ finalized: { epoch: String(HeadSlot / Number(Spec.SLOTS_PER_EPOCH)), root: "0x" } })),
+    finalityCheckpoints: jest.fn(async () => ({ finalized: { epoch: String(FinalizedSlot / Number(Spec.SLOTS_PER_EPOCH)), root: "0x" } })),
     balances: jest.fn(async () => [{ index: String(ValidatorIndex), balance: "32083000000" }]),
     validators: jest.fn(async () => [
       {
@@ -202,7 +203,6 @@ describe("StakingInspectorEVM", () => {
       { inspector } = createFakeInspector(answer)
     fake = Object.assign(inspector, {
       provider: {
-        getBlockNumber: jest.fn(async () => Latest),
         getBlock: jest.fn(async (tag: number | string) => ({
           number: tag === StakingInspectorEVM.FinalizedTag ? Finalized : tag,
           timestamp: BlockTimestamp
@@ -268,7 +268,7 @@ describe("StakingInspectorEVM", () => {
       expect(list).toMatchObject({
         chain: ChainKind.EVM,
         network: "hoodi-test",
-        block: Latest - LiqEthReader.PinDepth,
+        block: FixedRegistry.Block,
         time: new Date(BlockTimestamp * 1_000),
         beacon: { nodes: ["beacon.example"], read: true }
       })
@@ -283,24 +283,47 @@ describe("StakingInspectorEVM", () => {
       expect(deposited.depositedAt).toEqual(new Date(BlockTimestamp * 1_000))
       expect(active).toMatchObject({ index: ValidatorIndex, indexRecorded: true, activationEpoch: 90n, beacon: { status: BeaconValidatorStatus.active_ongoing } })
       expect(fake.transactionCall).toHaveBeenCalledWith(UploadHash)
-      expect(context.beacon.validators).toHaveBeenCalledWith(HeadSlot, [ActivePubkey, DepositedPubkey])
-      expect(context.beacon.pendingDeposits).toHaveBeenCalledWith(HeadSlot)
+      expect(context.beacon.validators).toHaveBeenCalledWith(PinnedSlot, [ActivePubkey, DepositedPubkey])
+      expect(context.beacon.pendingDeposits).toHaveBeenCalledWith(PinnedSlot)
     })
 
-    it("reads at the block it is given, and keeps the stages and operators asked for", async () => {
-      const list = await new StakingInspectorEVM(context, { block: 777, concurrency: 1 }).validators({
+    it("reads at the block its contracts are as of, and keeps the stages and operators asked for", async () => {
+      const list = await new StakingInspectorEVM({ ...context, registry: fixture.registry.at(777) }, { concurrency: 1 }).validators({
         stages: [StakingValidatorStage.registered, StakingValidatorStage.deposited],
         operators: ["x"]
       })
       expect(list.block).toBe(777)
       expect(list.validators.map(validator => validator.id)).toEqual([DepositedDigest])
-      expect(fake.provider.getBlockNumber).not.toHaveBeenCalled()
+    })
+
+    it("reads the beacon chain at the slot of the block its contracts are as of, not at its head", async () => {
+      const slotsBack = 900,
+        timestamp = BlockTimestamp - slotsBack * Number(Spec.SECONDS_PER_SLOT)
+      jest.mocked(fake.provider.getBlock).mockImplementation(
+        async tag => ({ number: tag === StakingInspectorEVM.FinalizedTag ? Finalized : tag, timestamp: tag === 777 ? timestamp : BlockTimestamp }) as ethers.Block
+      )
+      const list = await new StakingInspectorEVM({ ...context, registry: fixture.registry.at(777) }).validators()
+      expect(list.time).toEqual(new Date(timestamp * 1_000))
+      expect(context.beacon.validators).toHaveBeenCalledWith(PinnedSlot - slotsBack, [ActivePubkey, DepositedPubkey])
+      expect(context.beacon.pendingDeposits).toHaveBeenCalledWith(PinnedSlot - slotsBack)
+    })
+
+    it("leaves the beacon columns out, naming the block and slot, when no beacon node has that block's state any more", async () => {
+      jest.mocked(context.beacon.validators).mockRejectedValue(new BeaconUnavailableError("no beacon node answers", { cause: new HttpError(404, "Not Found") }))
+      const list = await new StakingInspectorEVM({ ...context, registry: fixture.registry.at(777) }).validators()
+      expect(list.beacon).toEqual({
+        nodes: ["beacon.example"],
+        read: false,
+        error: expect.stringMatching(new RegExp(`no beacon node answers.*block 777 \\(slot ${PinnedSlot}\\)`))
+      })
+      expect(list.validators.every(validator => validator.beacon == null)).toBe(true)
+      expect(list.validators.map(validator => validator.stage)).toContain(StakingValidatorStage.active)
     })
 
     it("fails, naming the block, when the node does not have it", async () => {
       jest.mocked(fake.provider.getBlock).mockResolvedValue(null)
       jest.useFakeTimers()
-      const inspector = new StakingInspectorEVM(context, { block: 999_999 }),
+      const inspector = new StakingInspectorEVM({ ...context, registry: fixture.registry.at(999_999) }),
         failures = [inspector.validators(), inspector.record()].map(read => expect(read).rejects.toThrow("the node has no block 999999"))
       await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientAttempts * EthereumProvider.DefaultTransientDelayMs)
       await Promise.all(failures)
@@ -323,7 +346,7 @@ describe("StakingInspectorEVM", () => {
       const record = jest.spyOn(Logger.prototype, "log")
       jest.mocked(context.beacon.genesis).mockRejectedValue(new BeaconUnavailableError("no beacon node answers", { cause: new Error("ECONNREFUSED") }))
       const list = await new StakingInspectorEVM(context).validators()
-      expect(list.beacon).toMatchObject({ read: false, error: expect.stringContaining("no beacon node answers") })
+      expect(list.beacon).toMatchObject({ read: false, error: expect.stringMatching(/^no beacon node answers$/) })
       expect(record.mock.calls.some(([level, message]) => level === "warn" && String(message).includes("the beacon columns are left out"))).toBe(true)
     })
 
@@ -332,8 +355,8 @@ describe("StakingInspectorEVM", () => {
       await new StakingInspectorEVM(context).validators()
       expect(context.beacon.finalityCheckpoints).toHaveBeenCalledWith(BeaconClient.NamedState.head)
       expect(context.beacon.balances).toHaveBeenCalledTimes(1)
-      expect(context.beacon.balances).toHaveBeenCalledWith(HeadSlot, [String(ValidatorIndex)])
-      expect(context.balances.balancesAt(HeadSlot)).toEqual(new Map([[String(ValidatorIndex), 32_083_000_000n]]))
+      expect(context.beacon.balances).toHaveBeenCalledWith(FinalizedSlot, [String(ValidatorIndex)])
+      expect(context.balances.balancesAt(FinalizedSlot)).toEqual(new Map([[String(ValidatorIndex), 32_083_000_000n]]))
     })
 
     it("goes on with a warning when storing the balances fails, and stores nothing when no beacon node answered", async () => {
@@ -365,7 +388,7 @@ describe("StakingInspectorEVM", () => {
   describe("operators", () => {
     it("gives each operator its bond, reservation and verdict, counting its keys by stage", async () => {
       const list = await new StakingInspectorEVM(context).operators()
-      expect(list).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, beacon: { read: true } })
+      expect(list).toMatchObject({ network: "hoodi-test", block: FixedRegistry.Block, beacon: { read: true } })
       expect(list.operators.map(operator => [operator.operator.label, operator.verdict, operator.keys])).toEqual([
         ["deployer", StakingOperatorVerdict.fullyReserved, { [StakingValidatorStage.registered]: 1, [StakingValidatorStage.active]: 1 }],
         ["X", StakingOperatorVerdict.notBonded, { [StakingValidatorStage.deposited]: 1 }]
@@ -384,12 +407,12 @@ describe("StakingInspectorEVM", () => {
   describe("flows", () => {
     it("reads the funds coming in and going out at the pinned block, with the deposits on their way", async () => {
       const flows = await new StakingInspectorEVM(context).flows()
-      expect(flows).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, beacon: { read: true } })
+      expect(flows).toMatchObject({ network: "hoodi-test", block: FixedRegistry.Block, beacon: { read: true } })
       expect(flows.incoming.inFlight.map(validator => validator.pubkey)).toEqual([DepositedPubkey])
       expect(flows.incoming.inFlightAmount.value).toBe(32n * Ether)
       expect(flows.incoming.stakeBuffer.value).toBe(5n * Ether)
       expect(flows.outgoing.withdrawals).toMatchObject({ requests: [], claimed: 0 })
-      expect(jest.mocked(fake.provider.getBalance).mock.calls.every(([, block]) => block === Latest - LiqEthReader.PinDepth)).toBe(true)
+      expect(jest.mocked(fake.provider.getBalance).mock.calls.every(([, block]) => block === FixedRegistry.Block)).toBe(true)
     })
   })
 
@@ -403,7 +426,7 @@ describe("StakingInspectorEVM", () => {
         balances: { [String(ValidatorIndex)]: "32082923579" }
       })
       const list = await new StakingInspectorEVM(context).rounds({ allEarnings: true })
-      expect(list).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, finalized: 1 })
+      expect(list).toMatchObject({ network: "hoodi-test", block: FixedRegistry.Block, finalized: 1 })
       expect(list.rounds).toHaveLength(1)
       const [round] = list.rounds
       expect(round).toMatchObject({
@@ -419,7 +442,7 @@ describe("StakingInspectorEVM", () => {
 
     it("totals every finalized round's yield and rates it over each period, from the same read", async () => {
       const read = await new StakingInspectorEVM(context).yield()
-      expect(read).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, rounds: 1 })
+      expect(read).toMatchObject({ network: "hoodi-test", block: FixedRegistry.Block, rounds: 1 })
       expect(read.windows.map(window => window.window)).toEqual([
         StakingYieldWindow.lastRound,
         StakingYieldWindow.week,
@@ -451,7 +474,7 @@ describe("StakingInspectorEVM", () => {
         balances: { [String(ValidatorIndex)]: "32082923579" }
       })
       const detail = await new StakingInspectorEVM(context).validator(String(ValidatorIndex), { readings: 1 })
-      expect(detail).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, validator: { pubkey: ActivePubkey, index: ValidatorIndex } })
+      expect(detail).toMatchObject({ network: "hoodi-test", block: FixedRegistry.Block, validator: { pubkey: ActivePubkey, index: ValidatorIndex } })
       expect(detail.lifecycle.map(event => [event.name, event.naming, event.transaction, event.time])).toEqual([
         [LiqEthDiscovery.KeyUploadedEvent, ["id"], UploadHash, new Date(BlockTimestamp * 1_000)]
       ])
@@ -479,7 +502,7 @@ describe("StakingInspectorEVM", () => {
   describe("summary", () => {
     it("gives the validators by stage, the operators, the flows and the yield from one read", async () => {
       const summary = await new StakingInspectorEVM(context).summary()
-      expect(summary).toMatchObject({ network: "hoodi-test", block: Latest - LiqEthReader.PinDepth, beacon: { read: true } })
+      expect(summary).toMatchObject({ network: "hoodi-test", block: FixedRegistry.Block, beacon: { read: true } })
       expect(summary.validators).toMatchObject({
         total: 3,
         stages: { [StakingValidatorStage.registered]: 1, [StakingValidatorStage.deposited]: 1, [StakingValidatorStage.active]: 1 },
@@ -511,14 +534,14 @@ describe("StakingInspectorEVM", () => {
       expect(list).toMatchObject({
         chain: ChainKind.EVM,
         network: "hoodi-test",
-        block: Latest - LiqEthReader.PinDepth,
+        block: FixedRegistry.Block,
         beacon: { nodes: ["beacon.example"], read: true },
         validators: 1,
         snapshots: { path: snapshotsPath, files: 1, unreadable: 0 },
         recent: { epochs: 0, missed: [] }
       })
       expect(list.records.map(record => [record.slot, record.reason, record.outcome, record.stored])).toEqual([
-        [HeadSlot, StakingBalanceRecordReason.finalizedEpoch, StakingBalanceRecordOutcome.stored, 1],
+        [FinalizedSlot, StakingBalanceRecordReason.finalizedEpoch, StakingBalanceRecordOutcome.stored, 1],
         [Bdj5Snapshot.slot, StakingBalanceRecordReason.snapshot, StakingBalanceRecordOutcome.stored, 3]
       ])
       expect(fake.transactionCall).toHaveBeenCalledWith(SubmitHash)

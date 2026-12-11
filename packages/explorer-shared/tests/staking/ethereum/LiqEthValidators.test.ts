@@ -16,7 +16,7 @@ import { ethers } from "ethers"
 
 const Operator = ethers.getAddress("0x00000000000000000000000000000000000000e1"),
   BlockTime = new Date("2026-12-08T12:00:00Z"),
-  HeadTime = new Date("2026-12-08T12:00:12Z"),
+  ReadAt = new Date("2026-12-08T12:00:12Z"),
   Time = new BeaconTime(1_742_213_400n, 12n, 32n),
   ChurnGwei = 256_000_000_000n,
   DepositGwei = 32_000_000_000n
@@ -134,11 +134,11 @@ describe("LiqEthValidators", () => {
             deposits: [pendingDeposit("01", 400_000_000_000n), pendingDeposit("02", 200_000_000_000n), pendingDeposit("aa"), pendingDeposit("03")],
             churnPerEpochGwei: ChurnGwei,
             time: Time,
-            headTime: HeadTime
+            readAt: ReadAt
           }
         }),
         // 600 ETH ahead + its own 32 = 632 ETH, three epochs of 256 ETH, 384 s each.
-        earliestAt = new Date(HeadTime.getTime() + 3 * 384 * 1_000)
+        earliestAt = new Date(ReadAt.getTime() + 3 * 384 * 1_000)
       expect(validator).toMatchObject({
         stage: StakingValidatorStage.deposited,
         depositedAt: new Date(1_796_000_000_000),
@@ -149,7 +149,7 @@ describe("LiqEthValidators", () => {
     })
 
     it("gives no place to a deposit the beacon queue does not hold, or when the queue was not read", () => {
-      const queue = { deposits: [pendingDeposit("01")], churnPerEpochGwei: ChurnGwei, time: Time, headTime: HeadTime },
+      const queue = { deposits: [pendingDeposit("01")], churnPerEpochGwei: ChurnGwei, time: Time, readAt: ReadAt },
         [missing] = build([keyRead({ byte: "aa", status: LiqEthKeyStatus.ACTIVE })], { beaconQueue: queue }),
         [unread] = build([keyRead({ byte: "aa", status: LiqEthKeyStatus.ACTIVE })])
       expect(missing).toMatchObject({ stage: StakingValidatorStage.deposited })
@@ -160,7 +160,7 @@ describe("LiqEthValidators", () => {
 
     it("names no earliest activation without a churn", () => {
       const [validator] = build([keyRead({ byte: "aa", status: LiqEthKeyStatus.ACTIVE })], {
-        beaconQueue: { deposits: [pendingDeposit("aa")], churnPerEpochGwei: 0n, time: Time, headTime: HeadTime }
+        beaconQueue: { deposits: [pendingDeposit("aa")], churnPerEpochGwei: 0n, time: Time, readAt: ReadAt }
       })
       expect(validator.queue).toMatchObject({ position: 1, ahead: { value: 0n } })
       expect(validator.queue.earliestAt).toBeUndefined()

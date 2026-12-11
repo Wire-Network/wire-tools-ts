@@ -136,7 +136,7 @@ export namespace OppFollower {
       envelopes.forEach(({ checksum }) => seen.add(checksum))
       unresolved.push(...sources.flatMap(source => source.unresolved))
       const found = await mapSeries(
-        sortBy(envelopes, ({ time }) => time.getTime()),
+        OppEnvelopeStore.inOrder(envelopes),
         envelope => resolveHop(registry, envelope, depth, context)
       )
       hops.push(...found)

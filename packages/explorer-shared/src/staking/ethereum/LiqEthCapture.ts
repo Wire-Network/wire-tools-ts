@@ -6,7 +6,6 @@ import { ProtocolTiming } from "@wireio/cluster-tool"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
-import type { ethers } from "ethers"
 import { defaults, identity } from "lodash"
 import { z } from "zod"
 
@@ -15,7 +14,7 @@ import type { EthereumLogCache } from "../../events/index.js"
 import type { ChainInspector } from "../../inspectors/index.js"
 import { ChainInspectorEVM } from "../../inspectors/evm/index.js"
 import { DecodedEvent, type ContractState, type DecodedValue } from "../../model/index.js"
-import type { ContractRegistry } from "../../platform/index.js"
+import type { PinnedContractRegistry } from "../../platform/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { OutputFormat, ExplorerRenderer } from "../../rendering/index.js"
 import { jsonUtils, mapConcurrent, StagedDirectory } from "../../utils/index.js"
@@ -31,8 +30,6 @@ const log = getLogger(__filename)
 
 /** What a caller may set on a capture. */
 export interface LiqEthCaptureOptions {
-  /** The block to read at. */
-  block?: number
   /** Calls and transactions in flight at once. */
   concurrency?: number
 }
@@ -59,14 +56,13 @@ export type LiqEthCapturedFiles = z.infer<typeof LiqEthCapturedFilesSchema>
 export const LiqEthCapturedFilesCodec = SchemaCodec.create<LiqEthCapturedFiles>(LiqEthCapturedFilesSchema)
 
 /**
- * The defaults of a capture: {@link LiqEthReader.PinDepth} blocks below the
- * node's latest, {@link LiqEthReader.DefaultConcurrency} reads in flight.
+ * The defaults of a capture: {@link LiqEthReader.DefaultConcurrency} reads in
+ * flight.
  *
- * @param provider - The node.
  * @returns The default options.
  */
-export async function createLiqEthCaptureDefaultOptions(provider: ethers.JsonRpcProvider): Promise<LiqEthCaptureOptions> {
-  return { block: (await provider.getBlockNumber()) - LiqEthReader.PinDepth, concurrency: LiqEthReader.DefaultConcurrency }
+export function createLiqEthCaptureDefaultOptions(): LiqEthCaptureOptions {
+  return { concurrency: LiqEthReader.DefaultConcurrency }
 }
 
 /**
@@ -121,8 +117,8 @@ export namespace LiqEthCapture {
   export interface Context {
     /** The network profile. */
     network: NetworkProfile.Named
-    /** Its contracts, interfaces and Ethereum endpoint. */
-    registry: ContractRegistry
+    /** Its contracts, interfaces and Ethereum endpoint, and the block everything is read at. */
+    registry: PinnedContractRegistry
     /** Creates the inspector the capture reads through (default {@link LiqEthCapture.createInspector}; tests substitute one). */
     createInspector?: (inspectorContext: ChainInspector.Context) => ChainInspectorEVM
     /** The beacon nodes (possibly none). */
@@ -234,8 +230,9 @@ export namespace LiqEthCapture {
       inspector = create({ endpoint: registry.assertEndpoint(ChainKind.EVM), interfaces: registry.interfaces }),
       directory = new StagedDirectory(outputPath)
     try {
+      await directory.recover()
       const manifest = await capture(context, inspector, directory, options)
-      directory.publish(capturedFiles(outputPath))
+      await directory.publish(() => capturedFiles(outputPath))
       return manifest
     } finally {
       directory.discard()
@@ -275,8 +272,8 @@ export namespace LiqEthCapture {
   ): Promise<Manifest> {
     const { network, registry } = context,
       { provider } = inspector,
-      config = defaults({ ...options }, await createLiqEthCaptureDefaultOptions(provider)) as LiqEthCaptureConfig,
-      { block } = config,
+      { block } = registry,
+      config = defaults({ ...options }, createLiqEthCaptureDefaultOptions()) as LiqEthCaptureConfig,
       pinned = await EthereumProvider.awaitBlock(provider, block),
       finalized = await EthereumProvider.awaitBlock(provider, FinalizedTag),
       deployment = LiqEthDeployment.create(registry),
@@ -380,7 +377,7 @@ export namespace LiqEthCapture {
     return events
   }
 
-  /** Each transaction that emitted an event, decoded; a failure is logged and counted. */
+  /** Each transaction that emitted an event, decoded and written; one that cannot be read or decoded is logged and counted. */
   async function captureTransactions(
     inspector: ChainInspectorEVM,
     events: LiqEthEvents.Read,
@@ -388,21 +385,15 @@ export namespace LiqEthCapture {
     write: (file: string, value: unknown) => void
   ): Promise<TransactionsWritten> {
     const hashes = [...new Set(events.raw.map(entry => entry.transactionHash.toLowerCase()))],
-      outcomes = await mapConcurrent(
-        hashes,
-        concurrency,
-        hash =>
-          inspector
-            .transaction(hash)
-            .then(transaction => {
-              write(Path.join(TransactionsSubpath, `${hash}${JsonExtension}`), JSON.parse(ExplorerRenderer.transaction(OutputFormat.json, transaction)))
-              return true
-            })
-            .catch(error => {
-              log.warn(`[explorer] transaction ${hash} could not be decoded: ${error instanceof Error ? error.message : String(error)}`)
-              return false
-            })
-      )
+      outcomes = await mapConcurrent(hashes, concurrency, async hash => {
+        const transaction = await inspector.transaction(hash).catch(error => {
+          log.warn(`[explorer] transaction ${hash} could not be decoded: ${error instanceof Error ? error.message : String(error)}`)
+          return undefined
+        })
+        if (transaction == null) return false
+        write(Path.join(TransactionsSubpath, `${hash}${JsonExtension}`), JSON.parse(ExplorerRenderer.transaction(OutputFormat.json, transaction)))
+        return true
+      })
     return { written: outcomes.filter(Boolean).length, failed: outcomes.filter(outcome => !outcome).length }
   }
 

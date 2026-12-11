@@ -9,6 +9,7 @@ import { identity } from "lodash"
 
 import {
   createRegistryFixture,
+  LatestBlock,
   PoolAddress,
   PoolFirstImplementation,
   PoolImplementation,
@@ -64,6 +65,7 @@ describe("NetworkContractRegistry", () => {
       pool = registry.find("Pool")[0],
       { addressBook } = registry.interfaces
     expect(registry.network).toBe(network)
+    expect(registry.block).toBe(LatestBlock - NetworkContractRegistry.PinDepth)
     expect(registry.contracts).toHaveLength(2)
     expect(pool).toMatchObject({ label: "Pool", aliases: ["PoolV2"], interfaceName: "PoolV2", implementation: PoolImplementation })
     expect(registry.interfaces.forAddress(ChainKind.EVM, PoolImplementation)).toBeDefined()
@@ -77,9 +79,22 @@ describe("NetworkContractRegistry", () => {
     stubEthereumNode()
     const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }, PoolUpgradeBlock - 1),
       { interfaces } = registry
+    expect(registry.block).toBe(PoolUpgradeBlock - 1)
     expect(registry.find("Pool")[0]).toMatchObject({ interfaceName: "Pool", implementation: PoolFirstImplementation })
     expect(interfaces.forAddress(ChainKind.EVM, PoolFirstImplementation)).toBeDefined()
     expect(interfaces.forAddress(ChainKind.EVM, PoolImplementation)).toBeUndefined()
+  })
+
+  it("is as of one block, a few below the latest, when none is named: an upgrade after it is not seen", async () => {
+    stubChainId(ChainId)
+    const { getBlockNumber, getStorage, getCode } = stubEthereumNode()
+    getBlockNumber.mockResolvedValueOnce(PoolUpgradeBlock + NetworkContractRegistry.PinDepth - 1).mockResolvedValue(LatestBlock)
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(registry.block).toBe(PoolUpgradeBlock - 1)
+    expect(registry.find("Pool")[0]).toMatchObject({ interfaceName: "Pool", implementation: PoolFirstImplementation })
+    expect(getBlockNumber).toHaveBeenCalledTimes(1)
+    expect(new Set(getStorage.mock.calls.map(([, , block]) => block))).toEqual(new Set([registry.block]))
+    expect(new Set(getCode.mock.calls.map(([, block]) => block))).toEqual(new Set([registry.block]))
   })
 
   it("names its node by the profile and the endpoint's variable, never the URL", async () => {

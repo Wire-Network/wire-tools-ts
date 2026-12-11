@@ -3,7 +3,7 @@ import * as Os from "node:os"
 import * as Path from "node:path"
 
 import { oppDebuggingPath } from "@wireio/debugging-shared"
-import { OppEnvelopeStore } from "@wireio/explorer-shared"
+import { OppEnvelopeStore, type OppStoredEnvelope } from "@wireio/explorer-shared"
 import {
   AttestationType,
   ChainKind,
@@ -77,6 +77,26 @@ describe("OppEnvelopeStore", () => {
     ])
     expect(store.containing(AttestationType.SYNDICATE_LIQ, syndicationBytes(8n)).map(({ epochIndex }) => epochIndex)).toEqual([4])
     expect(store.containing(AttestationType.DESYNDICATE_LIQ, syndicationBytes())).toEqual([])
+  })
+
+  it("orders envelopes of one time by the chains they ran between", async () => {
+    const { DEPOT_OUTPOST_ETHEREUM, DEPOT_OUTPOST_SOLANA, OUTPOST_ETHEREUM_DEPOT } = DebugOutpostEndpointsType,
+      sides = (envelopes: OppStoredEnvelope[]) => envelopes.map(({ from, to }) => [from, to]),
+      ordered = [
+        [ChainKind.WIRE, ChainKind.EVM],
+        [ChainKind.WIRE, ChainKind.SVM],
+        [ChainKind.EVM, ChainKind.WIRE]
+      ]
+    ;[OUTPOST_ETHEREUM_DEPOT, DEPOT_OUTPOST_SOLANA, DEPOT_OUTPOST_ETHEREUM].forEach(direction =>
+      writeStoredEnvelope(storePath, createEnvelope(), direction)
+    )
+    const { envelopes } = await OppEnvelopeStore.load(storePath)
+    expect(sides(envelopes)).toEqual(ordered)
+    expect(sides(new OppEnvelopeStore(envelopes.toReversed()).containing(AttestationType.SYNDICATE_LIQ, syndicationBytes()))).toEqual(ordered)
+    expect(sides(OppEnvelopeStore.inOrder(envelopes.toReversed()))).toEqual(ordered)
+    expect(
+      OppEnvelopeStore.inOrder([envelopes[0], { ...envelopes[2], time: new Date(EpochTimestampMs - 1) }]).map(({ from }) => from)
+    ).toEqual([ChainKind.EVM, ChainKind.WIRE])
   })
 
   it("finds only those that crossed where and when they are looked for", async () => {

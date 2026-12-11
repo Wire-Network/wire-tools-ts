@@ -134,7 +134,7 @@ export class ExplorerContext {
    * The contracts of a network profile, for a network command.
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables are read.
-   * @param block - The block its proxies are resolved at (default the latest).
+   * @param block - The block its contracts are read at (default {@link NetworkContractRegistry.defaultBlock}).
    * @returns Its contracts, with their interfaces and endpoint.
    */
   createNetworkRegistry(
@@ -152,7 +152,7 @@ export class ExplorerContext {
    * @param network - The profile.
    * @param environment - Where the profile's endpoint variables and the cache directory's base are read.
    * @param refresh - Whether to rebuild the event cache from the deploy block.
-   * @param block - The block the deployment is read at (default the latest).
+   * @param block - The block the deployment is read at (default {@link NetworkContractRegistry.defaultBlock}).
    * @returns The staking context.
    */
   async createStakingContext(
@@ -173,7 +173,7 @@ export class ExplorerContext {
    * A staking view's inspector.
    * @param chain - The pool's chain.
    * @param stakingContext - What it reads through ({@link createStakingContext}).
-   * @param options - The block and the reads in flight.
+   * @param options - The reads in flight.
    * @returns The inspector; the caller closes it.
    */
   createStakingInspector(
@@ -196,7 +196,7 @@ export class ExplorerContext {
     StakingInspector.assertSupported(view.chain)
     const inspector = this.createStakingInspector(
       view.chain,
-      await this.createStakingContext(view.network, view.environment, view.refresh, view.read.block),
+      await this.createStakingContext(view.network, view.environment, view.refresh, view.block),
       view.read
     )
     try {

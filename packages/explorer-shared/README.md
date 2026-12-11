@@ -148,7 +148,7 @@ for such a chain.
 
 | Chain | Contracts | Interfaces |
 |---|---|---|
-| Ethereum | The deployment address files (`outpost-addrs.json`, `liqeth-addrs.json`) | The wire-ethereum build artifacts. A proxy's EIP-1967 implementation is read from the node and matched to an artifact by bytecode (at least 90% equal), else by the function selectors in its code; with neither, the highest version of the artifact name is used. Every artifact is loaded, so an event or error from any contract decodes. The implementation is labelled `<proxy>:implementation` and bound to the proxy's interface. |
+| Ethereum | The deployment address files (`outpost-addrs.json`, `liqeth-addrs.json`) | The wire-ethereum build artifacts. A proxy's EIP-1967 implementation is read from the node and matched to an artifact of the address book's name for it, or of another version of that name, by bytecode (at least 90% equal), else by the function selectors in its code; with neither, the name's highest version is used. An address without code is left unbound. Every artifact is loaded, so an event or error from any contract decodes. The implementation is labelled `<proxy>:implementation` and bound to the proxy's interface. |
 | Solana | The four wire-solana programs | Their IDLs. Labelled: each program's single-seed PDAs (`liqsol_core:outpost_global_state`), the outpost's accounts `SolanaLiqSyndicationTool.deriveBasePdas` derives (`liqsol_core:bucket_token_account`, its user records, the transfer hook's meta list, the OPP config and buffer) and the cluster's mints (`mint:LIQSOL`). |
 | WIRE | Every system contract account | The ABI the node returns (`get_raw_abi`) |
 
@@ -259,8 +259,10 @@ network profile rather than a cluster directory.
 - **`NetworkContractRegistry.create(network)`** checks the node's chain id against the
   profile, then reads the address book through the same discovery as a cluster: each
   proxy matched to its implementation artifact, labels and interfaces registered.
-  `create(network, environment, block)` matches each proxy to the implementation it had at
-  that block; state the node does not keep there is an error, not a guess at the version.
+  It is a `PinnedContractRegistry`: as of one `block` (`create(network, environment, block)`,
+  by default `PinDepth` below the latest), at which each proxy is matched to the
+  implementation it had and from which every staking view and capture reads. State the node
+  does not keep there is an error, not a guess at the version.
 - **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
   ranges no wider than its learned limit (`blockRangeLimit`), which halves the span of
   each request the node refuses and holds for the scanner's life; a request the node did
@@ -280,9 +282,14 @@ network profile rather than a cluster directory.
   artifact's storage layout (`EthereumArtifactIndex.readStorageLayout`).
 - **`LiqEthCapture.run(context, outputPath, options)`** writes all of it to a directory
   and returns its `Manifest`; `ExplorerRenderer.capture(format, manifest)` prints the
-  manifest. The files go through a `StagedDirectory`, so a capture that fails leaves an
-  earlier one there unchanged, and one that succeeds removes the earlier files its manifest
-  does not list. `wex staking capture` is its command line.
+  manifest. The files go through a `StagedDirectory`: written to a temporary directory of
+  the run's own, then put in place all at once, under a lock (`DirectoryPublication`). The
+  files replaced are kept aside, with a journal, until the last is in place, so a capture
+  that fails leaves an earlier one there unchanged, and one that is killed has it put back by
+  the next (`recover`). One that succeeds removes the files of the capture it replaces, as
+  listed in the manifest there once it holds the lock, that it did not write. No file is
+  written, moved or removed through a symbolic link (`ConfinedDirectory`).
+  `wex staking capture` is its command line.
 - **Keys.** `LiqEthDiscovery` finds every key digest: KeyBondManager's pending queue,
   its key records, the deposit events, and `readUploads` for keys uploaded before
   version 2, whose `KeyUploaded` events carry only a sequence number: it reads each
@@ -294,7 +301,7 @@ network profile rather than a cluster directory.
   point (`assertSupported` refuses Solana, which has no views yet). `validators(options)`
   returns a `StakingValidator.List`: every key in its `StakingValidatorStage`, its queue
   place (the pool's, or the beacon chain's with the ETH ahead and the earliest activation),
-  and its beacon record when a beacon node answers. `operators(options)` returns a
+  and its beacon record when a beacon node answers, both as of the slot of the block read. `operators(options)` returns a
   `StakingOperator.List`: bond, reservation, penalties, spare keys and a
   `StakingOperatorVerdict` per operator. `selectValidators` / `selectOperators` apply
   `--state`, `--operator` and `--can-add`. `ExplorerRenderer.validators` /

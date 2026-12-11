@@ -14,20 +14,31 @@ import {
   WireClient
 } from "@wireio/cluster-tool"
 import type { ClusterConfig } from "@wireio/cluster-tool-shared"
-import { ContractRegistry, InterfaceResolver, type RegisteredContract } from "@wireio/explorer-shared"
+import { ContractRegistry, EthereumArtifactIndex, InterfaceResolver, type PinnedContractRegistry, type RegisteredContract } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { SlugName, SysioContracts } from "@wireio/sdk-core"
 import { ethers } from "ethers"
 
 /** A registry over fixed contracts and interfaces, its Ethereum node at {@link FixedRegistry.Endpoint}. */
-export class FixedRegistry extends ContractRegistry {
+export class FixedRegistry extends ContractRegistry implements PinnedContractRegistry {
   /**
    * @param contracts - The contracts.
-   * @param answering - The chains whose node answers.
+   * @param answeringChains - The chains whose node answers.
    * @param interfaces - The interfaces and labels.
+   * @param block - The block the contracts are as of.
    */
-  constructor(contracts: RegisteredContract[], answering: ChainKind[], interfaces = new InterfaceResolver()) {
-    super(contracts, interfaces, new Map([[ChainKind.EVM, FixedRegistry.Endpoint]]), new Set(answering))
+  constructor(
+    contracts: RegisteredContract[],
+    private readonly answeringChains: ChainKind[],
+    interfaces = new InterfaceResolver(),
+    readonly block = FixedRegistry.Block
+  ) {
+    super(contracts, interfaces, new Map([[ChainKind.EVM, FixedRegistry.Endpoint]]), new Set(answeringChains))
+  }
+
+  /** The same registry as of `block`. */
+  at(block: number): FixedRegistry {
+    return new FixedRegistry(this.contracts, this.answeringChains, this.interfaces, block)
   }
 
   /** The node plainly: `the test <chain> node`. */
@@ -39,6 +50,8 @@ export class FixedRegistry extends ContractRegistry {
 export namespace FixedRegistry {
   /** The Ethereum endpoint (a host-only URL nothing dials). */
   export const Endpoint = "https://node.example/rpc"
+  /** The block a registry's contracts are as of, unless a test names one. */
+  export const Block = 997
 }
 
 /** The pool proxy, recorded as `Pool` and `PoolV2`. */
@@ -49,6 +62,8 @@ export const PoolImplementation = ethers.getAddress("0xe7f1725e7734ce288f8367e1b
 export const PoolFirstImplementation = ethers.getAddress("0xdc64a140aa3e981100a9beca4e685f962f0cf6c9")
 /** The block the pool proxy was upgraded in. */
 export const PoolUpgradeBlock = 500
+/** The fake Ethereum node's latest block. */
+export const LatestBlock = 1_000
 /** A library, recorded once. */
 export const LibAddress = ethers.getAddress("0x9fe46736679d2d9a65f0992f71272de9f3c7fa6c")
 /** A contract the deploy records name but no artifact describes. */
@@ -57,6 +72,8 @@ export const TokenAddress = ethers.getAddress("0xcf7ed3acca5a467e9e704c703e8d87f
 export const PoolV1Code = `0x${"60".repeat(40)}`
 /** `PoolV2`'s runtime bytecode. */
 export const PoolV2Code = `0x${"61".repeat(40)}`
+/** The library's runtime bytecode. */
+export const LibCode = "0x60"
 /** The token code of the cluster's one mock mint. */
 export const MintTokenCode = SlugName.from("LIQSOL")
 
@@ -140,7 +157,7 @@ export async function createRegistryFixture(): Promise<RegistryFixture> {
   writeArtifact(ethereumPath, "outpost", "PoolV1", PoolV1Code)
   writeArtifact(ethereumPath, "outpost", "PoolV2", PoolV2Code)
   writeArtifact(ethereumPath, "outpost", "Pool", PoolV1Code)
-  writeArtifact(ethereumPath, "libraries", "Lib", "0x60")
+  writeArtifact(ethereumPath, "libraries", "Lib", LibCode)
   writeJson(SolanaOutpostProgramTool.programKeypairFile(solanaPath), Array.from(program.secretKey))
   writeJson(
     SolanaOutpostProgramTool.programIdlFile(solanaPath),
@@ -152,6 +169,8 @@ export async function createRegistryFixture(): Promise<RegistryFixture> {
 
 /** The stubbed Ethereum node reads. */
 export interface EthereumNodeStubs {
+  /** `eth_blockNumber`. */
+  getBlockNumber: jest.SpyInstance
   /** `eth_getStorageAt`. */
   getStorage: jest.SpyInstance
   /** `eth_getCode`. */
@@ -162,7 +181,8 @@ export interface EthereumNodeStubs {
  * Stub the Ethereum node: the pool is an EIP-1967 proxy of
  * {@link PoolImplementation}, whose code is `PoolV2`'s; before
  * {@link PoolUpgradeBlock} it was one of {@link PoolFirstImplementation}, whose
- * code is `PoolV1`'s. No other address has an implementation or any code.
+ * code is `PoolV1`'s. {@link LibAddress} has its library's code; no other
+ * address has any. Its latest block is {@link LatestBlock}.
  *
  * @returns The stubs (restored by `jest.restoreAllMocks`).
  */
@@ -172,9 +192,11 @@ export function stubEthereumNode(): EthereumNodeStubs {
       Number(block) < PoolUpgradeBlock ? PoolFirstImplementation : PoolImplementation,
     codes = new Map([
       [PoolImplementation, PoolV2Code],
-      [PoolFirstImplementation, PoolV1Code]
+      [PoolFirstImplementation, PoolV1Code],
+      [LibAddress, LibCode]
     ])
   return {
+    getBlockNumber: jest.spyOn(prototype, "getBlockNumber").mockResolvedValue(LatestBlock),
     getStorage: jest
       .spyOn(prototype, "getStorage")
       .mockImplementation(async (address, _slot, block) =>
@@ -185,8 +207,8 @@ export function stubEthereumNode(): EthereumNodeStubs {
     getCode: jest
       .spyOn(prototype, "getCode")
       .mockImplementation(async (address, block) => {
-        const code = ethers.getAddress(String(address))
-        return code === implementationAt(block) ? codes.get(code) : "0x"
+        const holder = ethers.getAddress(String(address))
+        return [implementationAt(block), LibAddress].includes(holder) ? codes.get(holder) : EthereumArtifactIndex.NoCode
       })
   }
 }

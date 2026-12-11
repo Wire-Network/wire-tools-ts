@@ -32,7 +32,7 @@ describe("StakingViewArgs", () => {
     const view = toStakingViewOptions({ network: TestNetworkName, block: 5, json: true }, false, environment)
     expect(view).toMatchObject({
       chain: ChainKind.EVM,
-      read: { block: 5 },
+      block: 5,
       refresh: false,
       output: { format: OutputFormat.json },
       environment

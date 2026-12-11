@@ -1,20 +1,40 @@
 import Fs from "node:fs"
+import Os from "node:os"
 import Path from "node:path"
+
+import { isPidAlive, LongFileLockOptions, withFileLock } from "@wireio/cluster-tool"
+import { getLogger, guard } from "@wireio/shared"
+import { escapeRegExp } from "lodash"
+
+import { ConfinedDirectory } from "./ConfinedDirectory.js"
+import { DirectoryPublication } from "./DirectoryPublication.js"
+
+const log = getLogger(__filename)
 
 /**
  * A directory whose files a run replaces all at once. They are written to a
- * temporary directory inside it, so until {@link publish} it holds what it held
- * before, and a run that fails leaves it unchanged. A run that is killed leaves
- * its temporary directory, which the next one removes.
+ * temporary directory of the run's own inside it, so until {@link publish} it
+ * holds what it held before, and a run that fails leaves it unchanged. Several
+ * runs may do so at the same time: the directory holds the files of the last
+ * one that published, all of them and no other's.
+ *
+ * A run that is killed leaves its temporary directory, which a later run on the
+ * same host removes; one killed while it publishes also leaves the files it was
+ * replacing, which the next run puts back ({@link recover}).
  */
 export class StagedDirectory {
   private readonly written = new Set<string>()
+  private readonly directory: ConfinedDirectory
+  private readonly publication: DirectoryPublication
   private stagingPath: string
 
   /**
    * @param path - The directory (created when the first file is written).
    */
-  constructor(readonly path: string) {}
+  constructor(readonly path: string) {
+    this.directory = new ConfinedDirectory(path)
+    this.publication = new DirectoryPublication(this.directory)
+  }
 
   /** The files written, as paths under the directory, in the order they were first written. */
   get files(): string[] {
@@ -26,33 +46,42 @@ export class StagedDirectory {
    *
    * @param file - Its path under the directory.
    * @param content - What it holds.
-   * @throws When the path leads out of the directory.
+   * @throws When the path leads out of the directory, itself or through a link.
    */
   write(file: string, content: string): void {
-    if (!this.contains(file)) throw new Error(`${file} is not a file under ${this.path}`)
-    const stagedFile = Path.join(this.assertStagingPath(), file)
+    this.directory.locate(file)
+    const name = this.directory.relative(file),
+      stagedFile = Path.join(this.assertStagingPath(), name)
     Fs.mkdirSync(Path.dirname(stagedFile), { recursive: true })
     Fs.writeFileSync(stagedFile, content)
-    this.written.add(Path.normalize(file))
+    this.written.add(name)
   }
 
   /**
-   * Put the files written in place, in the order they were written, after
-   * removing those an earlier run put there that this one did not write. No
-   * other file in the directory is touched.
+   * Put the files written in place, in the order they were written, in the
+   * stead of those an earlier run put there. No other file in the directory is
+   * touched; nothing at all when no file was written.
    *
-   * @param earlierFiles - The earlier run's files, as paths under the
-   *   directory; one that leads out of it is left alone.
+   * @param earlierFiles - Reads the earlier run's files, as paths under the
+   *   directory, once no other run can publish; one that leads out of the
+   *   directory is left alone.
+   * @throws When the files cannot be put in place; the directory then holds what it held before.
    */
-  publish(earlierFiles: string[]): void {
-    earlierFiles
-      .filter(file => this.contains(file) && !this.written.has(Path.normalize(file)))
-      .forEach(file => Fs.rmSync(Path.join(this.path, file), { force: true }))
-    this.written.forEach(file => {
-      const target = Path.join(this.path, file)
-      Fs.mkdirSync(Path.dirname(target), { recursive: true })
-      Fs.renameSync(Path.join(this.assertStagingPath(), file), target)
+  async publish(earlierFiles: () => string[]): Promise<void> {
+    if (this.written.size === 0) return
+    await this.locked(async () => {
+      await this.publication.restore()
+      await this.publication.publish(
+        this.stagingPath,
+        this.files,
+        earlierFiles().map(file => this.directory.relative(file)).filter(file => !StagedDirectory.isReserved(file))
+      )
     })
+  }
+
+  /** Put back the files a run was replacing when it was killed. */
+  async recover(): Promise<void> {
+    if (this.publication.unfinished) await this.locked(() => this.publication.restore())
   }
 
   /** Remove the temporary directory, with any file not put in place. */
@@ -60,26 +89,73 @@ export class StagedDirectory {
     if (this.stagingPath != null) Fs.rmSync(this.stagingPath, { recursive: true, force: true })
   }
 
-  /** The temporary directory, created empty on first use. */
+  /** Run something while no other run can publish into the directory. */
+  private locked(section: () => Promise<void>): Promise<void> {
+    return withFileLock(Path.join(this.path, StagedDirectory.LockName), section, LongFileLockOptions)
+  }
+
+  /** The run's temporary directory, created on first use. */
   private assertStagingPath(): string {
     if (this.stagingPath == null) {
-      this.stagingPath = Path.join(this.path, StagedDirectory.StagingSubpath)
-      Fs.rmSync(this.stagingPath, { recursive: true, force: true })
-      Fs.mkdirSync(this.stagingPath, { recursive: true })
+      Fs.mkdirSync(this.path, { recursive: true })
+      this.removeAbandoned()
+      this.stagingPath = Fs.mkdtempSync(Path.join(this.path, StagedDirectory.stagingPrefix()))
     }
     return this.stagingPath
   }
 
-  /** Whether a path is one under the directory. */
-  private contains(file: string): boolean {
-    const relative = Path.relative(this.path, Path.resolve(this.path, file))
-    return relative !== "" && !Path.isAbsolute(relative) && relative.split(Path.sep)[0] !== StagedDirectory.ParentSegment
+  /** Remove the temporary directories of runs that were killed. */
+  private removeAbandoned(): void {
+    Fs.readdirSync(this.path)
+      .filter(StagedDirectory.isAbandoned)
+      .forEach(name =>
+        guard(
+          () => Fs.rmSync(Path.join(this.path, name), { recursive: true, force: true }),
+          error => log.warn(`[explorer] ${name}, which a killed run left in ${this.path}, could not be removed: ${error.message}`)
+        )
+      )
   }
 }
 
 export namespace StagedDirectory {
-  /** The temporary directory's name. */
-  export const StagingSubpath = ".wex-staged"
-  /** The path segment that leads out of a directory. */
-  export const ParentSegment = ".."
+  /** What the names of the files and directories that runs keep in the directory for themselves start with. */
+  export const ReservedPrefix = ".wex-"
+  /** What a temporary directory's name starts with, before its run's host and process. */
+  export const StagingPrefix = `${ReservedPrefix}staged-`
+  /** The lock held to publish (its file adds `.lock`). */
+  export const LockName = `${ReservedPrefix}publish`
+  /** A temporary directory's name: its run's host and process, then what `mkdtemp` adds. */
+  const StagingName = new RegExp(`^${escapeRegExp(StagingPrefix)}(?<host>.+)-(?<pid>\\d+)-[^-]+$`)
+
+  /**
+   * The start of the name of this process's temporary directories.
+   *
+   * @param pid - The process (default this one).
+   * @returns The prefix `mkdtemp` completes.
+   */
+  export function stagingPrefix(pid: number = process.pid): string {
+    return `${StagingPrefix}${Os.hostname()}-${pid}-`
+  }
+
+  /**
+   * Whether a name is that of a temporary directory whose run has ended. A run
+   * on another host, which cannot be told, counts as running.
+   *
+   * @param name - The name.
+   * @returns `true` when its run was on this host, and its process is gone.
+   */
+  export function isAbandoned(name: string): boolean {
+    const { host, pid } = StagingName.exec(name)?.groups ?? {}
+    return host === Os.hostname() && !isPidAlive(Number(pid))
+  }
+
+  /**
+   * Whether a path is one that runs keep for themselves.
+   *
+   * @param file - The path, under the directory.
+   * @returns `true` when its first segment starts with {@link ReservedPrefix}.
+   */
+  export function isReserved(file: string): boolean {
+    return file.startsWith(ReservedPrefix)
+  }
 }

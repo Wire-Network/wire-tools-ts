@@ -13,23 +13,25 @@ import { InterfaceResolver } from "../../interfaces/index.js"
 import type { RegisteredContract } from "../../model/index.js"
 import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { ClusterContractDiscovery } from "./ClusterContractDiscovery.js"
-import { ContractRegistry } from "./ContractRegistry.js"
+import { ContractRegistry, type PinnedContractRegistry } from "./ContractRegistry.js"
 
 /**
  * The contracts of the deployment a network profile names — today a liqETH
  * deployment on Ethereum: every address its address book records, each matched
- * to the wire-ethereum artifact its code was compiled from, labelled, with the
- * profile's own names for wallets.
+ * to the wire-ethereum artifact its code at one block was compiled from,
+ * labelled, with the profile's own names for wallets.
  */
-export class NetworkContractRegistry extends ContractRegistry {
+export class NetworkContractRegistry extends ContractRegistry implements PinnedContractRegistry {
   /**
    * @param network - The profile and its name.
+   * @param block - The block its contracts were read at.
    * @param contracts - The deployment's contracts.
    * @param interfaces - Their interfaces and labels.
    * @param endpoints - The Ethereum RPC URL.
    */
   private constructor(
     readonly network: NetworkProfile.Named,
+    readonly block: number,
     contracts: RegisteredContract[],
     interfaces: InterfaceResolver,
     endpoints: ReadonlyMap<ChainKind, string>
@@ -44,7 +46,7 @@ export class NetworkContractRegistry extends ContractRegistry {
    *
    * @param network - The profile (paths absolute, as {@link NetworkProfiles.assert} returns it).
    * @param environment - Where endpoint variables are read (default `process.env`).
-   * @param block - The block (default the latest).
+   * @param block - The block (default {@link NetworkContractRegistry.defaultBlock}).
    * @returns The registry.
    * @throws When the RPC variable is unset, the node does not answer or reports
    *   another chain, or the address book cannot be read.
@@ -59,14 +61,17 @@ export class NetworkContractRegistry extends ContractRegistry {
       endpoint = NetworkEndpoint.resolve(rpc, environment),
       node = NetworkContractRegistry.describeEthereumNode(network)
     await NetworkContractRegistry.assertChainId(endpoint, chainId, node)
-    const discovered = await ClusterContractDiscovery.discoverEthereum(
-        [NetworkContractRegistry.readAddressBook(addressBook, name)],
-        { ethereumPath: artifactsPath, endpoint, nodeAnswers: true, chainId, block }
+    const book = NetworkContractRegistry.readAddressBook(addressBook, name),
+      pinned = block ?? (await NetworkContractRegistry.defaultBlock(endpoint, chainId)),
+      discovered = await ClusterContractDiscovery.discoverEthereum(
+        [book],
+        { ethereumPath: artifactsPath, endpoint, nodeAnswers: true, chainId, block: pinned }
       ),
       interfaces = ContractRegistry.register(new InterfaceResolver(), discovered)
     Object.entries(labels).forEach(([address, label]) => interfaces.addressBook.setDefault(ChainKind.EVM, address, label))
     return new NetworkContractRegistry(
       network,
+      pinned,
       discovered.contracts.map(({ contract }) => contract),
       interfaces,
       new Map([[ChainKind.EVM, endpoint]])
@@ -86,6 +91,8 @@ export class NetworkContractRegistry extends ContractRegistry {
 }
 
 export namespace NetworkContractRegistry {
+  /** How many blocks below the latest a deployment is read by default, so that every node behind a load balancer has the block. */
+  export const PinDepth = 3
   /** How long the chain id check waits for the node. */
   export const ChainIdTimeoutMs = 15_000
   /** The JSON-RPC method that reports the chain id. */
@@ -107,6 +114,23 @@ export namespace NetworkContractRegistry {
   /** The profile's Ethereum node, as messages name it. */
   export function describeEthereumNode(network: NetworkProfile.Named): string {
     return describeNode(network, ChainKind.EVM)
+  }
+
+  /**
+   * The block a deployment is read at when none is named:
+   * {@link NetworkContractRegistry.PinDepth} below the node's latest.
+   *
+   * @param endpoint - The node's RPC URL.
+   * @param chainId - Its chain id.
+   * @returns The block.
+   */
+  export async function defaultBlock(endpoint: string, chainId: number): Promise<number> {
+    const provider = new EthereumProvider(endpoint, { chainId })
+    try {
+      return (await provider.getBlockNumber()) - PinDepth
+    } finally {
+      provider.destroy()
+    }
   }
 
   /**

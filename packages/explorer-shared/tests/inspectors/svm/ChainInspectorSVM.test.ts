@@ -559,6 +559,56 @@ describe("ChainInspectorSVM", () => {
       expect(found.map(({ id }) => id)).toEqual(["a", "inside"])
     })
 
+    /** The same signature as the node lists it without its block time. */
+    function undated(dated: ConfirmedSignatureInfo): ConfirmedSignatureInfo {
+      return { ...dated, blockTime: null }
+    }
+
+    /** Serve transactions with these block times (seconds after BlockTime), by signature; one left out has none. */
+    function stubTimes(times: Record<string, number>) {
+      return jest
+        .spyOn(Connection.prototype, "getParsedTransaction")
+        .mockImplementation(async signature => ({ ...createParsed(), blockTime: signature in times ? BlockTime + times[signature] : null }))
+    }
+
+    it("dates a signature the node lists without a block time by its transaction", async () => {
+      stubHistory([undated(info("after", 40, 0)), info("b", 30, 15), undated(info("a", 20, 0)), undated(info("before", 10, 0))])
+      stubTimes({ after: 25, b: 15, a: 12, before: 5 })
+      const found = await collect(inspector.activity(window, { targets: [Program] }))
+      expect(found.map(({ id, time }) => [id, time])).toEqual([
+        ["a", ChainInspectorSVM.blockTime(BlockTime + 12)],
+        ["b", ChainInspectorSVM.blockTime(BlockTime + 15)]
+      ])
+    })
+
+    it("reads past a page that ends in a signature without a block time", async () => {
+      const page = Array.from({ length: ChainInspectorSVM.SignaturePageSize }, (_unused, index) => info(`p${index}`, 2_000 - index, 25))
+      stubHistory([...page.slice(0, -1), undated(page.at(-1)), info("a", 10, 12), info("z", 5, 2)])
+      stubTimes({ [page.at(-1).signature]: 25, a: 12 })
+      const found = await collect(inspector.activity(window, { targets: [Program] }))
+      expect(found.map(({ id }) => id)).toEqual(["a"])
+    })
+
+    it("leaves out what nothing dates, and reads nothing older than the first from before the window", async () => {
+      stubHistory([info("b", 30, 15), undated(info("unknown", 20, 0)), info("z", 10, 2), undated(info("older", 5, 0))])
+      const read = stubTimes({ b: 15 }),
+        found = await collect(inspector.activity(window, { targets: [Program] }))
+      expect(found.map(({ id }) => id)).toEqual(["b"])
+      expect(read.mock.calls.map(([signature]) => signature)).toEqual(["unknown", "b"])
+    })
+
+    it("leaves out what a followed window has not reached, and yields what is dated later", async () => {
+      const now = Date.now(),
+        seconds = Math.floor(now / 1_000) - BlockTime,
+        times: Record<string, number> = { early: seconds - 60 }
+      stubHistory([undated(info("late", 20, 0)), undated(info("early", 10, 0))])
+      stubTimes(times)
+      setTimeout(() => (times.late = seconds), 50)
+      const following = { from: new Date(now - 10_000), to: new Date(now + 200), follow: true },
+        found = await collect(inspector.activity(following, { targets: [Program], pollIntervalMs: 10, arrivalGraceMs: 100 }))
+      expect(found.map(({ id }) => id)).toEqual(["late"])
+    })
+
     it("needs a target", async () => {
       await expect(collect(inspector.activity(window))).rejects.toThrow(/needs at least one program or account/)
     })
@@ -567,6 +617,14 @@ describe("ChainInspectorSVM", () => {
   describe("namespace", () => {
     it("reads a block time as a time", () => {
       expect(ChainInspectorSVM.blockTime(BlockTime)).toEqual(new Date(BlockTime * 1_000))
+    })
+
+    it("admits a listed signature whose block time is in the window, or that has none", () => {
+      const window: TimeWindow = { from: ChainInspectorSVM.blockTime(BlockTime), to: ChainInspectorSVM.blockTime(BlockTime + 5), follow: false },
+        mayBeIn = (blockTime: number) => ChainInspectorSVM.mayBeIn(window, { signature: "a", slot: 1, blockTime, err: null, memo: null })
+      expect(mayBeIn(BlockTime + 5)).toBe(true)
+      expect(mayBeIn(null)).toBe(true)
+      expect(mayBeIn(BlockTime - 1)).toBe(false)
     })
 
     it("labels the well-known programs and sysvars in the address book unless it already names them", () => {

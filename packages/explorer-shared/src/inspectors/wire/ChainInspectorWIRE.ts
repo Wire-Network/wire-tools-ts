@@ -109,8 +109,7 @@ export class ChainInspectorWIRE implements ChainInspector {
         next = through + 1
       }
       if (closed || (end <= head && next >= end)) {
-        if (next <= last)
-          log.warn(`[explorer] the node has no trace of WIRE blocks ${next} through ${last}; their transactions are not shown`)
+        if (next <= last) ChainInspectorWIRE.warnUntraced(next, last)
         return
       }
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
@@ -151,22 +150,55 @@ export class ChainInspectorWIRE implements ChainInspector {
     }
   }
 
-  /** Every transaction of blocks `[start, end]`, up to the first block the node has no trace of. */
+  /**
+   * Every transaction of blocks `[start, end]`, up to the last block the node
+   * has traced. A block it has no trace of while it has traced a later one
+   * never gets one: it is passed over with a warning, so one gap in the trace
+   * store does not end the scan.
+   */
   private async allTransactions(
     start: number,
     end: number
   ): Promise<ChainInspectorWIRE.BlockScan<WireClient.TraceTransaction>> {
-    const found: WireClient.TraceTransaction[] = []
-    for (let block = start; block <= end; block++) {
-      const trace = await this.blockTrace(block).catch(error => {
-        if (!ChainInspectorWIRE.isMissingTrace(error)) throw error
-        log.debug(`[explorer] the node has no trace of WIRE block ${block}: ${error.message}`)
-        return undefined
-      })
-      if (trace == null) return { found, through: block - 1 }
-      found.push(...(trace.transactions ?? []))
+    const found: WireClient.TraceTransaction[] = [],
+      untraced: number[] = []
+    let through = end,
+      tracedThrough = start - 1
+    for (let block = start; block <= through; block++) {
+      let trace = await this.findBlockTrace(block)
+      if (trace == null && block > tracedThrough) {
+        tracedThrough = await this.tracedThrough(block, end)
+        // Its trace may have been stored between the two requests.
+        if (block <= tracedThrough) trace = await this.findBlockTrace(block)
+        else through = block - 1
+      }
+      if (trace != null) found.push(...(trace.transactions ?? []))
+      else if (block <= through) untraced.push(block)
     }
-    return { found, through: end }
+    ChainInspectorWIRE.consecutive(untraced).forEach(([first, last]) => ChainInspectorWIRE.warnUntraced(first, last))
+    return { found, through }
+  }
+
+  /** A block's trace; `undefined` when the node has none. */
+  private findBlockTrace(block: number): Promise<WireClient.GetBlockTraceResponse> {
+    return this.blockTrace(block).catch(error => {
+      if (!ChainInspectorWIRE.isMissingTrace(error)) throw error
+      log.debug(`[explorer] the node has no trace of WIRE block ${block}: ${error.message}`)
+      return undefined
+    })
+  }
+
+  /**
+   * How far past `block` the node has traced, whichever blocks it lacks on the
+   * way: a `get_actions` scan passes over those, and reports as its end no
+   * block later than the last one traced.
+   */
+  private async tracedThrough(block: number, end: number): Promise<number> {
+    const { block_num_end: scanned } = await this.client.call<WireClient.GetActionsResponse>({
+      path: ChainInspectorWIRE.ActionsPath,
+      params: { receiver: ChainInspectorWIRE.OnblockAccount, action: ChainInspectorWIRE.NoAction, block_num_start: block, block_num_end: end }
+    })
+    return scanned
   }
 
   /**
@@ -478,6 +510,39 @@ export namespace ChainInspectorWIRE {
 
   /** The HTTP status of a block the trace API has no trace of. */
   export const MissingTraceStatus = 404
+
+  /** An action name no contract has: a search for it scans blocks and finds nothing. */
+  export const NoAction = "noaction"
+
+  /** Consecutive blocks: the first and the last. */
+  export type BlockRange = [first: number, last: number]
+
+  /**
+   * Blocks as the runs of consecutive ones they make up.
+   *
+   * @param blocks - The blocks, ascending.
+   * @returns Each run's first and last block.
+   */
+  export function consecutive(blocks: number[]): BlockRange[] {
+    return blocks.reduce<BlockRange[]>((ranges, block) => {
+      const latest = ranges.at(-1)
+      if (latest?.[1] === block - 1) latest[1] = block
+      else ranges.push([block, block])
+      return ranges
+    }, [])
+  }
+
+  /**
+   * Warn that the transactions of some blocks are not shown.
+   *
+   * @param first - The first block the node has no trace of.
+   * @param last - The last.
+   */
+  export function warnUntraced(first: number, last: number): void {
+    log.warn(
+      `[explorer] the node has no trace of WIRE ${first === last ? `block ${first}; its` : `blocks ${first} through ${last}; their`} transactions are not shown`
+    )
+  }
 
   /** What reading a range of blocks found, and how far the node could be read. */
   export interface BlockScan<T> {

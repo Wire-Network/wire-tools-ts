@@ -80,7 +80,8 @@ describe("StakingCaptureCommand", () => {
     )
     expect(options).toMatchObject({
       outputPath: Path.resolve("relative/out"),
-      capture: { block: 777, concurrency: 2 },
+      block: 777,
+      capture: { concurrency: 2 },
       refresh: false,
       output: { format: OutputFormat.json },
       environment
@@ -102,7 +103,7 @@ describe("StakingCaptureCommand", () => {
     expect(captureContext.beacon.configured).toBe(true)
     expect(captureContext.logs.path).toBe(Path.join(cachePath, "wex", TestNetworkName, EthereumLogCache.LogsSubpath))
     expect(outputPath).toBe(Path.join(directory, "out"))
-    expect(captureOptions).toEqual({ block: undefined, concurrency: undefined })
+    expect(captureOptions).toEqual({ concurrency: undefined })
     expect(written).toHaveLength(1)
     expect(written[0]).toContain(`${TestNetworkName}  block 777`)
   })

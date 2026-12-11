@@ -196,7 +196,7 @@ Each platform command takes the cluster directory with `-d <cluster-path>`, or r
 - **Ethereum:** every contract in the cluster's deployment address files. A proxy is
   decoded with its implementation's ABI: `wex` reads the EIP-1967 implementation slot and
   matches the implementation's bytecode (or, when a different build compiled it, its
-  functions) against the wire-ethereum build artifacts, so `LiqEthToken` is decoded as
+  functions) against every version of the contract in the wire-ethereum build artifacts, so `LiqEthToken` is decoded as
   `LiqEthTokenV4` rather than `V1`.
 - **Solana:** the four wire-solana programs with their IDLs, plus labels for the
   `liqsol_core` PDAs, the outpost's token accounts and records, and the cluster's mints.
@@ -462,8 +462,9 @@ Each key is in one **stage**, which `--state` selects (several may be named):
   is in neither the beacon chain nor its queue is flagged in red: `not on the beacon chain
   or in its deposit queue`.
 - **Beacon columns.** With a beacon node in the profile, each deposited key shows its
-  beacon status, balance and effective balance. Without one, or when no beacon node
-  answers, those columns are left out and the first line says why.
+  beacon status, balance and effective balance, as of the block read. Without one, or when
+  no beacon node answers, those columns are left out and the first line says why. Beacon
+  nodes keep recent states only, so an older `--block` may have none.
 - **Keys from every version.** Keys are found from KeyBondManager's queue and its
   records, the deposit events, and, for keys uploaded before version 2, the `uploadKey`
   transactions their `KeyUploaded` events name (version 1 recorded only a sequence
@@ -711,7 +712,7 @@ Every staking view takes:
 | `-n`, `--network` | The network profile (required) |
 | `--networks-file` | The profiles document (default `$WEX_NETWORKS_FILE`, else `~/.config/wex/networks.json`) |
 | `--chain` | The pool's chain: `EVM` (default). `SVM` exits 1: Solana staking is not supported yet |
-| `--block` | The block to read at (default 3 below the latest). The contracts' versions are those of that block; a node that does not keep its state fails the command |
+| `--block` | The block to read at (default 3 below the latest). The contracts' versions and the beacon records are those of that block; an Ethereum node that does not keep its state fails the command |
 | `--refresh` | Scan the profile's events again from `deployBlock` (the balance store is never cleared) |
 | `--concurrency` | Reads in flight at once (default 4) |
 | `--json` | Print JSON (bigints as decimal strings) |
@@ -727,10 +728,13 @@ wex staking capture -n mainnet --out /tmp/mainnet --block 24600000 --json
 ```
 
 The capture reads at one block, by default 3 below the latest. An earlier copy in the
-directory stays as it was until this one is complete; then its files are replaced, and those
-this copy does not hold are removed. Files no copy wrote are left alone. A copy that is
-interrupted may leave its unfinished files in `.wex-staged`, which the next one removes. It
-writes:
+directory stays as it was until this one is complete; then its files are replaced all at
+once, and those this copy does not hold are removed. Files no copy wrote are left alone. If
+the files cannot all be replaced, those of the earlier copy are put back; if `wex` is killed
+while it replaces them, the next copy into the directory does so first. Two copies into one
+directory do not mix: the last to finish is the one kept. A copy that is killed may leave its
+unfinished files in a `.wex-staged-…` directory, which the next one on the same machine
+removes. A directory inside `--out` that is a symbolic link is refused. It writes:
 
 | Path | Holds |
 |---|---|
@@ -895,8 +899,10 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 - **Failed WIRE transactions** never reach a block or the trace store, so `wex` cannot
   show them. Failed Ethereum and Solana transactions are fully decoded.
 - **WIRE activity waits for the trace store.** A block the node has no trace of yet is asked
-  for again on the next poll. Blocks still without one when the window closes are left out,
-  with a warning.
+  for again on the next poll. A block without a trace while a later one has its own, or still
+  without one when the window closes, is left out, with a warning.
+- **A Solana node may not know when a transaction ran.** It is then not shown in a history,
+  whose window it may be outside, with a warning; `tx` shows its time as `unknown time`.
 - **Ethereum history traces every transaction** with `debug_traceTransaction`. anvil
   supports it; a node without it falls back to receipt logs for each transaction.
 - **Solana history keeps what the validator keeps.** A `solana-test-validator` started

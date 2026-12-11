@@ -42,7 +42,7 @@ import {
 } from "@solana/web3.js"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger, getValue } from "@wireio/shared"
-import { camelCase, identity, isPlainObject, mapValues } from "lodash"
+import { camelCase, identity, isPlainObject, mapValues, takeWhile } from "lodash"
 import { match, P } from "ts-pattern"
 
 import {
@@ -149,15 +149,28 @@ export class ChainInspectorSVM implements ChainInspector {
     const keys = targets.map(target => new PublicKey(target)),
       newest = new Map<string, string>(),
       seen = new Set<string>()
-    let read = (key: PublicKey) => this.signaturesInWindow(key, window, newest)
+    let read = (key: PublicKey) => this.signaturesInWindow(key, window, newest),
+      undated: ConfirmedSignatureInfo[] = []
     while (!signal?.aborted) {
       const closed = TimeWindow.hasClosed(window, arrivalGraceMs),
-        infos = (await Promise.all(keys.map(read))).flat()
+        infos = [...undated, ...(await Promise.all(keys.map(read))).flat()]
+      undated = []
       for (const info of ChainInspectorSVM.oldestFirst(infos, seen)) {
-        seen.add(info.signature)
-        yield await this.transaction(info.signature)
+        const transaction = await this.transaction(info.signature),
+          time = info.blockTime == null ? transaction.time : ChainInspectorSVM.blockTime(info.blockTime)
+        if (time == null) {
+          undated.push(info)
+        } else {
+          seen.add(info.signature)
+          if (TimeWindow.contains(window, time)) yield { ...transaction, time: transaction.time ?? time }
+        }
       }
-      if (closed) return
+      if (closed) {
+        undated.forEach(({ signature }) =>
+          log.warn(`[explorer] the node does not know when ${signature} ran, so it may not be in the window; it is not shown`)
+        )
+        return
+      }
       read = key => this.signaturesSince(key, window, newest)
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
         log.debug(`[explorer] Solana follow wait ended: ${error}`)
@@ -175,7 +188,12 @@ export class ChainInspectorSVM implements ChainInspector {
     return this.decode(id, parsed)
   }
 
-  /** The signatures of `key` inside `window`, newest page first, recording the newest seen. */
+  /**
+   * The signatures of `key` inside `window`, and those the node lists without
+   * a block time, newest page first, recording the newest seen. The list is
+   * newest first, so it is read no further than the first from before the
+   * window.
+   */
   private async signaturesInWindow(
     key: PublicKey,
     window: TimeWindow,
@@ -186,11 +204,12 @@ export class ChainInspectorSVM implements ChainInspector {
     for await (const infos of this.signaturePages(key)) {
       pages++
       if (pages === 1) newest.set(key.toBase58(), infos[0].signature)
-      collected.push(
-        ...infos.filter(info => info.blockTime != null && TimeWindow.contains(window, ChainInspectorSVM.blockTime(info.blockTime)))
+      const recent = takeWhile(
+        infos,
+        info => info.blockTime == null || ChainInspectorSVM.blockTime(info.blockTime) >= window.from
       )
-      const oldest = infos.at(-1)
-      if (oldest.blockTime == null || ChainInspectorSVM.blockTime(oldest.blockTime) < window.from) return collected
+      collected.push(...recent.filter(info => ChainInspectorSVM.mayBeIn(window, info)))
+      if (recent.length < infos.length) return collected
       if (pages === ChainInspectorSVM.MaxSignaturePages) {
         log.warn(
           `[explorer] ${key.toBase58()}: window history runs past ${ChainInspectorSVM.MaxSignaturePages} pages; showing the newest`
@@ -201,7 +220,11 @@ export class ChainInspectorSVM implements ChainInspector {
     return collected
   }
 
-  /** The signatures of `key` newer than the newest already seen, inside `window`, recording the newest seen. */
+  /**
+   * The signatures of `key` newer than the newest already seen that are inside
+   * `window`, and those the node lists without a block time, recording the
+   * newest seen.
+   */
   private async signaturesSince(
     key: PublicKey,
     window: TimeWindow,
@@ -209,9 +232,7 @@ export class ChainInspectorSVM implements ChainInspector {
   ): Promise<ConfirmedSignatureInfo[]> {
     const infos = (await collectAsyncIterable(this.signaturePages(key, newest.get(key.toBase58())))).flat()
     if (infos.length > 0) newest.set(key.toBase58(), infos[0].signature)
-    return infos.filter(
-      info => info.blockTime == null || TimeWindow.contains(window, ChainInspectorSVM.blockTime(info.blockTime))
-    )
+    return infos.filter(info => ChainInspectorSVM.mayBeIn(window, info))
   }
 
   /**
@@ -250,7 +271,7 @@ export class ChainInspectorSVM implements ChainInspector {
       chain: ChainKind.SVM,
       id,
       block: slot,
-      time: ChainInspectorSVM.blockTime(blockTime ?? 0),
+      ...(blockTime != null && { time: ChainInspectorSVM.blockTime(blockTime) }),
       status: error == null ? TransactionStatus.success : TransactionStatus.failed,
       sender: this.reference(accountKeys[0]),
       fee: ChainInspectorSVM.sol(BigInt(meta.fee)),
@@ -873,6 +894,18 @@ export namespace ChainInspectorSVM {
    */
   export function blockTime(seconds: number): Date {
     return new Date(seconds * MsPerSecond)
+  }
+
+  /**
+   * Whether a listed signature may be in a window: its block time is, or the
+   * node lists none.
+   *
+   * @param window - The window.
+   * @param info - The signature, as the node lists it.
+   * @returns `false` when its block time is outside the window.
+   */
+  export function mayBeIn(window: TimeWindow, info: ConfirmedSignatureInfo): boolean {
+    return info.blockTime == null || TimeWindow.contains(window, blockTime(info.blockTime))
   }
 
   /**

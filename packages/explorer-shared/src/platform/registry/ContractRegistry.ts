@@ -6,6 +6,15 @@ import type { RegisteredContract } from "../../model/index.js"
 import type { ClusterContractDiscovery } from "./ClusterContractDiscovery.js"
 
 /**
+ * A deployment's contracts as they were at one block. Whatever decodes with
+ * them reads at that block: a proxy upgraded in between runs other code.
+ */
+export interface PinnedContractRegistry extends ContractRegistry {
+  /** The block. */
+  readonly block: number
+}
+
+/**
  * Known contracts on one or more chains, the interfaces that decode them, the
  * labels that name them, and each chain's endpoint. A
  * {@link ClusterContractRegistry} reads a local cluster's; a

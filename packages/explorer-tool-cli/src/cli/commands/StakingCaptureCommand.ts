@@ -31,7 +31,9 @@ export interface StakingCaptureCommandOptions {
   network: NetworkProfile.Named
   /** The directory the copy is written to, absolute. */
   outputPath: string
-  /** The capture's own options (block, concurrency). */
+  /** The block the deployment is read at. */
+  block?: number
+  /** The capture's own options (concurrency). */
   capture: LiqEthCaptureOptions
   /** Whether to rebuild the event cache first. */
   refresh: boolean
@@ -74,11 +76,12 @@ export function toStakingCaptureCommandOptions(
   environment: NodeJS.ProcessEnv = process.env
 ): StakingCaptureCommandOptions {
   const { out } = args,
-    { read, refresh } = toStakingReadOptions(args)
+    { block, read, refresh } = toStakingReadOptions(args)
   if (out == null || out === "") throw new ExplorerUsageError("name the output directory with --out <dir>")
   return {
     network: toNetwork(args, environment),
     outputPath: Path.resolve(out),
+    block,
     capture: read,
     refresh,
     output: toOutputOptions(args, stdoutIsTTY),
@@ -94,7 +97,7 @@ export function toStakingCaptureCommandOptions(
  */
 export async function runStakingCapture(context: ExplorerContext, options: StakingCaptureCommandOptions): Promise<void> {
   const { network, output, environment } = options,
-    stakingContext = await context.createStakingContext(network, environment, options.refresh, options.capture.block),
+    stakingContext = await context.createStakingContext(network, environment, options.refresh, options.block),
     manifest = await LiqEthCapture.run({ ...stakingContext, environment }, options.outputPath, options.capture)
   context.write(ExplorerRenderer.capture(output.format, manifest, output.render))
 }

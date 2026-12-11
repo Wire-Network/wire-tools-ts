@@ -6,6 +6,7 @@ import {
   BeaconClient,
   BeaconUnavailableError,
   DecodedEvent,
+  DirectoryPublication,
   EthereumLogCache,
   EthereumLogScanner,
   EthereumProvider,
@@ -13,7 +14,6 @@ import {
   LiqEthContract,
   LiqEthDiscovery,
   LiqEthPendingKeys,
-  LiqEthReader,
   StagedDirectory,
   StateEntryKind,
   TransactionStatus,
@@ -40,8 +40,7 @@ import {
 
 const FixedRegistryEndpoint = FixedRegistry.Endpoint
 
-const Latest = 1_000,
-  Finalized = 990,
+const Finalized = 990,
   DeployBlock = 100,
   Deployer = "0x8950f8c02FC146068F05C795B6Bc313A90290800",
   KeyDigest = 2n ** 64n + 1n,
@@ -67,6 +66,7 @@ describe("LiqEthCapture", () => {
   let directory: string,
     outputPath: string,
     context: LiqEthCapture.Context,
+    registry: FixedRegistry,
     provider: Record<string, jest.Mock>,
     fake: ChainInspectorEVM
 
@@ -74,7 +74,8 @@ describe("LiqEthCapture", () => {
     directory = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-capture-"))
     outputPath = Path.join(directory, "out")
     const artifact = writeKeyBondManagerArtifact(directory),
-      { registry, contracts } = createDeployment()
+      { registry: fixed, contracts } = createDeployment()
+    registry = fixed
     contracts.find(contract => contract.label === LiqEthContract.KeyBondManager).interfaceSource = artifact
     const layout = LiqEthPendingKeys.layoutOf(PendingKeysStorageLayout),
       storage = new Map([
@@ -88,7 +89,6 @@ describe("LiqEthCapture", () => {
         [LiqEthContract.LiqEthToken]: [{ kind: StateEntryKind.view, name: "paused", error: { name: "Unreadable", arguments: [] } }]
       }
     provider = {
-      getBlockNumber: jest.fn(async () => Latest),
       getBlock: jest.fn(async (tag: number | string) => ({ number: tag === LiqEthCapture.FinalizedTag ? Finalized : tag, timestamp: 1_700_000_000 })),
       getStorage: jest.fn(async (_address: string, slot: bigint) => storage.get(BigInt(slot)) ?? word(0n)),
       send: jest.fn(async (method: string, [filter]: [GetLogsFilter]) =>
@@ -147,21 +147,27 @@ describe("LiqEthCapture", () => {
 
   afterEach(() => {
     jest.useRealTimers()
+    jest.restoreAllMocks()
     Fs.rmSync(directory, { recursive: true, force: true })
   })
+
+  /** {@link context} as of `block`. */
+  function contextAt(block: number): LiqEthCapture.Context {
+    return { ...context, registry: registry.at(block) }
+  }
 
   /** A written file, parsed. */
   function read(file: string): any {
     return JSON.parse(Fs.readFileSync(Path.join(outputPath, file), "utf8"))
   }
 
-  it("writes every part of the deployment at a block a few below the latest, and a manifest of it", async () => {
+  it("writes every part of the deployment at the block its contracts are as of, and a manifest of it", async () => {
     const manifest = await LiqEthCapture.run(context, outputPath)
     expect(manifest).toMatchObject({
       network: "hoodi-test",
       chainId: 560_048,
       rpc: "rpc.example",
-      block: Latest - LiqEthReader.PinDepth,
+      block: FixedRegistry.Block,
       finalizedBlock: Finalized,
       deployBlock: DeployBlock,
       blockTime: new Date(1_700_000_000_000).toISOString(),
@@ -188,7 +194,7 @@ describe("LiqEthCapture", () => {
   })
 
   it("writes each call with arguments, keyed by contract and function, including the keys the events and the queue name", async () => {
-    const manifest = await LiqEthCapture.run(context, outputPath, { block: 777, concurrency: 1 })
+    const manifest = await LiqEthCapture.run(contextAt(777), outputPath, { concurrency: 1 })
     expect(manifest.block).toBe(777)
     expect(read(Path.join(LiqEthCapture.CallsSubpath, "KeyBondManager.getKey.json")).map((record: any) => record.arguments[0])).toEqual([
       PendingKey,
@@ -237,7 +243,7 @@ describe("LiqEthCapture", () => {
   it("fails, naming the block, when the node does not have it", async () => {
     provider.getBlock.mockResolvedValue(null)
     jest.useFakeTimers()
-    const failure = expect(LiqEthCapture.run(context, outputPath, { block: 999_999 })).rejects.toThrow("the node has no block 999999")
+    const failure = expect(LiqEthCapture.run(contextAt(999_999), outputPath)).rejects.toThrow("the node has no block 999999")
     await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientAttempts * EthereumProvider.DefaultTransientDelayMs)
     await failure
   })
@@ -323,7 +329,7 @@ describe("LiqEthCapture", () => {
       expect(files()).toEqual([...earlier.files, ...ownFiles, LiqEthCapture.ManifestFilename].sort())
 
       provider.send.mockResolvedValue([])
-      const { files: written } = await LiqEthCapture.run({ ...context, logs: new EthereumLogCache(Path.join(directory, "empty")) }, outputPath, { block: 400 })
+      const { files: written } = await LiqEthCapture.run({ ...contextAt(400), logs: new EthereumLogCache(Path.join(directory, "empty")) }, outputPath)
       expect(written).not.toContain(transactionFile)
       expect(written).not.toContain(genesisFile)
       expect(files()).toEqual([...written, ...ownFiles, LiqEthCapture.ManifestFilename].sort())
@@ -333,11 +339,90 @@ describe("LiqEthCapture", () => {
     it("leaves the earlier capture as it was when it fails", async () => {
       const earlier = await LiqEthCapture.run(context, outputPath)
       provider.getStorage.mockRejectedValue(new Error("node gone"))
-      await expect(LiqEthCapture.run(context, outputPath, { block: 400 })).rejects.toThrow("node gone")
+      await expect(LiqEthCapture.run(contextAt(400), outputPath)).rejects.toThrow("node gone")
       expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
       expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block })
       expect(read(Path.join(LiqEthCapture.ViewsSubpath, "StakingModule.json"))).toMatchObject({ block: earlier.block })
-      expect(Fs.existsSync(Path.join(outputPath, StagedDirectory.StagingSubpath))).toBe(false)
+      expect(Fs.readdirSync(outputPath).filter(StagedDirectory.isReserved)).toEqual([])
+    })
+
+    it("fails when it cannot write a transaction, leaving the earlier capture as it was", async () => {
+      const earlier = await LiqEthCapture.run(context, outputPath),
+        { write } = StagedDirectory.prototype,
+        transactionFile = Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`),
+        transaction = read(transactionFile)
+      jest.spyOn(StagedDirectory.prototype, "write").mockImplementation(function (this: StagedDirectory, file, content) {
+        if (file === transactionFile) throw new Error("no space left on device")
+        write.call(this, file, content)
+      })
+      await expect(LiqEthCapture.run(contextAt(600), outputPath)).rejects.toThrow("no space left on device")
+      expect(files()).toEqual([...earlier.files, LiqEthCapture.ManifestFilename].sort())
+      expect(read(transactionFile)).toEqual(transaction)
+      expect(read(LiqEthCapture.ManifestFilename)).toMatchObject({ block: earlier.block, counts: { transactionErrors: 0 } })
+    })
+
+    it("leaves the earlier capture as it was when a file cannot be put in place", async () => {
+      const earlier = await LiqEthCapture.run({ ...context, beacon: answering }, outputPath),
+        contentsOf = () => files().map(file => [file, Fs.readFileSync(Path.join(outputPath, file), "utf8")]),
+        before = contentsOf(),
+        contractsFile = Path.join(outputPath, LiqEthCapture.ContractsFilename),
+        { rename } = Fs.promises,
+        placed: string[] = []
+      jest.spyOn(Fs.promises, "rename").mockImplementation(async (from, to) => {
+        const place = !String(to).includes(DirectoryPublication.WorkSubpath)
+        // One failure: the move after the first new file is in place.
+        if (place && placed.length === 1) {
+          placed.push("failed")
+          throw new Error("disk full")
+        }
+        if (place) placed.push(String(to))
+        return rename(from, to)
+      })
+      await expect(LiqEthCapture.run(contextAt(400), outputPath)).rejects.toThrow("which holds what it held before")
+      expect(placed.slice(0, 2)).toEqual([contractsFile, "failed"])
+      expect(earlier.files).toContain(Path.join(LiqEthCapture.TransactionsSubpath, `${Hash}.json`))
+      expect(contentsOf()).toEqual(before)
+    })
+
+    it("puts back the earlier capture a killed one was replacing, even when it fails itself", async () => {
+      await LiqEthCapture.run(context, outputPath)
+      const contentsOf = () => files().map(file => [file, Fs.readFileSync(Path.join(outputPath, file), "utf8")]),
+        before = contentsOf(),
+        { rename } = Fs.promises
+      let moves = 3
+      jest.spyOn(Fs.promises, "rename").mockImplementation(async (from, to) => {
+        moves -= 1
+        if (moves < 0) throw new Error("killed")
+        return rename(from, to)
+      })
+      await expect(LiqEthCapture.run(contextAt(400), outputPath)).rejects.toThrow()
+      jest.restoreAllMocks()
+      expect(files()).not.toContain(LiqEthCapture.ManifestFilename)
+      provider.getBlock.mockRejectedValue(new Error("node gone"))
+      await expect(LiqEthCapture.run(contextAt(400), outputPath)).rejects.toThrow("node gone")
+      expect(contentsOf()).toEqual(before)
+    })
+
+    it("removes what the capture that published meanwhile wrote, not what was there when it began", async () => {
+      provider.send.mockResolvedValue([])
+      const manifests = await Promise.all([
+          LiqEthCapture.run({ ...context, logs: new EthereumLogCache(Path.join(directory, "empty")) }, outputPath),
+          LiqEthCapture.run({ ...contextAt(400), beacon: answering }, outputPath)
+        ]),
+        { block } = read(LiqEthCapture.ManifestFilename),
+        last = manifests.find(manifest => manifest.block === block)
+      expect(files()).toEqual([...last.files, LiqEthCapture.ManifestFilename].sort())
+    })
+
+    it("refuses a subdirectory that is a link to another directory, changing nothing there", async () => {
+      const elsewherePath = Path.join(directory, "elsewhere")
+      ;[outputPath, elsewherePath].forEach(path => Fs.mkdirSync(path))
+      Fs.writeFileSync(Path.join(elsewherePath, `${Hash}.json`), "theirs")
+      Fs.symlinkSync(elsewherePath, Path.join(outputPath, LiqEthCapture.TransactionsSubpath))
+      await expect(LiqEthCapture.run(context, outputPath)).rejects.toThrow(`${LiqEthCapture.TransactionsSubpath} is a symbolic link`)
+      expect(Fs.readdirSync(elsewherePath)).toEqual([`${Hash}.json`])
+      expect(Fs.readFileSync(Path.join(elsewherePath, `${Hash}.json`), "utf8")).toBe("theirs")
+      expect(Fs.readdirSync(outputPath)).toEqual([LiqEthCapture.TransactionsSubpath])
     })
 
     it("removes nothing a manifest that is not a capture's lists", async () => {

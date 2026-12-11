@@ -201,8 +201,11 @@ export namespace ClusterContractDiscovery {
 
   /**
    * One Ethereum address: its proxy implementation, the artifact matching its
-   * code at a block, and its label. Without a node (`provider` absent) no proxy
-   * is resolved and the artifact is matched by name.
+   * code at a block, and its label. The code may be any compiled version of a
+   * name recorded for it, whichever one the records name; an address without
+   * code then (not deployed yet, or a wallet) has no interface. Without a node
+   * (`provider` absent) no proxy is resolved and the artifact is matched by
+   * name.
    */
   async function discoverEthereumAddress(
     provider: ethers.JsonRpcProvider,
@@ -213,8 +216,11 @@ export namespace ClusterContractDiscovery {
   ): Promise<DiscoveredContract> {
     const implementation = provider == null ? undefined : await readImplementation(provider, address, block),
       code = provider == null ? undefined : await readCode(provider, implementation ?? address, block),
-      candidates = names.filter(name => artifacts.has(name)).map(name => artifacts.get(name)),
-      artifact = candidates.length === 0 ? undefined : EthereumArtifactIndex.choose(candidates, code),
+      artifact = EthereumArtifactIndex.choose(
+        names.filter(name => artifacts.has(name)).map(name => artifacts.get(name)),
+        code,
+        names.flatMap(name => artifacts.versions(name))
+      ),
       label = labelOf(names, artifact?.contractName),
       contract: RegisteredContract = {
         chain: ChainKind.EVM,
@@ -250,8 +256,8 @@ export namespace ClusterContractDiscovery {
   /**
    * The name shown for an address: its artifact's name without the version
    * when the records use that name too (`LiqEthTokenV4` → `LiqEthToken`), else
-   * the artifact's or first recorded name (`BeaconStateV1`, whose unversioned
-   * name belongs to another address).
+   * the artifact's name when they use it (`BeaconStateV1`, whose unversioned
+   * name belongs to another address), else the first recorded.
    *
    * @param names - The names the records give the address.
    * @param contractName - The chosen artifact's name, if any.
@@ -259,7 +265,7 @@ export namespace ClusterContractDiscovery {
    */
   export function labelOf(names: string[], contractName?: string): string {
     const base = EthereumArtifactIndex.baseName(contractName ?? names[0])
-    return names.includes(base) ? base : (contractName ?? names[0])
+    return [base, contractName].find(name => names.includes(name)) ?? names[0]
   }
 
   /** An EIP-1967 proxy's implementation at a block, or `undefined` (not a proxy, or the node did not answer). */

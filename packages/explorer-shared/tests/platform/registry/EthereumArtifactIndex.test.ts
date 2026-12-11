@@ -153,4 +153,26 @@ describe("EthereumArtifactIndex", () => {
     expect(EthereumArtifactIndex.choose([v1, v2], code)).toBe(v1)
     expect(EthereumArtifactIndex.choose([v1, v2], `${code}00`)).toBe(v2)
   })
+
+  it("chooses another version its code is, the named one of two as close, and the named one when it is neither", () => {
+    const functions = [OwnerFunction, MintFunction],
+      named = artifact("Token", dispatcher(OwnerFunction), [OwnerFunction]),
+      v2 = artifact("TokenV2", dispatcher(...functions), functions),
+      twin = artifact("TokenV3", named.deployedBytecode, [OwnerFunction]),
+      versions = [twin, v2, named]
+    expect(EthereumArtifactIndex.choose([named], v2.deployedBytecode, versions)).toBe(v2)
+    expect(EthereumArtifactIndex.choose([named], `${v2.deployedBytecode}00`, versions)).toBe(v2)
+    expect(EthereumArtifactIndex.choose([named], named.deployedBytecode, versions)).toBe(named)
+    expect(EthereumArtifactIndex.choose([named], dispatcher("absent()"), versions)).toBe(named)
+    expect(EthereumArtifactIndex.choose([named], undefined, versions)).toBe(named)
+    expect(EthereumArtifactIndex.choose([], v2.deployedBytecode, versions)).toBe(v2)
+    expect(EthereumArtifactIndex.choose([], dispatcher("absent()"), versions)).toBeUndefined()
+  })
+
+  it("chooses nothing for an address without code, or without candidates", () => {
+    const named = artifact("Token", "0x60")
+    expect(EthereumArtifactIndex.choose([named], EthereumArtifactIndex.NoCode, [named])).toBeUndefined()
+    expect(EthereumArtifactIndex.choose([], "0x60")).toBeUndefined()
+    expect(EthereumArtifactIndex.choose([])).toBeUndefined()
+  })
 })

@@ -2,7 +2,7 @@ import Fs from "node:fs"
 import Path from "node:path"
 
 import { ethers } from "ethers"
-import { intersection, maxBy, orderBy, union } from "lodash"
+import { intersection, maxBy, orderBy, union, uniq } from "lodash"
 
 import { ContractInterface } from "../../interfaces/index.js"
 
@@ -183,6 +183,8 @@ export namespace EthereumArtifactIndex {
   export const MinimumSimilarity = 0.9
   /** The prefix of a hex string. */
   export const HexPrefix = "0x"
+  /** The code a node reports at an address that has none. */
+  export const NoCode = HexPrefix
   /** Hex digits per byte. */
   export const HexDigitsPerByte = 2
 
@@ -276,25 +278,35 @@ export namespace EthereumArtifactIndex {
 
   /**
    * Of the artifacts that may describe an address, the one its code matches
-   * best: by its bytes, else by its functions; without readable code, or when
-   * neither matches, the highest version.
+   * best: by its bytes, else by its functions, one named for it before another
+   * version as close. Without readable code, or when neither matches, the
+   * highest version named for it. An address without code has none.
    *
-   * @param candidates - The artifacts named for the address (at least one).
+   * @param named - The artifacts named for the address.
    * @param code - The code at the address (an EIP-1967 proxy's implementation), when it was read.
-   * @returns The chosen artifact.
+   * @param versions - Other versions of them, which the code may be.
+   * @returns The chosen artifact; `undefined` when none describes the address.
    */
-  export function choose(candidates: EthereumArtifact[], code?: string): EthereumArtifact {
-    const newestFirst = orderBy(candidates, artifact => version(artifact.contractName), "desc")
-    return (code == null ? undefined : (chooseByBytecode(newestFirst, code) ?? chooseByFunctions(newestFirst, code))) ?? newestFirst[0]
+  export function choose(named: EthereumArtifact[], code?: string, versions: EthereumArtifact[] = []): EthereumArtifact {
+    if (code === NoCode) return undefined
+    const namedFirst = newestFirst(named),
+      candidates = uniq([...namedFirst, ...newestFirst(versions)])
+    return (code == null ? undefined : (chooseByBytecode(candidates, code) ?? chooseByFunctions(candidates, code))) ?? namedFirst[0]
+  }
+
+  /** Artifacts by upgrade version, highest first. */
+  function newestFirst(artifacts: EthereumArtifact[]): EthereumArtifact[] {
+    return orderBy(artifacts, artifact => version(artifact.contractName), "desc")
   }
 
   /** The artifact whose bytecode is the code's, or `undefined` when none is close enough. */
   function chooseByBytecode(candidates: EthereumArtifact[], code: string): EthereumArtifact {
-    const { artifact, score } = maxBy(
-      candidates.map(artifact => ({ artifact, score: similarity(artifact.deployedBytecode, code) })),
+    return maxBy(
+      candidates
+        .map(artifact => ({ artifact, score: similarity(artifact.deployedBytecode, code) }))
+        .filter(({ score }) => score >= MinimumSimilarity),
       ({ score }) => score
-    )
-    return score >= MinimumSimilarity ? artifact : undefined
+    )?.artifact
   }
 
   /**

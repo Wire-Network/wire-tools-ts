@@ -38,6 +38,7 @@ import {
   type OppTrace
 } from "@wireio/explorer-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
+import { omit } from "lodash"
 
 const Pool = "0x5FbDB2315678afecb367f032d93F642f64180aa3",
   Sender = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
@@ -199,6 +200,12 @@ describe("ExplorerRenderer", () => {
           `    ${Sender}  2.0 SOL → 1.5 SOL  (-0.5 SOL)`
         ])
       )
+    })
+
+    it("says so when the node does not know when a transaction ran", () => {
+      const undated = omit(createTransaction(), "time")
+      expect(ExplorerRenderer.transaction(OutputFormat.text, undated).split("\n")[0]).toBe("EVM 0xabc  block 12  unknown time  failed")
+      expect(JSON.parse(ExplorerRenderer.transaction(OutputFormat.json, undated))).not.toHaveProperty("time")
     })
 
     it("shortens long hex unless asked for full values, and nests enrichments", () => {
@@ -450,6 +457,14 @@ describe("ExplorerRenderer", () => {
       )
       expect(lines.indexOf("    EVM 0xbusy  block 3  2026-12-04 18:35:10.042  success")).toBeLessThan(
         lines.findIndex(line => line.startsWith("    also"))
+      )
+    })
+
+    it("says so when the node does not know when a delivery ran", () => {
+      const undated = omit(createTransaction(), "time"),
+        hop = createHop({ deliveries: [undated, { ...undated, id: "0xquiet", calls: [] }] })
+      expect(ExplorerRenderer.trace(OutputFormat.text, { origin: undated, hops: [hop], unresolved: [] })).toContain(
+        `also  0xquiet  block 12  unknown time  ${Sender}  failed`
       )
     })
 

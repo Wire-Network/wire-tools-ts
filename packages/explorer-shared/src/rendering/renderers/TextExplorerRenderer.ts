@@ -145,6 +145,7 @@ const Labels = {
   noOperators: "no operators",
   canAddCount: "can add a key",
   none: "-",
+  unknownTime: "unknown time",
   ahead: "ahead",
   earliest: "earliest",
   /** A deposited key the beacon chain neither has nor queues (a dropped deposit, or one made moments ago). */
@@ -581,7 +582,7 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
       [
         paint(config, Styles.heading, `${ChainKind[transaction.chain]} ${transaction.id}`),
         `${Labels.block} ${transaction.block}`,
-        localTime(transaction.time),
+        transactionTime(transaction),
         status
       ].join(ColumnGap),
       ...indented(1, [
@@ -1508,7 +1509,7 @@ function summaryLine(config: RenderConfig, transaction: DecodedTransaction): str
   return [
     transaction.id,
     `${Labels.block} ${transaction.block}`,
-    localTime(transaction.time),
+    transactionTime(transaction),
     reference(config, transaction.sender),
     transaction.status
   ].join(ColumnGap)
@@ -1749,6 +1750,11 @@ function reference(config: RenderConfig, ref: ContractReference): string {
 function indented(levels: number, lines: string[]): string[] {
   const pad = " ".repeat(levels * IndentWidth)
   return lines.map(line => `${pad}${line}`)
+}
+
+/** When a transaction ran, or that the node does not know. */
+function transactionTime({ time }: DecodedTransaction): string {
+  return time == null ? Labels.unknownTime : localTime(time)
 }
 
 /** A time as local `YYYY-MM-DD HH:mm:ss.SSS`. */
