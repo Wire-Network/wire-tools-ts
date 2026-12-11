@@ -799,12 +799,12 @@ Not on-chain actions, but the remaining config the tooling sets so the picture i
 |---|---|---|---|
 | `initial_key` | `DEV_K1_PUBLIC_KEY` | `min_transaction_cpu_usage` | `100` |
 | `initial_finalizer_key` | `DEV_BLS_PUBLIC_KEY` | `max_transaction_lifetime` | `3600` |
-| `max_block_net_usage` | `1048576` | `max_transaction_delay` | `3888000` |
-| `target_block_net_usage_pct` | `10` | `max_inline_action_size` | `524287` |
-| `max_transaction_net_usage` | `524288` | `max_inline_action_depth` | `10` |
-| `net_usage_leeway` | `500` | `max_authority_depth` | `10` |
-| `target_block_cpu_usage_pct` | `10` | `max_block_cpu_usage` | `200000` |
-| `max_transaction_cpu_usage` | `150000` | `notify_cpu_stipend` | `100` |
+| `max_block_net_usage` | `1048576` | `max_inline_action_size` | `524287` |
+| `target_block_net_usage_pct` | `10` | `max_inline_action_depth` | `10` |
+| `max_transaction_net_usage` | `524288` | `max_authority_depth` | `10` |
+| `net_usage_leeway` | `500` | `max_block_cpu_usage` | `200000` |
+| `target_block_cpu_usage_pct` | `10` | `notify_cpu_stipend` | `100` |
+| `max_transaction_cpu_usage` | `150000` | | |
 
 ### nodeop arguments & topology
 - Extra args (every node, every phase — the ini is read by both launch forms, so only phase-independent
