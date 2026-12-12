@@ -413,7 +413,8 @@ export namespace EthereumOutpostBootstrapper {
   export interface OutpostManagerExecuteView {
     execute(
       target: string,
-      data: string
+      data: string,
+      overrides?: ethers.Overrides
     ): Promise<ethers.ContractTransactionResponse>
   }
 

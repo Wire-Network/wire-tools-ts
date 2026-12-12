@@ -1205,6 +1205,12 @@ export namespace ClusterBuildDefaults {
       "Registry",
       "Seed chains + tokens"
     ).push(
+      Steps.registry.planInitializeDepotIdentity<C>(
+        Actor.Sysio,
+        "initialize-depot-identity",
+        "verify and record the WIRE chain ID",
+        {}
+      ),
       Steps.registry.planSeedRegistry<C>(
         Actor.Sysio,
         "seed-registry",
