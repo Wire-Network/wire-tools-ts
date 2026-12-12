@@ -51,7 +51,8 @@ command's flags with worked examples.
 `wex` has two kinds of command:
 
 - **Generic commands** (`state`, `history`, `tx`) read any contract through one node. You
-  name the chain, the node and the interface files.
+  name the chain, the node and the interface files, or a network profile with `-n`, which
+  names the node and the contracts of a liqETH deployment for you.
 - **Platform commands** (`contracts`, `activity`, `inspect`, `trace`) read a whole WIRE
   cluster. You name the cluster directory and `wex` finds its contracts, their interfaces
   and the three nodes itself.
@@ -67,14 +68,60 @@ Each generic command reads one chain through one node. The connection flags are 
 
 | Flag | Meaning |
 |---|---|
-| `--chain EVM\|SVM\|WIRE` | The chain the node serves. |
-| `--rpc <url>` | The node's RPC URL: anvil, `solana-test-validator`, or a `nodeop` with `chain_api_plugin` and `trace_api_plugin`. |
+| `--chain EVM\|SVM\|WIRE` | The chain the node serves. Required without `-n`. |
+| `--rpc <url>` | The node's RPC URL: anvil, `solana-test-validator`, or a `nodeop` with `chain_api_plugin` and `trace_api_plugin`. Required without `-n`. |
+| `-n, --network <profile>` | A [network profile](#network-profiles) in place of `--chain` and `--rpc`: the profile names the Ethereum node and the deployment's contracts. `--networks-file` names the profiles document. |
 | `--abi <file>` | An interface file to decode with, repeatable: an Ethereum ABI or Hardhat artifact, an Anchor IDL, or a WIRE ABI. `--abi <address>=<file>` binds it to an address. |
 
 The first `--abi` file that names no address is bound to the command's `--address`, so
 `--address 0x… --abi Pool.json` needs no `0x…=` prefix. A Hardhat artifact or an Anchor
 IDL that carries its own address binds to that address. On WIRE, an account without a
 bound ABI is decoded with the ABI the node returns for it.
+
+### Reading through a network profile
+
+`-n <profile>` reads the profile's liqETH deployment the way the staking views do. `wex`
+checks the node is on the profile's chain, reads the address book, and matches each
+contract to its compiled artifact by the code it runs, so its calls, events and errors
+decode with no `--abi`, and the deployment's addresses print as their names. Then:
+
+- `--address` takes a contract's name from the address book as well as an address:
+  `--address StakingModule`. A name is matched without regard to case, and every name the
+  address book gives an address finds it. A name of no contract is an error that lists
+  the deployment's contracts.
+- `--abi` takes a name as well as a file, so the command reads a contract through
+  another version's interface. A value that is an existing file is read as a file; a
+  name is looked up in this order:
+  1. a contract's name as `wex` prints it: that contract's matched interface
+     (`--abi WithdrawalQueue` is the deployed version, not v1's artifact of that name);
+  2. a compiled artifact of that contract name: `--abi WithdrawalQueueV2`, even where the
+     address book records `WithdrawalQueueV2` as another name of the deployed queue;
+  3. any other name the address book gives a contract: that contract's matched interface.
+
+  `wex state -n hoodi-bdj5 --address WithdrawalQueue --abi WithdrawalQueueV2` reads the
+  queue's views as version 2 declared them.
+- `history` without `--address` reads every contract of the deployment, not every
+  transaction on the chain.
+
+The deployment is on Ethereum, so `--chain` can be left out (`--chain EVM` is accepted).
+`-n` with `--rpc`, or with another chain, is a usage error (exit 2).
+
+```bash
+# A contract's views, by name
+wex state -n hoodi-bdj5 --address StakingModule
+
+# Everything the deployment did in the last 10 minutes
+wex history -n hoodi-bdj5 --from -10m --to now
+
+# One transaction, its contracts and the deployer's wallet named
+wex tx 0x65d4… -n hoodi-bdj5
+```
+
+Reading a long window of a public Ethereum node takes time: `history` reads every block in
+the window, each block's receipts (one `eth_getBlockReceipts` request per block, or one
+request per transaction on a node without it) and, unless `--direct-only`, a trace of each
+transaction the node will trace, with `--concurrency` requests (default 4) in flight at once.
+`--direct-only` skips the traces, not the receipts.
 
 ### `wex state` — current state
 
@@ -94,11 +141,14 @@ wex state --chain SVM --rpc http://127.0.0.1:8899 \
 # WIRE: one table in one scope
 wex state --chain WIRE --rpc http://127.0.0.1:8888 \
   --address sysio.epoch --table epochstate
+
+# A network profile's contract, by name
+wex state -n hoodi-bdj5 --address StakingModule --call 'paused()'
 ```
 
 | Flag | Chain | Meaning |
 |---|---|---|
-| `--address` | all | The contract address, program id or account, or WIRE account. |
+| `--address` | all | The contract address, program id or account, or WIRE account; with `-n`, also a contract's name. A name of several contracts is an error: name one by its address. |
 | `--call 'fn(a, b)'` | EVM | Read one function instead of every argument-less view. |
 | `--account <pubkey>` | SVM | Decode one account instead of every account the program owns. |
 | `--table` / `--scope` | WIRE | Read one table (scope defaults to the contract account). |
@@ -170,10 +220,11 @@ Ctrl-C stops a followed window and exits 130; a second Ctrl-C exits at once.
 
 | Flag | Chain | Meaning |
 |---|---|---|
-| `--address` | all | A contract to show transactions of, repeatable. Required on Solana. Without it, Ethereum and WIRE show every transaction in the window. |
+| `--address` | all | A contract to show transactions of, repeatable; with `-n`, also a contract's name. Required on Solana. Without it, Ethereum and WIRE show every transaction in the window, and `-n` every transaction of the deployment's contracts. |
 | `--direct-only` | EVM | Only transactions sent straight to an `--address`. By default every transaction in the window is traced, so one that reaches the address through an inner call or event is shown too. |
 | `--include-onblock` | WIRE | Keep each block's `onblock` transaction. |
 | `--poll-ms <ms>` | all | How often a followed window checks for new blocks (default 2000). |
+| `--concurrency <n>` | EVM | The most requests in flight at once while scanning: blocks, receipts and traces (default 4). Each block's receipts are one `eth_getBlockReceipts` request; a node without that method is asked for each receipt alone, after one warning. Transactions are still shown in the chain's order. |
 
 ### `wex tx` — one decoded transaction
 
@@ -181,11 +232,13 @@ Ctrl-C stops a followed window and exits 130; a second Ctrl-C exits at once.
 wex tx 0x9c1f… --chain EVM --rpc http://127.0.0.1:8545 --abi OPPInbound.json --abi SyndicationPool.json
 wex tx 5Kq3… --chain SVM --rpc http://127.0.0.1:8899 --abi liqsol_core.json
 wex tx 3f2a… --chain WIRE --rpc http://127.0.0.1:8888
+wex tx 0x65d4… -n hoodi-bdj5
 ```
 
 The id is a transaction hash (Ethereum), a signature (Solana) or a transaction id (WIRE).
 On Ethereum an event or error is decoded with any loaded ABI that knows it, so pass every
-ABI the transaction may touch.
+ABI the transaction may touch. With `-n`, every contract of the profile's deployment is
+loaded already.
 
 ## Platform commands
 
@@ -260,7 +313,7 @@ wex activity -d /tmp/wire-cluster --contract OPPInbound --contract sysio.msgch -
 
 A past window is sorted by time across the chains. A followed window prints each
 transaction as its chain reports it. The window flags and `--direct-only`,
-`--include-onblock` and `--poll-ms` work as for `history`.
+`--include-onblock`, `--poll-ms` and `--concurrency` work as for `history`.
 
 | Flag | Meaning |
 |---|---|

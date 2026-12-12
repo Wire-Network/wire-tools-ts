@@ -5,6 +5,7 @@ import Path from "node:path"
 import {
   BeaconBalanceSource,
   CallKind,
+  ContractInterface,
   EthereumLogCache,
   EthereumLogCacheStateCodec,
   InterfaceResolver,
@@ -135,9 +136,35 @@ export function createFakeRegistry(contracts: RegisteredContract[] = ClusterCont
   } as unknown as ClusterContractRegistry
 }
 
-/** A network profile's registry: one Ethereum contract on the fake endpoint. */
+/** An Ethereum address that is no contract of the fake network registry. */
+export const Other = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+
+/** An Ethereum address, as the fake network registry tells one from a name. */
+const FakeAddressPattern = /^0x[0-9a-fA-F]{40}$/
+
+/** Where the fake network registry says an interface it names came from. */
+export const FakeInterfaceSource = "fake-network-registry"
+
+/**
+ * A network profile's registry: one Ethereum contract, `Pool` (alias `PoolV2`),
+ * on the fake endpoint. A query names its contracts' addresses, or itself when
+ * it is an address; a name of one of its contracts names an interface of
+ * {@link PoolAbi} from {@link FakeInterfaceSource}.
+ */
 export function createFakeNetworkRegistry(): NetworkContractRegistry {
-  return createFakeRegistry(ClusterContracts.filter(contract => contract.chain === ChainKind.EVM)) as unknown as NetworkContractRegistry
+  const registry = createFakeRegistry(ClusterContracts.filter(contract => contract.chain === ChainKind.EVM))
+  return Object.assign(registry, {
+    assertAddresses: (query: string) => {
+      const found = registry.find(query)
+      if (found.length > 0) return found.map(({ address }) => address)
+      if (FakeAddressPattern.test(query)) return [query]
+      throw new Error(`no contract named "${query}"`)
+    },
+    assertInterface: (name: string) => {
+      if (registry.find(name).length === 0) throw new Error(`no contract or compiled artifact named "${name}"`)
+      return ContractInterface.createEVM({ contractName: name, abi: PoolAbi }, FakeInterfaceSource, name)
+    }
+  }) as unknown as NetworkContractRegistry
 }
 
 /** The source line every fake staking list reads from: {@link TestNetworkName} at block 777, beacon read. */

@@ -1,3 +1,5 @@
+import Fs from "node:fs"
+
 import { OutputFormat } from "@wireio/explorer-shared"
 import {
   applyTransactionArgs,
@@ -10,7 +12,13 @@ import {
 } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
 
-import { createFakeInspector, createTestContext } from "../../common/fixtures.js"
+import {
+  createFakeInspector,
+  createNetworksFile,
+  createTestContext,
+  TestNetworkName,
+  type NetworksFileFixture
+} from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
 describe("TransactionCommand", () => {
@@ -47,6 +55,23 @@ describe("TransactionCommand", () => {
       output: { format: OutputFormat.text, render: { color: false, fullValues: false } },
       id: "5x"
     })
+  })
+
+  it("decodes a transaction through a network profile's node and deployment", async () => {
+    const networks: NetworksFileFixture = createNetworksFile(),
+      inspector = createFakeInspector(),
+      { context, createInspector, networkRegistry } = createTestContext(inspector)
+    try {
+      await runTransaction(
+        context,
+        toTransactionCommandOptions({ network: TestNetworkName, id: "0xfeed" }, false, { WEX_NETWORKS_FILE: networks.file })
+      )
+      expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, { endpoint: "EVM", interfaces: networkRegistry.interfaces })
+      expect(inspector.transaction).toHaveBeenCalledWith("0xfeed")
+      expect(inspector.close).toHaveBeenCalled()
+    } finally {
+      Fs.rmSync(networks.directory, { recursive: true, force: true })
+    }
   })
 
   it("runs as the tx command, failing on a missing transaction", async () => {

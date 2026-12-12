@@ -5,6 +5,7 @@ import { Either } from "@3fv/prelude-ts"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger, getValue, NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
+import { last, range } from "lodash"
 import { match, P } from "ts-pattern"
 
 import { EthereumProvider } from "../../clients/index.js"
@@ -30,7 +31,7 @@ import {
   type StateEntry
 } from "../../model/index.js"
 import { TimeWindow } from "../../time/index.js"
-import { mapConcurrent, UnlimitedConcurrency } from "../../utils/index.js"
+import { DefaultConcurrency, mapConcurrent, UnlimitedConcurrency } from "../../utils/index.js"
 import {
   ChainInspector,
   type ActivityOptions,
@@ -54,6 +55,7 @@ export class ChainInspectorEVM implements ChainInspector {
   /** The node's provider, shared by every read (closed by {@link close}). */
   readonly provider: ethers.JsonRpcProvider
   private traceUnsupported = false
+  private blockReceiptsUnsupported = false
 
   /**
    * @param context - The anvil / geth RPC endpoint and the interfaces. Its
@@ -128,7 +130,14 @@ export class ChainInspectorEVM implements ChainInspector {
     }).entries[0]
   }
 
-  /** @inheritDoc */
+  /**
+   * @inheritDoc
+   *
+   * The blocks are read `concurrency` at a time, each one's receipts in one
+   * `eth_getBlockReceipts` request (one request per transaction on a node
+   * without it), and the transactions of those blocks checked and traced
+   * `concurrency` at a time; they are yielded in the chain's order.
+   */
   async *activity(
     window: TimeWindow,
     options: ActivityOptions = {}
@@ -137,6 +146,7 @@ export class ChainInspectorEVM implements ChainInspector {
         targets = [],
         pollIntervalMs = ChainInspector.DefaultPollIntervalMs,
         arrivalGraceMs = ChainInspectorEVM.ArrivalGraceMs,
+        concurrency = DefaultConcurrency,
         signal
       } = options,
       targetKeys = new Set(targets.map(target => target.toLowerCase()))
@@ -144,16 +154,14 @@ export class ChainInspectorEVM implements ChainInspector {
     while (!signal?.aborted) {
       const closed = TimeWindow.hasClosed(window, arrivalGraceMs),
         head = await this.provider.getBlockNumber()
-      for (; next <= head; next++) {
-        const block = await EthereumProvider.awaitBlock(this.provider, next, true)
-        const time = ChainInspectorEVM.blockTime(block.timestamp)
-        if (time > window.to) return
-        if (time < window.from) continue
-        for (const transaction of block.prefetchedTransactions) {
-          const receipt = await EthereumProvider.awaitReceipt(this.provider, transaction.hash),
-            touching = await this.touching({ transaction, receipt, block }, targetKeys, options)
-          if (touching != null) yield this.decode(await this.withTrace(touching))
-        }
+      while (next <= head) {
+        const numbers = range(next, Math.min(head, next + concurrency - 1) + 1),
+          blocks = await mapConcurrent(numbers, concurrency, number => EthereumProvider.awaitBlock(this.provider, number, true)),
+          fetched = await this.readTransactions(ChainInspectorEVM.blocksInside(blocks, window), concurrency),
+          found = await mapConcurrent(fetched, concurrency, transaction => this.matching(transaction, targetKeys, options))
+        for (const transaction of found) if (transaction != null) yield this.decode(transaction)
+        if (ChainInspectorEVM.blockTime(last(blocks).timestamp) > window.to) return
+        next += numbers.length
       }
       if (closed) return
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
@@ -212,7 +220,7 @@ export class ChainInspectorEVM implements ChainInspector {
       .send(ChainInspectorEVM.TraceMethod, [hash, ChainInspectorEVM.CallTracerOptions])
       .then(frame => frame as ChainInspectorEVM.CallFrame)
       .catch(error => {
-        const reason = error instanceof Error ? error.message : String(error),
+        const reason = ChainInspectorEVM.failureMessage(error),
           message = `[explorer] ${ChainInspectorEVM.TraceMethod} unavailable (${reason}); decoding from receipts only`
         if (!EthereumProvider.isUnsupportedMethod(error)) {
           log.warn(`[explorer] transaction ${hash} was not traced (${reason}); decoding it from its receipt only`)
@@ -223,6 +231,54 @@ export class ChainInspectorEVM implements ChainInspector {
         this.traceUnsupported = true
         return undefined
       })
+  }
+
+  /**
+   * Every transaction of the blocks with its receipt, in the blocks' order:
+   * each block's receipts read in one request, and any receipt that answer
+   * lacks (all of them, on a node without the method) read alone.
+   */
+  private async readTransactions(
+    blocks: ethers.Block[],
+    concurrency: number
+  ): Promise<ChainInspectorEVM.FetchedTransaction[]> {
+    const carrying = blocks.filter(block => block.prefetchedTransactions.length > 0),
+      answered = await mapConcurrent(carrying, concurrency, block => this.readBlockReceipts(block)),
+      receipts = new Map(answered.flat().map(receipt => [receipt.hash, receipt])),
+      transactions = carrying.flatMap(block => block.prefetchedTransactions.map(transaction => ({ transaction, block })))
+    return mapConcurrent(transactions, concurrency, async ({ transaction, block }) => ({
+      transaction,
+      block,
+      receipt: receipts.get(transaction.hash) ?? (await EthereumProvider.awaitReceipt(this.provider, transaction.hash))
+    }))
+  }
+
+  /**
+   * A block's receipts in one request; none from a node without the method
+   * (each receipt is then read alone), which is not asked again.
+   */
+  private async readBlockReceipts(block: ethers.Block): Promise<ethers.TransactionReceipt[]> {
+    if (this.blockReceiptsUnsupported) return []
+    return EthereumProvider.awaitBlockReceipts(this.provider, block).catch((error: unknown) => {
+      if (!EthereumProvider.isUnsupportedMethod(error)) throw error
+      const message =
+        `[explorer] ${EthereumProvider.BlockReceiptsMethod} unavailable (${ChainInspectorEVM.failureMessage(error)}); ` +
+        `reading each transaction's receipt`
+      if (this.blockReceiptsUnsupported) log.debug(message)
+      else log.warn(message)
+      this.blockReceiptsUnsupported = true
+      return []
+    })
+  }
+
+  /** A transaction, traced, when it touches any of the target addresses (any, when none); nothing otherwise. */
+  private async matching(
+    fetched: ChainInspectorEVM.FetchedTransaction,
+    targetKeys: ReadonlySet<string>,
+    options: ActivityOptions
+  ): Promise<ChainInspectorEVM.FetchedTransaction> {
+    const touching = await this.touching(fetched, targetKeys, options)
+    return touching == null ? undefined : this.withTrace(touching)
   }
 
   /** A transaction when it touches any of the target addresses (any, when none), with its trace if it took one to tell. */
@@ -584,7 +640,7 @@ export class ChainInspectorEVM implements ChainInspector {
           error: this.decodeRevert(
             ChainInspectorEVM.revertData(error),
             undefined,
-            error instanceof Error ? error.message : String(error),
+            ChainInspectorEVM.failureMessage(error),
             target
           )
         }
@@ -894,6 +950,30 @@ export namespace ChainInspectorEVM {
    */
   export function blockTime(seconds: number): Date {
     return new Date(seconds * MsPerSecond)
+  }
+
+  /**
+   * The blocks whose time is inside a window.
+   *
+   * @param blocks - Blocks, in the chain's order.
+   * @param window - The window.
+   * @returns Those mined at or after its start and at or before its end.
+   */
+  export function blocksInside(blocks: ethers.Block[], window: TimeWindow): ethers.Block[] {
+    return blocks.filter(({ timestamp }) => {
+      const time = blockTime(timestamp)
+      return time >= window.from && time <= window.to
+    })
+  }
+
+  /**
+   * What a failure says.
+   *
+   * @param error - The failure.
+   * @returns Its message, or its text when it is no `Error`.
+   */
+  export function failureMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error)
   }
 
   /**
