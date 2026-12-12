@@ -12,8 +12,8 @@
   "dependencies": {
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/cluster-tool-shared": "workspace:*",
-    "@wireio/opp-typescript-models": "^1.0.56",
-    "@wireio/sdk-core": "^1.0.119",
+    "@wireio/opp-typescript-models": "^1.0.64",
+    "@wireio/sdk-core": "^1.0.120",
     "source-map-support": "^0.5.21"
   },
   "devDependencies": {
