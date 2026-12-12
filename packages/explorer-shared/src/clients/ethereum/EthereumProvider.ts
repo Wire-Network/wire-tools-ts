@@ -1,3 +1,5 @@
+import Assert from "node:assert"
+
 import { retry } from "@wireio/cluster-tool"
 import { ethers } from "ethers"
 import { castArray, identity, truncate, uniq } from "lodash"
@@ -83,6 +85,8 @@ export namespace EthereumProvider {
   export const DefaultTransientAttempts = 5
   /** The wait between those tries by default, in milliseconds. */
   export const DefaultTransientDelayMs = 2_000
+  /** The JSON-RPC method that reads every receipt of one block. */
+  export const BlockReceiptsMethod = "eth_getBlockReceipts"
   /** ethers' code for an HTTP failure. */
   export const ServerErrorCode = "SERVER_ERROR"
   /** ethers' code for a request that timed out. */
@@ -194,6 +198,59 @@ export namespace EthereumProvider {
     options: EthereumRetryOptions = {}
   ): Promise<ethers.TransactionReceipt> {
     return awaitPresent(`receipt of transaction ${hash}`, () => provider.getTransactionReceipt(hash), options)
+  }
+
+  /**
+   * Every receipt of a mined block in one `eth_getBlockReceipts` request,
+   * asked for again (as {@link awaitBlock} is) until a node has them. A receipt
+   * without a gas price (some nodes leave it out of old receipts) takes its
+   * transaction's, as ethers does when it reads one receipt.
+   *
+   * @param provider - Reads the receipts.
+   * @param block - The block, read with its transactions.
+   * @param options - The tries and the wait between them.
+   * @returns The receipts, in the block's order.
+   * @throws When the node does not have the method ({@link isUnsupportedMethod} says so), or still
+   *   has no receipts for the block after the last try.
+   */
+  export async function awaitBlockReceipts(
+    provider: ethers.JsonRpcApiProvider,
+    block: ethers.Block,
+    options: EthereumRetryOptions = {}
+  ): Promise<ethers.TransactionReceipt[]> {
+    const network = await provider.getNetwork()
+    return awaitPresent(
+      `receipts of block ${block.number}`,
+      async () => {
+        const receipts: ReceiptJson[] = await provider.send(BlockReceiptsMethod, [ethers.toQuantity(block.number)])
+        // ethers declares the formatted shape, but formats the node's JSON itself (its own getTransactionReceipt passes the JSON too).
+        return receipts?.map(receipt =>
+          provider._wrapTransactionReceipt(withGasPrice(receipt, block) as unknown as ethers.TransactionReceiptParams, network)
+        )
+      },
+      options
+    )
+  }
+
+  /** A receipt as the node sends it: the fields read before ethers formats it. */
+  export interface ReceiptJson {
+    /** The transaction's hash. */
+    transactionHash: string
+    /** The gas price, as hex (some nodes name the effective price so). */
+    gasPrice?: string
+    /** The effective gas price, as hex. */
+    effectiveGasPrice?: string
+  }
+
+  /** A receipt with a gas price: its own, else its transaction's. */
+  function withGasPrice(receipt: ReceiptJson, block: ethers.Block): ReceiptJson {
+    if (receipt.gasPrice != null || receipt.effectiveGasPrice != null) return receipt
+    const transaction = block.prefetchedTransactions.find(({ hash }) => hash === receipt.transactionHash)
+    Assert.ok(
+      transaction != null,
+      `the receipt of ${receipt.transactionHash} names no gas price and block ${block.number} has no such transaction`
+    )
+    return { ...receipt, effectiveGasPrice: ethers.toQuantity(transaction.gasPrice) }
   }
 
   /** What a read answers once it answers something; only its absence is tried again. */

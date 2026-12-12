@@ -8,7 +8,6 @@ import {
   applyOutputArgs,
   applyScanArgs,
   applyWindowArgs,
-  loadInterfaces,
   toGenericOptions,
   toScanOptions,
   toStreamOutputOptions,
@@ -28,7 +27,7 @@ const log = getLogger(__filename)
 
 /** Parsed `history` flags. */
 export interface HistoryArgs extends GenericArgs, OutputArgs, WindowArgs, ScanArgs {
-  /** `--address`: the contracts to show, repeatable (required on SVM). */
+  /** `--address`: the contracts to show, repeatable (required on SVM); with `-n`, also contract names. */
   address?: string[]
 }
 
@@ -40,7 +39,10 @@ export interface HistoryCommandOptions {
   output: OutputOptions
   /** The window, unresolved. */
   window: TimeWindowOptions
-  /** What to scan (the signal comes from the run). */
+  /**
+   * What to scan (the signal comes from the run). Through a network profile the
+   * targets may be contract names, and none means every contract of its deployment.
+   */
   activity: ActivityOptions
 }
 
@@ -54,7 +56,12 @@ export const HistoryCommandExamples: [string, string][] = [
   [
     "$0 history --chain SVM --rpc http://127.0.0.1:8899 --address <program id> --abi liqsol_core.json --from -10m --to now --json",
     "the last 10 minutes of a Solana program as JSON Lines"
-  ]
+  ],
+  [
+    "$0 history -n mainnet --address LiqEthToken --from -1h --to now",
+    "the last hour of a network profile's contract, by name, decoded and labelled with the profile's deployment"
+  ],
+  ["$0 history -n hoodi-bdj5 --from -10m --to now", "the last 10 minutes of every contract of a network profile's deployment"]
 ]
 
 /**
@@ -68,7 +75,8 @@ export function applyHistoryArgs(builder: Argv): Argv {
     type: "string",
     array: true,
     describe:
-      "a contract to show transactions of, repeatable (EVM: also reached through an inner call or event; SVM: required)"
+      "a contract to show transactions of, repeatable (EVM: also reached through an inner call or event; SVM: required); " +
+      "with -n, also a contract's name, and by default every contract of the profile's deployment"
   })
 }
 
@@ -77,12 +85,18 @@ export function applyHistoryArgs(builder: Argv): Argv {
  *
  * @param args - The parsed flags.
  * @param stdoutIsTTY - Whether stdout is a terminal.
+ * @param environment - Where a network profile's variables are read (default the process's).
  * @returns The run's options.
+ * @throws {@link ExplorerUsageError} when the flags name no node or profile, or both.
  */
-export function toHistoryCommandOptions(args: HistoryArgs, stdoutIsTTY: boolean): HistoryCommandOptions {
+export function toHistoryCommandOptions(
+  args: HistoryArgs,
+  stdoutIsTTY: boolean,
+  environment: NodeJS.ProcessEnv = process.env
+): HistoryCommandOptions {
   const { address: targets = [] } = args
   return {
-    connection: toGenericOptions(args),
+    connection: toGenericOptions(args, environment),
     output: toStreamOutputOptions(args, stdoutIsTTY),
     window: toTimeWindowOptions(args),
     activity: { targets, ...toScanOptions(args) }
@@ -91,11 +105,14 @@ export function toHistoryCommandOptions(args: HistoryArgs, stdoutIsTTY: boolean)
 
 /**
  * Write every transaction in the window as it is decoded; a window that ends in
- * the future is followed until it ends or the run is interrupted.
+ * the future is followed until it ends or the run is interrupted. Through a
+ * network profile with no `--address`, the window is that of every contract of
+ * the profile's deployment.
  *
  * @param context - The run.
  * @param options - Where, when, what and how to print.
  * @param now - The current time the window's spellings resolve against.
+ * @throws When an `--address` names no contract of the profile's deployment.
  */
 export async function runHistory(
   context: ExplorerContext,
@@ -104,21 +121,19 @@ export async function runHistory(
 ): Promise<void> {
   const { connection, output } = options,
     window = TimeWindow.resolve(options.window, now),
-    { targets = [] } = options.activity,
-    inspector = context.createInspector(connection.chain, connection.endpoint, loadInterfaces(connection, targets[0]))
+    { targets: queries = [] } = options.activity
   log.info(
     `[wex] ${ChainKind[connection.chain]} history ${window.from.toLocaleString()} → ${window.to.toLocaleString()}` +
       (window.follow ? ` (following until then; Ctrl-C stops)` : "")
   )
   let count = 0
-  try {
-    for await (const transaction of inspector.activity(window, { ...options.activity, signal: context.signal })) {
+  await context.withGenericInspector(connection, queries, async ({ inspector, targets, registry }) => {
+    const scanned = targets.length > 0 || registry == null ? targets : registry.contracts.map(({ address }) => address)
+    for await (const transaction of inspector.activity(window, { ...options.activity, targets: scanned, signal: context.signal })) {
       context.write(toStreamText(output.format, ExplorerRenderer.transaction(output.format, transaction, output.render)))
       count++
     }
-  } finally {
-    inspector.close()
-  }
+  })
   log.info(`[wex] ${count} transaction(s)`)
 }
 

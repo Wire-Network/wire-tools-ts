@@ -17,7 +17,7 @@ import type { ChainKind } from "@wireio/opp-typescript-models"
 import { defaults } from "lodash"
 import { match, P } from "ts-pattern"
 
-import type { StakingReadOptions, StakingViewOptions } from "../args/index.js"
+import { loadInterfaces, type GenericOptions, type StakingReadOptions, type StakingViewOptions } from "../args/index.js"
 import { ExplorerExitCode, ExplorerUsageError } from "../exit/index.js"
 
 const log = getLogger(__filename)
@@ -208,6 +208,40 @@ export class ExplorerContext {
     }
   }
 
+  /**
+   * Run a generic command's reads through the inspector of its connection,
+   * closing the inspector afterwards whatever happens. A node named by `--rpc`
+   * is read with the `--abi` interfaces, and the queries are its addresses. A
+   * network profile's node is read through the profile's deployment: its
+   * contracts' interfaces and names with the `--abi` ones added, and each
+   * query a contract name, alias or address ({@link NetworkContractRegistry.assertAddresses}).
+   *
+   * @param connection - The connection.
+   * @param queries - What the command reads: addresses, or through a profile also contract names.
+   * @param use - The reads.
+   * @returns What the reads return.
+   * @throws When a query names no contract of the profile's deployment, or the deployment cannot be read.
+   */
+  async withGenericInspector<T>(
+    connection: GenericOptions,
+    queries: string[],
+    use: (reading: ExplorerContext.GenericReading) => Promise<T>
+  ): Promise<T> {
+    const { chain, network } = connection,
+      registry = network == null ? undefined : await this.createNetworkRegistry(network, connection.environment),
+      targets = registry == null ? queries : queries.flatMap(query => registry.assertAddresses(query)),
+      inspector = this.createInspector(
+        chain,
+        registry == null ? connection.endpoint : registry.assertEndpoint(chain),
+        loadInterfaces(connection, targets[0], registry)
+      )
+    try {
+      return await use({ inspector, targets, registry })
+    } finally {
+      inspector.close()
+    }
+  }
+
   /** Stop the running command at its next wait, and exit {@link ExplorerExitCode.interrupted}. */
   interrupt(): void {
     this.exitCode = ExplorerExitCode.interrupted
@@ -254,6 +288,16 @@ export class ExplorerContext {
 }
 
 export namespace ExplorerContext {
+  /** What a generic command reads through: {@link ExplorerContext.withGenericInspector}'s. */
+  export interface GenericReading {
+    /** The inspector of the connection's node. */
+    inspector: ChainInspector
+    /** The addresses the command's queries name, in their order. */
+    targets: string[]
+    /** The deployment of the network profile the connection reads through, if it reads through one. */
+    registry?: NetworkContractRegistry
+  }
+
   /** Appended to a usage error. */
   export const UsageHint = "wex --help lists the commands"
 

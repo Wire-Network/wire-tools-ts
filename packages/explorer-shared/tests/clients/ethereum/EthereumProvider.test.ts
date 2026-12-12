@@ -2,6 +2,8 @@ import { EthereumProvider } from "@wireio/explorer-shared"
 import { ethers } from "ethers"
 import { identity } from "lodash"
 
+import { receiptJson } from "./receiptFixtures.js"
+
 const Key = "0123456789abcdef",
   KeyedUrl = `https://rpc.example/v1/rpc/${Key}`,
   ChainId = 560_048,
@@ -162,6 +164,69 @@ describe("EthereumProvider", () => {
       const read = jest.fn().mockRejectedValue(new Error("node gone"))
       await expect(EthereumProvider.awaitBlock({ getBlock: read } as unknown as ethers.Provider, 7)).rejects.toThrow("node gone")
       expect(read).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("awaitBlockReceipts", () => {
+    const Sender = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      Other = ethers.toBeHex(8n, 32),
+      log = { address: Address, topics: [Word], data: "0x01" }
+
+    /** Block 7, read with its two transactions. */
+    function blockOf(gasPrice = 5n): ethers.Block {
+      return { number: 7, prefetchedTransactions: [{ hash: Word, gasPrice }, { hash: Other, gasPrice }] } as unknown as ethers.Block
+    }
+
+    /** A provider whose `eth_getBlockReceipts` answers `answers` in turn. */
+    function receiptsNode(...answers: unknown[]) {
+      const { provider } = node([]),
+        send = jest.spyOn(provider, "send").mockImplementation(async () => answers.shift())
+      return { provider, send }
+    }
+
+    it("reads every receipt of a block in one request, as ethers receipts in the block's order", async () => {
+      const { provider, send } = receiptsNode([
+          receiptJson({ hash: Word, block: 7, from: Sender, to: Address, gasPrice: 3n, logs: [log] }),
+          receiptJson({ hash: Other, block: 7, index: 1, from: Sender, to: Address, gasPrice: 3n, status: 0 })
+        ]),
+        receipts = await EthereumProvider.awaitBlockReceipts(provider, blockOf())
+      expect(send.mock.calls).toEqual([[EthereumProvider.BlockReceiptsMethod, ["0x7"]]])
+      expect(receipts.every(receipt => receipt instanceof ethers.TransactionReceipt)).toBe(true)
+      expect(receipts.map(({ hash, index, status, gasPrice }) => ({ hash, index, status, gasPrice }))).toEqual([
+        { hash: Word, index: 0, status: 1, gasPrice: 3n },
+        { hash: Other, index: 1, status: 0, gasPrice: 3n }
+      ])
+      expect(receipts[0].logs.map(({ address, topics, data }) => ({ address, topics, data }))).toEqual([log])
+    })
+
+    it("gives a receipt that names no gas price its transaction's", async () => {
+      const { provider } = receiptsNode([receiptJson({ hash: Other, block: 7, from: Sender, to: Address })]),
+        [receipt] = await EthereumProvider.awaitBlockReceipts(provider, blockOf(9n))
+      expect(receipt.gasPrice).toBe(9n)
+    })
+
+    it("fails when a receipt naming no gas price has no transaction in the block", async () => {
+      const { provider } = receiptsNode([receiptJson({ hash: ethers.toBeHex(9n, 32), block: 7, from: Sender, to: Address })])
+      await expect(EthereumProvider.awaitBlockReceipts(provider, blockOf())).rejects.toThrow("block 7 has no such transaction")
+    })
+
+    it("asks again while the node has no receipts for the block, then fails naming them", async () => {
+      const answered = receiptsNode(null, []),
+        missing = receiptsNode(null, null),
+        options = { transientAttempts: 2, transientDelayMs: 0 }
+      await expect(EthereumProvider.awaitBlockReceipts(answered.provider, blockOf(), options)).resolves.toEqual([])
+      await expect(EthereumProvider.awaitBlockReceipts(missing.provider, blockOf(), options)).rejects.toThrow("the node has no receipts of block 7")
+      expect(answered.send).toHaveBeenCalledTimes(2)
+      expect(missing.send).toHaveBeenCalledTimes(2)
+    })
+
+    it("passes on a node that does not have the method, without asking again", async () => {
+      const refusal = new Error("the method eth_getBlockReceipts does not exist/is not available"),
+        { provider, send } = receiptsNode()
+      send.mockRejectedValue(refusal)
+      await expect(EthereumProvider.awaitBlockReceipts(provider, blockOf())).rejects.toBe(refusal)
+      expect(EthereumProvider.isUnsupportedMethod(refusal)).toBe(true)
+      expect(send).toHaveBeenCalledTimes(1)
     })
   })
 

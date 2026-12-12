@@ -5,7 +5,6 @@ import {
   applyGenericArgs,
   applyOutputArgs,
   applyStateOptionArgs,
-  loadInterfaces,
   toGenericOptions,
   toOutputOptions,
   toStateOptions,
@@ -21,7 +20,7 @@ import { ExplorerCommand } from "./ExplorerCommand.js"
 
 /** Parsed `state` flags. */
 export interface StateArgs extends GenericArgs, OutputArgs, StateOptionArgs {
-  /** `--address`: the contract address, program id, account or WIRE account to read. */
+  /** `--address`: the contract address, program id, account or WIRE account to read; with `-n`, also a contract's name. */
   address: string
 }
 
@@ -31,7 +30,7 @@ export interface StateCommandOptions {
   connection: GenericOptions
   /** How to print. */
   output: OutputOptions
-  /** The contract to read. */
+  /** The contract to read: its address, or through a network profile also its name. */
   target: string
   /** What to read of it. */
   state: StateOptions
@@ -51,7 +50,11 @@ export const StateCommandExamples: [string, string][] = [
     "$0 state --chain SVM --rpc http://127.0.0.1:8899 --address <program id> --abi liqsol_core.json --limit 5",
     "the accounts a Solana program owns, at most 5 of each type"
   ],
-  ["$0 state --chain WIRE --rpc http://127.0.0.1:8888 --address sysio.epoch --table epochstate", "one WIRE table"]
+  ["$0 state --chain WIRE --rpc http://127.0.0.1:8888 --address sysio.epoch --table epochstate", "one WIRE table"],
+  [
+    "$0 state -n hoodi-bdj5 --address StakingModule",
+    "a contract of a network profile's deployment, by name: the profile names the node and the ABI"
+  ]
 ]
 
 /**
@@ -64,7 +67,8 @@ export function applyStateArgs(builder: Argv): Argv {
   return applyStateOptionArgs(applyOutputArgs(applyGenericArgs(builder))).option("address", {
     type: "string",
     demandOption: true,
-    describe: "the contract address (EVM), program id or account (SVM), or account (WIRE) to read"
+    describe:
+      "the contract address (EVM), program id or account (SVM), or account (WIRE) to read; with -n, also a contract's name"
   })
 }
 
@@ -73,11 +77,17 @@ export function applyStateArgs(builder: Argv): Argv {
  *
  * @param args - The parsed flags.
  * @param stdoutIsTTY - Whether stdout is a terminal.
+ * @param environment - Where a network profile's variables are read (default the process's).
  * @returns The run's options.
+ * @throws {@link ExplorerUsageError} when the flags name no node or profile, or both.
  */
-export function toStateCommandOptions(args: StateArgs, stdoutIsTTY: boolean): StateCommandOptions {
+export function toStateCommandOptions(
+  args: StateArgs,
+  stdoutIsTTY: boolean,
+  environment: NodeJS.ProcessEnv = process.env
+): StateCommandOptions {
   return {
-    connection: toGenericOptions(args),
+    connection: toGenericOptions(args, environment),
     output: toStateOutputOptions(toOutputOptions(args, stdoutIsTTY), args),
     target: args.address,
     state: toStateOptions(args)
@@ -89,15 +99,30 @@ export function toStateCommandOptions(args: StateArgs, stdoutIsTTY: boolean): St
  *
  * @param context - The run.
  * @param options - What to read, where, and how to print it.
+ * @throws When the target names no contract, or several.
  */
 export async function runState(context: ExplorerContext, options: StateCommandOptions): Promise<void> {
-  const { connection, output, target } = options,
-    inspector = context.createInspector(connection.chain, connection.endpoint, loadInterfaces(connection, target))
-  try {
-    context.write(ExplorerRenderer.state(output.format, await inspector.state(target, options.state), output.render))
-  } finally {
-    inspector.close()
+  const { connection, output, target } = options
+  await context.withGenericInspector(connection, [target], async ({ inspector, targets }) =>
+    context.write(
+      ExplorerRenderer.state(output.format, await inspector.state(assertStateTarget(target, targets), options.state), output.render)
+    )
+  )
+}
+
+/**
+ * The one address a `state` target names.
+ *
+ * @param target - The `--address` value.
+ * @param targets - The addresses it names.
+ * @returns The address.
+ * @throws When it names several contracts: an artifact alias several of a profile's contracts share.
+ */
+export function assertStateTarget(target: string, targets: string[]): string {
+  if (targets.length !== 1) {
+    throw new Error(`"${target}" names ${targets.length} contracts (${targets.join(", ")}); name one by its address`)
   }
+  return targets[0]
 }
 
 /**

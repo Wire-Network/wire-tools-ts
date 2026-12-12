@@ -4,6 +4,7 @@ import Path from "node:path"
 import { OutputFormat, type ChainInspector } from "@wireio/explorer-shared"
 import {
   applyStateArgs,
+  assertStateTarget,
   createStateCommand,
   ExplorerCommand,
   ExplorerExitCode,
@@ -14,7 +15,17 @@ import {
 } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
 
-import { createFakeInspector, createInterfaceDirectory, createTestContext, Pool, PoolAbi } from "../../common/fixtures.js"
+import {
+  createFakeInspector,
+  createInterfaceDirectory,
+  createNetworksFile,
+  createTestContext,
+  Other,
+  Pool,
+  PoolAbi,
+  TestNetworkName,
+  type NetworksFileFixture
+} from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
 describe("StateCommand", () => {
@@ -87,6 +98,39 @@ describe("StateCommand", () => {
       runState(context, toStateCommandOptions({ chain: "EVM", rpc: "http://anvil", address: Pool }, false))
     ).rejects.toThrow("refused")
     expect(inspector.close).toHaveBeenCalled()
+  })
+
+  it("reads a network profile's contract by name, through the profile's node and deployment", async () => {
+    const networks: NetworksFileFixture = createNetworksFile(),
+      inspector = createFakeInspector(),
+      { context, createInspector, networkRegistry } = createTestContext(inspector)
+    try {
+      const options = toStateCommandOptions(
+        { network: TestNetworkName, address: "PoolV2", limit: 2 },
+        false,
+        { WEX_NETWORKS_FILE: networks.file }
+      )
+      expect(options.connection).toMatchObject({ chain: ChainKind.EVM, network: { name: TestNetworkName } })
+      await runState(context, options)
+      expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, { endpoint: "EVM", interfaces: networkRegistry.interfaces })
+      expect(inspector.state).toHaveBeenCalledWith(Pool, { limit: 2 })
+      expect(inspector.close).toHaveBeenCalled()
+    } finally {
+      Fs.rmSync(networks.directory, { recursive: true, force: true })
+    }
+  })
+
+  it("reads the one address a target names, refusing a target that names several", () => {
+    expect(assertStateTarget("Pool", [Pool])).toBe(Pool)
+    expect(() => assertStateTarget("PoolV2", [Pool, Other])).toThrow(
+      `"PoolV2" names 2 contracts (${Pool}, ${Other}); name one by its address`
+    )
+  })
+
+  it("runs as the state command, a connection naming no node being a usage error", async () => {
+    const { context } = createTestContext(createFakeInspector())
+    await createStateCommand(context).handler({ chain: "EVM", address: Pool, _: [], $0: "wex" })
+    expect(context.exitCode).toBe(ExplorerExitCode.usage)
   })
 
   it("runs as the state command, turning a failure into the exit code", async () => {

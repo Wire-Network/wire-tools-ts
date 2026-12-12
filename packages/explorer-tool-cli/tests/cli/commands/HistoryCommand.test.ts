@@ -1,3 +1,5 @@
+import Fs from "node:fs"
+
 import { OutputFormat, type ActivityOptions, type TimeWindow } from "@wireio/explorer-shared"
 import {
   applyHistoryArgs,
@@ -10,7 +12,16 @@ import {
 } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
 
-import { createFakeInspector, createTestContext, createTransaction, Pool } from "../../common/fixtures.js"
+import {
+  createFakeInspector,
+  createNetworksFile,
+  createTestContext,
+  createTransaction,
+  Other,
+  Pool,
+  TestNetworkName,
+  type NetworksFileFixture
+} from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
 const Now = new Date(2026, 11, 4, 18, 40)
@@ -42,7 +53,7 @@ describe("HistoryCommand", () => {
       connection: { chain: ChainKind.EVM, endpoint: "http://anvil", interfaceFiles: [] },
       output: { format: OutputFormat.json, render: { color: false, fullValues: false, pretty: false } },
       window: { from: "18:35", to: undefined, duration: "10m" },
-      activity: { targets: [Pool], directOnly: true, includeOnblock: undefined, pollIntervalMs: 500 }
+      activity: { targets: [Pool], directOnly: true, includeOnblock: undefined, pollIntervalMs: 500, concurrency: undefined }
     })
   })
 
@@ -67,6 +78,50 @@ describe("HistoryCommand", () => {
     expect(written).toHaveLength(1)
     expect(written[0].split("\n")).toHaveLength(1)
     expect(JSON.parse(written[0]).id).toBe("0x1")
+  })
+
+  describe("through a network profile", () => {
+    let networks: NetworksFileFixture, environment: NodeJS.ProcessEnv
+
+    beforeEach(() => {
+      networks = createNetworksFile()
+      environment = { WEX_NETWORKS_FILE: networks.file }
+    })
+    afterEach(() => Fs.rmSync(networks.directory, { recursive: true, force: true }))
+
+    /** What a history of the test profile read: its targets, its endpoint, and what it wrote. */
+    interface ProfileHistory {
+      targets: string[]
+      endpoint: string
+      written: string[]
+    }
+
+    /** The history of the test profile, with `address` the flag's values. */
+    async function readTargets(address?: string[]): Promise<ProfileHistory> {
+      const inspector = createFakeInspector(ChainKind.EVM, [createTransaction("0x1")]),
+        { context, written, createInspector, networkRegistry } = createTestContext(inspector)
+      await runHistory(
+        context,
+        toHistoryCommandOptions({ network: TestNetworkName, address, from: "18:35", to: "18:45" }, false, environment),
+        Now
+      )
+      const [, activity] = inspector.activity.mock.calls[0] as unknown as [TimeWindow, ActivityOptions],
+        [[, { endpoint, interfaces }]] = createInspector.mock.calls
+      expect(interfaces).toBe(networkRegistry.interfaces)
+      expect(inspector.close).toHaveBeenCalled()
+      return { targets: activity.targets, endpoint, written }
+    }
+
+    it("reads every contract of the profile's deployment when no address is named", async () => {
+      const { targets, endpoint, written } = await readTargets()
+      expect(targets).toEqual([Pool])
+      expect(endpoint).toBe("EVM")
+      expect(written).toHaveLength(1)
+    })
+
+    it("reads the contracts named, by name or by address", async () => {
+      expect((await readTargets(["PoolV2", Other])).targets).toEqual([Pool, Other])
+    })
   })
 
   it("runs as the history command, failing on a window it cannot resolve", async () => {

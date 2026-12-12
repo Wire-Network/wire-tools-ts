@@ -75,6 +75,72 @@ describe("NetworkContractRegistry", () => {
     expect(registry.assertEndpoint(ChainKind.EVM)).toBe(KeyedRpc)
   })
 
+  it("is on Ethereum", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    expect(NetworkContractRegistry.Chain).toBe(ChainKind.EVM)
+    expect((await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })).ofChain(ChainKind.EVM)).toHaveLength(2)
+  })
+
+  it("names the addresses of a contract by name, alias or address, and an address the book does not record as itself", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(registry.assertAddresses("Pool")).toEqual([PoolAddress])
+    expect(registry.assertAddresses("poolv2")).toEqual([PoolAddress])
+    expect(registry.assertAddresses(TokenAddress.toLowerCase())).toEqual([TokenAddress])
+    expect(registry.assertAddresses(Wallet)).toEqual([Wallet])
+  })
+
+  it("refuses a query that is neither a contract nor an address, listing the contracts", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(() => registry.assertAddresses("Nope")).toThrow('network "hoodi-test" has no contract named "Nope" (contracts: Pool, Token)')
+  })
+
+  it("names a contract's label the interface its code was matched to, before an artifact of that name", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }),
+      contract = registry.assertInterface("pool")
+    expect(contract).toBe(registry.interfaces.forAddress(ChainKind.EVM, PoolAddress))
+    expect(contract.source).toMatch(/PoolV2\.json$/)
+  })
+
+  it("names a compiled artifact by contract name, before a contract the address book also calls by it", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }),
+      aliased = registry.assertInterface("PoolV2"),
+      artifact = registry.assertInterface("PoolV1")
+    expect(aliased).not.toBe(registry.interfaces.forAddress(ChainKind.EVM, PoolAddress))
+    expect(aliased).toMatchObject({ chain: ChainKind.EVM, name: "PoolV2", address: undefined })
+    expect(aliased.source).toMatch(/PoolV2\.json$/)
+    expect(artifact).toMatchObject({ chain: ChainKind.EVM, name: "PoolV1", address: undefined })
+    expect(artifact.source).toMatch(/PoolV1\.json$/)
+    expect(artifact.abi.getFunction("owner")).not.toBeNull()
+    expect(registry.assertInterface("Lib").name).toBe("Lib")
+  })
+
+  it("names a contract's other name with no artifact of its own the interface its code was matched to", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    Fs.writeFileSync(network.profile.ethereum.addressBook, JSON.stringify({ Pool: PoolAddress, PoolProxy: PoolAddress }))
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(registry.assertInterface("PoolProxy")).toBe(registry.interfaces.forAddress(ChainKind.EVM, PoolAddress))
+    expect(registry.assertInterface(PoolAddress)).toBe(registry.interfaces.forAddress(ChainKind.EVM, PoolAddress))
+  })
+
+  it("refuses a name with neither a decoded contract nor a compiled artifact", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(() => registry.assertInterface("Token")).toThrow(
+      `network "hoodi-test" has no contract or compiled artifact named "Token" (contracts: Pool, Token; artifacts in ${fixture.config.ethereumPath})`
+    )
+  })
+
   it("matches its contracts to the code they ran at a block", async () => {
     stubChainId(ChainId)
     stubEthereumNode()
