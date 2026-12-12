@@ -47,7 +47,7 @@ see [`docs/local-setup.md`](docs/local-setup.md).
 | Tool | Pinned version | Why | Install |
 |---|---|---|---|
 | **Node.js** | `>= 24.9` | runs the harness + flow tests | [nodejs.org](https://nodejs.org/) or [nvm](https://github.com/nvm-sh/nvm) |
-| **pnpm** | `10.32.1` | the only supported package manager | `corepack enable && corepack prepare pnpm@10.32.1 --activate` |
+| **pnpm** | `10.32.1` | the only supported package manager | [Install the pinned version](#install-snippets) |
 | **Rust** | `1.86.0` | toolchain for Solana / Anchor builds | see below |
 | **Foundry (`anvil`)** | `>= 1.5` | local Ethereum node for the ETH outpost | see below |
 | **Solana CLI (`solana-test-validator`)** | `4.2.0` (Agave) | local Solana validator for the SOL outpost | see below |
@@ -61,7 +61,7 @@ see [`docs/local-setup.md`](docs/local-setup.md).
 #### Install snippets
 
 ```bash
-# ── Node + pnpm (via Corepack, ships with Node ≥ 16.9) ─────────────────────
+# ── pnpm (if Corepack is installed) ─────────────────────────────────────
 corepack enable
 corepack prepare pnpm@10.32.1 --activate
 
@@ -88,10 +88,19 @@ avm install 0.31.0
 avm use 0.31.0
 ```
 
+If `corepack` is unavailable (Node.js 25 and newer no longer bundle it), install
+pnpm 10.32.1 with the [standalone installer](https://pnpm.io/10.x/installation#installing-a-specific-version):
+
+```bash
+curl -fsSL https://get.pnpm.io/install.sh | env PNPM_VERSION=10.32.1 sh -
+```
+
+Open a new shell after the standalone install so `pnpm` is on your PATH.
+
 Verify:
 
 ```bash
-node --version        # v22+  (v24 OK)
+node --version        # >= 24.9
 pnpm --version        # 10.32.1
 anvil --version       # 1.5.x
 solana --version      # 4.2.0 ... Agave
