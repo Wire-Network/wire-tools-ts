@@ -37,7 +37,7 @@ offers the same three reads:
 | Method | Ethereum | Solana | WIRE |
 |---|---|---|---|
 | `state(target, options)` | Calls every view function without arguments, or one call: `{ call: "balanceOf(0x…)" }` | Decodes every account the program owns (at most `limit` of each type), or one account | Reads every table in the contract's ABI, or one (`table`, `scope`) |
-| `activity(window, options)` | Scans the window's blocks, reading each block's receipts with one `eth_getBlockReceipts` request (each receipt alone on a node without it, after one warning, and any receipt the answer cannot vouch for: one from another block of that number, or with no gas price), with at most `concurrency` requests in flight (default 4) and the transactions yielded in the chain's order, each as soon as it and every earlier one are ready (`mapConcurrentIterable`), so a slow trace holds back only those after it; traces (`debug_traceTransaction`, `callTracer`, each trace a request of its own) each transaction it yields, to decode its call tree, and, with targets, each other one neither sent to a target nor holding an event of one, to find those that reach a target through an inner call. `directOnly` finds only those sent straight to a target, and the one that deployed it; `skipTracing` also those a target emitted an event in | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
+| `activity(window, options)` | Scans the window's blocks, reading each block's receipts with one `eth_getBlockReceipts` request (each receipt alone on a node without it, after one warning, and any receipt the answer cannot vouch for: one from another block of that number, or with no gas price), each transaction given only a receipt of the block that lists it (a receipt read alone is asked for again, `EthereumProvider.awaitBlockReceipt`, while the node places it in another block, and the scan fails if it still does), with at most `concurrency` requests in flight (default 4); a block read ahead past the first block after the window is not needed, so its failure does not fail the scan (`blocksThroughWindow`). The transactions are yielded in the chain's order, each as soon as it and every earlier one are ready (`mapConcurrentIterable`), so a slow trace holds back only those after it; traces (`debug_traceTransaction`, `callTracer`, each trace a request of its own) each transaction it yields, to decode its call tree, and, with targets, each other one neither sent to a target nor holding an event of one, to find those that reach a target through an inner call. `directOnly` finds only those sent straight to a target, and the one that deployed it; `skipTracing` also those a target emitted an event in | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
 | `transaction(id)` | Transaction, receipt and call trace; the fee includes a blob transaction's blob gas | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
 
 `activity` is an async iterable. When the window ends in the future (`follow`), it keeps
@@ -269,11 +269,14 @@ network profile rather than a cluster directory.
   a guess at the version. `NetworkContractRegistry.Chain` is the chain a profile's
   deployment is on (Ethereum). For the generic commands' `-n`, `assertAddresses(query)`
   names the addresses of a contract by its name, any of its address book names, or its
-  address (an address the book does not record is itself), and `assertInterface(name)`
+  address in any spelling ethers accepts (checksummed or not, without `0x`, or ICAP; an
+  address the book does not record is itself, checksummed), and `assertInterface(name)`
   names an interface: of the contract labelled with the name (as matched to its code),
-  else the compiled artifact of that contract name, else of a contract the address book
-  also calls by it, so an address book's earlier-version names (`WithdrawalQueueV2`)
-  reach their own artifacts. Each refuses a name it cannot find, listing the
+  else the compiled artifact of that contract name (spelled as given, or as the address
+  book spells the other name it matched, since names compare without case and artifact
+  names with it), else of a contract the address book also calls by it, so an address
+  book's earlier-version names (`WithdrawalQueueV2`, or `withdrawalqueuev2`) reach their
+  own artifacts. Each refuses a name it cannot find, listing the
   deployment's contracts.
 - **Events.** `EthereumLogScanner` scans `eth_getLogs` in address groups and block
   ranges no wider than its learned limit (`blockRangeLimit`), which halves the span of

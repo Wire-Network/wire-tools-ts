@@ -48,8 +48,9 @@ export async function mapConcurrent<T, R>(items: T[], concurrency: number, mappe
  * start in the items' order, at most `concurrency` at once; one starts only as
  * an earlier result is yielded, so at most `concurrency` results are ever
  * waiting (the lookahead is bounded however slow an item is). Once one fails
- * no other is started; every result before it is still yielded, then its
- * failure is thrown. However the iteration ends (all yielded, a failure, or the
+ * (its promise rejects, or the mapper throws before returning one) no other is
+ * started; every result before it is still yielded, then its failure is
+ * thrown. However the iteration ends (all yielded, a failure, or the
  * consumer stopping early), the mappers in flight are waited for: when it ends,
  * no mapper is still running.
  *
@@ -68,19 +69,20 @@ export async function* mapConcurrentIterable<T, R>(
   const running: Promise<Either<unknown, R>>[] = []
   let next = 0,
     failed = false
-  const start = (): void => {
-    if (failed || next >= items.length) return
-    const position = next++
-    running.push(
-      mapper(items[position], position).then(
-        value => Either.right<unknown, R>(value),
-        error => {
-          failed = true
-          return Either.left<unknown, R>(error)
-        }
+  const fail = (error: unknown): Either<unknown, R> => {
+      failed = true
+      return Either.left<unknown, R>(error)
+    },
+    start = (): void => {
+      if (failed || next >= items.length) return
+      const position = next++
+      running.push(
+        Either.try(() => mapper(items[position], position)).match({
+          Left: error => Promise.resolve(fail(error)),
+          Right: pending => pending.then(value => Either.right<unknown, R>(value), fail)
+        })
       )
-    )
-  }
+    }
   try {
     range(Math.min(concurrency, items.length)).forEach(start)
     while (running.length > 0) {

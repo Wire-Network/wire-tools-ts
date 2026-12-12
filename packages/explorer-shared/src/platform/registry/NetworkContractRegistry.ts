@@ -7,7 +7,7 @@ import { JsonRPCProtocol, JsonRPCResponseEnvelopeSchemaCodec } from "@wireio/clu
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
-import { negate, partition } from "lodash"
+import { negate, partition, uniq } from "lodash"
 import { match, P } from "ts-pattern"
 
 import { EthereumProvider, HttpError, type EthereumRetryOptions } from "../../clients/index.js"
@@ -17,7 +17,7 @@ import { NetworkEndpoint, type NetworkProfile } from "../../profiles/index.js"
 import { DefaultConcurrency } from "../../utils/index.js"
 import { ClusterContractDiscovery } from "./ClusterContractDiscovery.js"
 import { ContractRegistry, type PinnedContractRegistry } from "./ContractRegistry.js"
-import { EthereumArtifactIndex } from "./EthereumArtifactIndex.js"
+import { EthereumArtifactIndex, type EthereumArtifact } from "./EthereumArtifactIndex.js"
 
 /**
  * The contracts of the deployment a network profile names — today a liqETH
@@ -102,17 +102,18 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
 
   /**
    * The addresses a contract's name, alias or address refers to: every contract
-   * of the deployment known by it, else the query itself when it is an
-   * Ethereum address the address book does not record.
+   * of the deployment known by it, else the query itself, checksummed, when it
+   * is an Ethereum address the address book does not record. An address may be
+   * spelled any way ethers accepts (checksummed or not, without `0x`, or ICAP).
    *
    * @param query - A name from the address book (`StakingModule`), an artifact alias (`LiqEthTokenV4`) or an address.
-   * @returns The addresses; more than one when an alias names several contracts.
+   * @returns The addresses, checksummed; more than one when an alias names several contracts.
    * @throws When the query is neither a contract of the deployment nor an address.
    */
   assertAddresses(query: string): string[] {
     const found = this.find(query)
     if (found.length > 0) return found.map(({ address }) => address)
-    if (ethers.isAddress(query)) return [query]
+    if (ethers.isAddress(query)) return [ethers.getAddress(query)]
     throw new Error(`network "${this.network.name}" has no contract named "${query}" (${this.describeContracts()})`)
   }
 
@@ -120,9 +121,11 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
    * The interface a name refers to, in this order: the interface of the
    * deployment's contract labelled with it (the version its code was matched
    * to); the compiled artifact of that contract name in the profile's
-   * artifacts; the interface of the contract the address book also calls by
-   * it. An address book's other names for one address are often its earlier
-   * versions (`WithdrawalQueueV2`), whose own artifacts are what such a name asks for.
+   * artifacts, spelled as given or as the address book spells the other name
+   * it matched (names compare without case, artifact names with it); the
+   * interface of the contract the address book also calls by it. An address
+   * book's other names for one address are often its earlier versions
+   * (`WithdrawalQueueV2`), whose own artifacts are what such a name asks for.
    *
    * @param name - A contract's label or other name, its address, or a compiled contract name (`StakingModuleV3`).
    * @returns The interface: the contract's own, or the artifact's bound to no address.
@@ -130,11 +133,15 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
    */
   assertInterface(name: string): ContractInterfaceEVM {
     const { artifactsPath } = this.network.profile.ethereum,
-      [labelled, otherwiseNamed] = partition(this.find(name), ({ label }) => label.toLowerCase() === name.toLowerCase())
+      [labelled, otherwiseNamed] = partition(this.find(name), ({ label }) => NetworkContractRegistry.isSameName(label, name)),
+      spellings = uniq([
+        name,
+        ...otherwiseNamed.flatMap(({ aliases }) => aliases.filter(alias => NetworkContractRegistry.isSameName(alias, name)))
+      ])
     return asOption(this.decodedInterface(labelled))
       .orCall(() =>
-        asOption(EthereumArtifactIndex.load(artifactsPath).get(name)).map(artifact =>
-          ContractInterface.createEVM({ contractName: artifact.contractName, abi: artifact.abi }, artifact.file, name)
+        asOption(NetworkContractRegistry.firstArtifact(EthereumArtifactIndex.load(artifactsPath), spellings)).map(artifact =>
+          ContractInterface.createEVM({ contractName: artifact.contractName, abi: artifact.abi }, artifact.file, artifact.contractName)
         )
       )
       .orCall(() => asOption(this.decodedInterface(otherwiseNamed)))
@@ -160,6 +167,31 @@ export class NetworkContractRegistry extends ContractRegistry implements PinnedC
 export namespace NetworkContractRegistry {
   /** The chain a profile's deployment is on: a liqETH deployment is on Ethereum. */
   export const Chain = ChainKind.EVM
+
+  /**
+   * Whether two contract names are one name, compared without case (as
+   * {@link ContractRegistry.find} compares them).
+   *
+   * @param first - A name.
+   * @param second - Another name.
+   * @returns Whether they differ in case at most.
+   */
+  export function isSameName(first: string, second: string): boolean {
+    return first.toLowerCase() === second.toLowerCase()
+  }
+
+  /**
+   * The compiled artifact of the first spelling that names one.
+   *
+   * @param artifacts - The compiled artifacts.
+   * @param spellings - Contract names, in the order to try them (artifact names are compared with case).
+   * @returns The artifact; `undefined` when none of the spellings is compiled.
+   */
+  export function firstArtifact(artifacts: EthereumArtifactIndex, spellings: string[]): EthereumArtifact {
+    return asOption(spellings.find(spelling => artifacts.get(spelling) != null))
+      .map(spelling => artifacts.get(spelling))
+      .getOrUndefined()
+  }
   /** How an error lists a deployment without contracts. */
   export const NoContracts = "none"
   /** How many blocks below the latest a deployment is read by default, so that every node behind a load balancer has the block. */

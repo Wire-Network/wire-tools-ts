@@ -68,7 +68,8 @@ export abstract class ContractRegistry {
 
   /**
    * The contracts a name or address refers to: an exact address, else a label
-   * or alias, compared without case.
+   * or alias, compared without case. An Ethereum address matches in any
+   * spelling ethers accepts (checksummed or not, without `0x`, or ICAP).
    *
    * @param query - A label (`OPPInbound`, `liqsol_core`, `sysio.msgch`), an alias (`LiqEthTokenV4`) or an address.
    * @returns The matches; more than one when a name is used on several chains.
@@ -76,7 +77,9 @@ export abstract class ContractRegistry {
   find(query: string): RegisteredContract[] {
     const lowered = query.toLowerCase(),
       byAddress = this.contracts.filter(
-        contract => AddressBook.normalize(contract.chain, contract.address) === AddressBook.normalize(contract.chain, query)
+        contract =>
+          AddressBook.normalize(contract.chain, contract.address) ===
+          AddressBook.normalize(contract.chain, AddressBook.display(contract.chain, query))
       )
     return byAddress.length > 0
       ? byAddress

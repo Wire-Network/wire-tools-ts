@@ -251,6 +251,42 @@ export namespace EthereumProvider {
   }
 
   /**
+   * The receipt of a transaction in the block that lists it, asked for again
+   * (as {@link awaitBlock} is) until a node has it there. Behind a load
+   * balancer, the node answering may place the transaction in another block of
+   * the chain (the chain reorganized between the block's read and this one); its
+   * receipt is not taken for `block`'s, and each such answer is logged with the
+   * block it names.
+   *
+   * @param provider - Reads the receipt.
+   * @param hash - The transaction's hash.
+   * @param block - The block that lists it.
+   * @param options - The tries and the wait between them.
+   * @returns The receipt, from `block`.
+   * @throws When, after the last try, the node still has no receipt of it in `block`.
+   */
+  export async function awaitBlockReceipt(
+    provider: ethers.Provider,
+    hash: string,
+    block: ethers.Block,
+    options: EthereumRetryOptions = {}
+  ): Promise<ethers.TransactionReceipt> {
+    return awaitPresent(
+      `receipt of transaction ${hash} in block ${block.number} (${block.hash})`,
+      async () => {
+        const receipt = await provider.getTransactionReceipt(hash)
+        if (receipt == null || isSameBlockHash(receipt.blockHash, block.hash)) return receipt
+        log.warn(
+          `[explorer] the node places transaction ${hash} in block ${receipt.blockNumber} (${receipt.blockHash}), ` +
+            `not block ${block.number} (${block.hash}) that lists it: the chain reorganized between the reads`
+        )
+        return undefined
+      },
+      options
+    )
+  }
+
+  /**
    * The receipts of a mined block, read in one `eth_getBlockReceipts`
    * request and asked for again (as {@link awaitBlock} is) until a node has
    * them. A receipt without a gas price (some nodes leave it out of old
@@ -310,11 +346,16 @@ export namespace EthereumProvider {
    */
   function usableReceipt(receipt: ReceiptJson, block: ethers.Block): ReceiptJson {
     const { transactionHash, blockHash, gasPrice, effectiveGasPrice } = receipt
-    if (blockHash?.toLowerCase() !== block.hash?.toLowerCase()) return undefined
+    if (!isSameBlockHash(blockHash, block.hash)) return undefined
     if (gasPrice != null || effectiveGasPrice != null) return receipt
     return asOption(block.prefetchedTransactions.find(({ hash }) => hash === transactionHash)?.gasPrice)
       .map(price => ({ ...receipt, effectiveGasPrice: ethers.toQuantity(price) }))
       .getOrUndefined()
+  }
+
+  /** Whether two block hashes name one block, however each is cased; never for a missing one. */
+  function isSameBlockHash(first: string, second: string): boolean {
+    return first != null && second != null && first.toLowerCase() === second.toLowerCase()
   }
 
   /** What a read answers once it answers something; only its absence is tried again. */

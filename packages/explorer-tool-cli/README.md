@@ -87,15 +87,19 @@ decode with no `--abi`, and the deployment's addresses print as their names. The
 
 - `--address` takes a contract's name from the address book as well as an address:
   `--address StakingModule`. A name is matched without regard to case, and every name the
-  address book gives an address finds it. A name of no contract is an error that lists
-  the deployment's contracts.
+  address book gives an address finds it. An address may be spelled any way ethers
+  accepts: checksummed or not, without `0x`, or ICAP. A name of no contract is an error
+  that lists the deployment's contracts.
 - `--abi` takes a name as well as a file, so the command reads a contract through
   another version's interface. A value that is an existing file is read as a file; a
   name is looked up in this order:
   1. a contract's name as `wex` prints it: that contract's matched interface
      (`--abi WithdrawalQueue` is the deployed version, not v1's artifact of that name);
   2. a compiled artifact of that contract name: `--abi WithdrawalQueueV2`, even where the
-     address book records `WithdrawalQueueV2` as another name of the deployed queue;
+     address book records `WithdrawalQueueV2` as another name of the deployed queue.
+     Artifact names are matched with case, so a name typed in another case
+     (`--abi withdrawalqueuev2`) finds the artifact through the address book's spelling
+     of the name it matched;
   3. any other name the address book gives a contract: that contract's matched interface.
 
   `wex state -n hoodi-bdj5 --address WithdrawalQueue --abi WithdrawalQueueV2` reads the
@@ -131,6 +135,11 @@ request per transaction on a node without it). On a node that traces, it then se
 
 At most `--concurrency` requests (default 4) are in flight at once. Each trace is sent as a
 request of its own, never in a batch, since some nodes refuse debug methods in a batch.
+Blocks are read up to `--concurrency` at a time, so a round can read a few blocks past the
+window's end; a failure to read one of those does not fail the command. Each transaction
+is shown with its own block's receipt: when the node places a transaction in another
+block than the one that lists it (the chain reorganized between the reads), its receipt is
+asked for again, and the command fails if the node still disagrees.
 
 ### `wex state` — current state
 

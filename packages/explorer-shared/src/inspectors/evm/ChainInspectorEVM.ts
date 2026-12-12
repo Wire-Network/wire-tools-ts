@@ -138,7 +138,9 @@ export class ChainInspectorEVM implements ChainInspector {
    * without it), and the transactions of those blocks checked and traced
    * `concurrency` at a time. They are yielded in the chain's order, each as
    * soon as it and every earlier one are ready, so a slow trace holds back only
-   * the transactions after it ({@link mapConcurrentIterable}).
+   * the transactions after it ({@link mapConcurrentIterable}). A block read
+   * ahead past the first block mined after the window is not needed, so its
+   * failure does not fail the scan ({@link blocksThroughWindow}).
    */
   async *activity(
     window: TimeWindow,
@@ -158,14 +160,20 @@ export class ChainInspectorEVM implements ChainInspector {
         head = await this.provider.getBlockNumber()
       while (next <= head) {
         const numbers = range(next, Math.min(head, next + concurrency - 1) + 1),
-          blocks = await mapConcurrent(numbers, concurrency, number => EthereumProvider.awaitBlock(this.provider, number, true)),
+          outcomes = await mapConcurrent(numbers, concurrency, number =>
+            EthereumProvider.awaitBlock(this.provider, number, true).then(
+              block => Either.right<unknown, ethers.Block>(block),
+              error => Either.left<unknown, ethers.Block>(error)
+            )
+          ),
+          blocks = ChainInspectorEVM.blocksThroughWindow(numbers, outcomes, window),
           fetched = await this.readTransactions(ChainInspectorEVM.blocksInside(blocks, window), concurrency),
           found = mapConcurrentIterable(fetched, concurrency, async transaction =>
             this.matching(await this.withReceipt(transaction), targetKeys, options)
           )
         for await (const transaction of found) if (transaction != null) yield this.decode(transaction)
         if (ChainInspectorEVM.blockTime(last(blocks).timestamp) > window.to) return
-        next += numbers.length
+        next += blocks.length
       }
       if (closed) return
       await delay(pollIntervalMs, undefined, { signal }).catch(error => {
@@ -240,28 +248,34 @@ export class ChainInspectorEVM implements ChainInspector {
   /**
    * Every transaction of the blocks, in the blocks' order, with its receipt
    * when its block's answer has it: each block's receipts are read in one
-   * request. A receipt that answer lacks (all of them, on a node without the
-   * method) is left for {@link withReceipt} to read alone.
+   * request, and a transaction takes only a receipt of its own block, so a
+   * transaction two answers place in two blocks (they straddle a reorg) never
+   * takes one block's receipt in the other. A receipt that answer lacks (all of
+   * them, on a node without the method) is left for {@link withReceipt} to read
+   * alone.
    */
   private async readTransactions(
     blocks: ethers.Block[],
     concurrency: number
   ): Promise<ChainInspectorEVM.FetchedTransaction[]> {
     const carrying = blocks.filter(block => block.prefetchedTransactions.length > 0),
-      answered = await mapConcurrent(carrying, concurrency, block => this.readBlockReceipts(block)),
-      receipts = new Map(answered.flat().map(receipt => [receipt.hash, receipt]))
-    return carrying.flatMap(block =>
-      block.prefetchedTransactions.map(transaction => ({ transaction, block, receipt: receipts.get(transaction.hash) }))
-    )
+      answered = await mapConcurrent(carrying, concurrency, block => this.readBlockReceipts(block))
+    return carrying.flatMap((block, index) => {
+      const receipts = new Map(answered[index].map(receipt => [receipt.hash, receipt]))
+      return block.prefetchedTransactions.map(transaction => ({ transaction, block, receipt: receipts.get(transaction.hash) }))
+    })
   }
 
-  /** `fetched` with its receipt, read alone now when it has none yet. */
+  /**
+   * `fetched` with its receipt, read alone now when it has none yet: a receipt
+   * of the block that lists it ({@link EthereumProvider.awaitBlockReceipt}).
+   */
   private async withReceipt(
     fetched: ChainInspectorEVM.FetchedTransaction
   ): Promise<ChainInspectorEVM.FetchedTransaction> {
     return fetched.receipt != null
       ? fetched
-      : { ...fetched, receipt: await EthereumProvider.awaitReceipt(this.provider, fetched.transaction.hash) }
+      : { ...fetched, receipt: await EthereumProvider.awaitBlockReceipt(this.provider, fetched.transaction.hash, fetched.block) }
   }
 
   /**
@@ -975,6 +989,39 @@ export namespace ChainInspectorEVM {
       const time = blockTime(timestamp)
       return time >= window.from && time <= window.to
     })
+  }
+
+  /**
+   * The blocks a scan needs from one round of reads, in the chain's order: up
+   * to the first one mined after the window, which shows the window has ended.
+   * The blocks read ahead past it are not needed, so their failures are only
+   * logged; a failure before it fails the scan.
+   *
+   * @param numbers - The blocks' numbers, in the chain's order.
+   * @param outcomes - Each block's read, in the same order: the block, or why it was not read.
+   * @param window - The window.
+   * @returns The blocks through the first one after the window (every block when none is after it).
+   * @throws The first failure among the blocks returned.
+   */
+  export function blocksThroughWindow(
+    numbers: number[],
+    outcomes: Either<unknown, ethers.Block>[],
+    window: TimeWindow
+  ): ethers.Block[] {
+    const after = outcomes.findIndex(outcome => outcome.isRight() && blockTime(outcome.get().timestamp) > window.to),
+      needed = after < 0 ? outcomes.length : after + 1
+    outcomes.slice(needed).forEach((outcome, index) =>
+      outcome.ifLeft(error =>
+        log.debug(`[explorer] block ${numbers[needed + index]}, past the window's end, was not read and is not needed: ${failureMessage(error)}`)
+      )
+    )
+    return outcomes.slice(0, needed).map(outcome =>
+      outcome
+        .ifLeft(error => {
+          throw error
+        })
+        .getOrThrow()
+    )
   }
 
   /**

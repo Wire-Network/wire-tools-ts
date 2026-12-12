@@ -15,8 +15,11 @@ import {
   PoolFirstImplementation,
   PoolImplementation,
   PoolUpgradeBlock,
+  PoolV1Code,
+  PoolV2Code,
   stubEthereumNode,
   TokenAddress,
+  writeArtifact,
   type RegistryFixture
 } from "./registryFixtures.js"
 
@@ -92,6 +95,17 @@ describe("NetworkContractRegistry", () => {
     expect(registry.assertAddresses(Wallet)).toEqual([Wallet])
   })
 
+  it("names the addresses of an address in any spelling ethers accepts, checksummed", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc })
+    expect(registry.assertAddresses(TokenAddress.slice(2))).toEqual([TokenAddress])
+    expect(registry.assertAddresses(ethers.getIcapAddress(TokenAddress))).toEqual([TokenAddress])
+    expect(registry.assertAddresses(Wallet.slice(2).toLowerCase())).toEqual([Wallet])
+    expect(registry.assertAddresses(ethers.getIcapAddress(Wallet))).toEqual([Wallet])
+    expect(registry.assertInterface(PoolAddress.slice(2))).toBe(registry.interfaces.forAddress(ChainKind.EVM, PoolAddress))
+  })
+
   it("refuses a query that is neither a contract nor an address, listing the contracts", async () => {
     stubChainId(ChainId)
     stubEthereumNode()
@@ -121,6 +135,23 @@ describe("NetworkContractRegistry", () => {
     expect(artifact.source).toMatch(/PoolV1\.json$/)
     expect(artifact.abi.getFunction("owner")).not.toBeNull()
     expect(registry.assertInterface("Lib").name).toBe("Lib")
+  })
+
+  it("names the artifact of another name however it is cased, never the deployed version it differs from", async () => {
+    stubChainId(ChainId)
+    stubEthereumNode()
+    writeArtifact(fixture.config.ethereumPath, "outpost", "PoolV2", PoolV1Code)
+    writeArtifact(fixture.config.ethereumPath, "outpost", "PoolV3", PoolV2Code)
+    const registry = await NetworkContractRegistry.create(network, { WEX_TEST_RPC: KeyedRpc }),
+      deployed = registry.interfaces.forAddress(ChainKind.EVM, PoolAddress)
+    expect(registry.find("Pool")[0]).toMatchObject({ aliases: ["PoolV2"], interfaceName: "PoolV3" })
+    ;["PoolV2", "poolv2", "POOLV2"].forEach(spelling => {
+      const named = registry.assertInterface(spelling)
+      expect(named).not.toBe(deployed)
+      expect(named).toMatchObject({ name: "PoolV2", address: undefined })
+      expect(named.source).toMatch(/PoolV2\.json$/)
+    })
+    expect(registry.assertInterface("pool")).toBe(deployed)
   })
 
   it("names a contract's other name with no artifact of its own the interface its code was matched to", async () => {

@@ -24,6 +24,13 @@ describe("ContractRegistry", () => {
     expect(registry.find("absent")).toEqual([])
   })
 
+  it("finds a contract by its Ethereum address in any spelling ethers accepts", () => {
+    expect(registry.find(Proxy.slice(2))).toEqual([Pool])
+    expect(registry.find(Proxy.slice(2).toUpperCase())).toEqual([Pool])
+    expect(registry.find(ethers.getIcapAddress(Proxy))).toEqual([Pool])
+    expect(registry.find(Wallet.slice(2))).toEqual([])
+  })
+
   it("lists one chain's contracts", () => {
     expect(registry.ofChain(ChainKind.EVM)).toEqual([Pool])
     expect(registry.ofChain(ChainKind.SVM)).toEqual([])

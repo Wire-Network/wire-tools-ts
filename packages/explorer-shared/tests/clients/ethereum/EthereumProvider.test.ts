@@ -1,4 +1,5 @@
 import { EthereumProvider } from "@wireio/explorer-shared"
+import { Logger } from "@wireio/shared"
 import { ethers } from "ethers"
 import { identity } from "lodash"
 
@@ -220,6 +221,60 @@ describe("EthereumProvider", () => {
     it("pass on a read that fails, without asking again", async () => {
       const read = jest.fn().mockRejectedValue(new Error("node gone"))
       await expect(EthereumProvider.awaitBlock({ getBlock: read } as unknown as ethers.Provider, 7)).rejects.toThrow("node gone")
+      expect(read).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("awaitBlockReceipt", () => {
+    const OtherBlockHash = `0x${"ef".repeat(32)}`,
+      block = { number: 7, hash: FixtureBlockHash } as unknown as ethers.Block
+
+    /** A provider whose receipt reads answer `answers` in turn. */
+    function receiptReaderOf(...answers: unknown[]) {
+      const read = jest.fn(async (..._args: unknown[]) => answers.shift())
+      return { read, provider: { getTransactionReceipt: read } as unknown as ethers.Provider }
+    }
+
+    it("answers the receipt of the block that lists the transaction, its hash compared without case", async () => {
+      const { read, provider } = receiptReaderOf({ hash: Word, blockNumber: 7, blockHash: FixtureBlockHash.toUpperCase().replace("0X", "0x") })
+      await expect(EthereumProvider.awaitBlockReceipt(provider, Word, block, { transientDelayMs: 0 })).resolves.toMatchObject({ hash: Word })
+      expect(read.mock.calls).toEqual([[Word]])
+    })
+
+    it("asks again while the node has no receipt, or places the transaction in another block, warning which", async () => {
+      const record = jest.spyOn(Logger.prototype, "log"),
+        { read, provider } = receiptReaderOf(
+          null,
+          { hash: Word, blockNumber: 8, blockHash: OtherBlockHash },
+          { hash: Word, blockNumber: 7, blockHash: FixtureBlockHash }
+        )
+      await expect(EthereumProvider.awaitBlockReceipt(provider, Word, block, { transientDelayMs: 0 })).resolves.toMatchObject({
+        blockHash: FixtureBlockHash
+      })
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(
+        record.mock.calls.filter(
+          ([level, message]) => level === "warn" && String(message).includes(`places transaction ${Word} in block 8 (${OtherBlockHash}), not block 7`)
+        )
+      ).toHaveLength(1)
+    })
+
+    it("fails, naming the block, when its tries end with the transaction still in another block", async () => {
+      const { read, provider } = receiptReaderOf(
+        { hash: Word, blockNumber: 8, blockHash: OtherBlockHash },
+        { hash: Word, blockNumber: 8, blockHash: OtherBlockHash }
+      )
+      await expect(
+        EthereumProvider.awaitBlockReceipt(provider, Word, block, { transientAttempts: 2, transientDelayMs: 0 })
+      ).rejects.toThrow(`the node has no receipt of transaction ${Word} in block 7 (${FixtureBlockHash})`)
+      expect(read).toHaveBeenCalledTimes(2)
+    })
+
+    it("passes on a read that fails, without asking again", async () => {
+      const read = jest.fn().mockRejectedValue(new Error("node gone"))
+      await expect(
+        EthereumProvider.awaitBlockReceipt({ getTransactionReceipt: read } as unknown as ethers.Provider, Word, block)
+      ).rejects.toThrow("node gone")
       expect(read).toHaveBeenCalledTimes(1)
     })
   })

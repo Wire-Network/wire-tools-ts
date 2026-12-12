@@ -185,6 +185,31 @@ describe("mapConcurrentIterable", () => {
     expect(started).toEqual([1, 2, 3])
   })
 
+  it.each([
+    ["rejects", (item: number) => (item === 2 ? Promise.reject(new Error("two failed")) : Promise.resolve(item))],
+    [
+      "throws before returning a promise",
+      (item: number) => {
+        if (item === 2) throw new Error("two failed")
+        return Promise.resolve(item)
+      }
+    ]
+  ])("yields the results before an item whose mapper %s, then throws its failure, starting no item after it", async (_how, map) => {
+    const started: number[] = [],
+      yielded: number[] = [],
+      consume = async (): Promise<void> => {
+        for await (const value of mapConcurrentIterable([1, 2, 3], 1, (item: number) => {
+          started.push(item)
+          return map(item)
+        })) {
+          yielded.push(value)
+        }
+      }
+    await expect(consume()).rejects.toThrow("two failed")
+    expect(yielded).toEqual([1])
+    expect(started).toEqual([1, 2])
+  })
+
   it("waits for the items in flight when the consumer stops early, starting no other", async () => {
     const { releases, started, finished, mapper } = heldMapper(5),
       results = mapConcurrentIterable(range(5), 3, mapper)

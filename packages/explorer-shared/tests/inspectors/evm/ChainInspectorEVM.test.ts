@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises"
 
+import { Either } from "@3fv/prelude-ts"
 import { BindConfigProvider, toURL } from "@wireio/cluster-tool"
 import {
   CallKind,
@@ -15,7 +16,7 @@ import {
 } from "@wireio/explorer-shared"
 import { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
-import { Deferred, Logger, NestedError } from "@wireio/shared"
+import { Deferred, getLoggingManager, Level, Logger, NestedError } from "@wireio/shared"
 import { ethers } from "ethers"
 import { castArray, last, range } from "lodash"
 
@@ -36,6 +37,7 @@ const PoolAbi = [
   Sender = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
   Recipient = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
   Hash = `0x${"ab".repeat(32)}`,
+  OtherBlockHash = ethers.toBeHex(1n, 32),
   BlockTime = 1_796_400_000,
   GasUsed = 52_000n,
   GasPrice = 1_000_000_000n,
@@ -663,7 +665,9 @@ describe("ChainInspectorEVM", () => {
       jest.spyOn(prototype, "getBlockNumber").mockResolvedValue(5)
       jest.spyOn(prototype, "getBlock").mockImplementation(async number => blocks[Number(number)] as unknown as ethers.Block)
       jest.spyOn(prototype, "getTransaction").mockResolvedValue(mined.transaction as unknown as ethers.TransactionResponse)
-      jest.spyOn(prototype, "getTransactionReceipt").mockResolvedValue({ ...mined.receipt, blockNumber: 3 } as unknown as ethers.TransactionReceipt)
+      jest
+        .spyOn(prototype, "getTransactionReceipt")
+        .mockResolvedValue({ ...mined.receipt, blockNumber: 3, blockHash: FixtureBlockHash } as unknown as ethers.TransactionReceipt)
       return jest
         .spyOn(EthereumProvider.prototype, "send")
         .mockImplementation(async (method: string, params: unknown[]) =>
@@ -813,6 +817,84 @@ describe("ChainInspectorEVM", () => {
       )
       expect((await collect(inspector.activity(window(0, 5)))).map(found => found.id)).toEqual([Hash])
       expect(ethers.JsonRpcProvider.prototype.getTransactionReceipt).toHaveBeenCalledTimes(1)
+    })
+
+    it("reads alone a receipt again until the node places it in the block that lists it", async () => {
+      const send = stubChain(Pool),
+        answer = send.getMockImplementation(),
+        receipt = jest.mocked(ethers.JsonRpcProvider.prototype.getTransactionReceipt)
+      send.mockImplementation(async (method, params) => (method === EthereumProvider.BlockReceiptsMethod ? [] : answer.call(inspector.provider, method, params)))
+      receipt.mockResolvedValueOnce({ hash: Hash, blockNumber: 4, blockHash: OtherBlockHash } as unknown as ethers.TransactionReceipt)
+      jest.useFakeTimers({ doNotFake: ["nextTick"] })
+      const found = collect(inspector.activity(window(0, 5)))
+      await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientDelayMs)
+      expect((await found).map(({ id, block }) => ({ id, block }))).toEqual([{ id: Hash, block: 3 }])
+      expect(receipt).toHaveBeenCalledTimes(2)
+    })
+
+    it("fails when the node keeps placing a receipt read alone in another block than the one listing it", async () => {
+      const send = stubChain(Pool),
+        answer = send.getMockImplementation()
+      send.mockImplementation(async (method, params) => (method === EthereumProvider.BlockReceiptsMethod ? [] : answer.call(inspector.provider, method, params)))
+      jest
+        .mocked(ethers.JsonRpcProvider.prototype.getTransactionReceipt)
+        .mockResolvedValue({ hash: Hash, blockNumber: 4, blockHash: OtherBlockHash } as unknown as ethers.TransactionReceipt)
+      jest.useFakeTimers({ doNotFake: ["nextTick"] })
+      const failing = expect(collect(inspector.activity(window(0, 5)))).rejects.toThrow(
+        `the node has no receipt of transaction ${Hash} in block 3 (${FixtureBlockHash})`
+      )
+      await jest.advanceTimersByTimeAsync(EthereumProvider.DefaultTransientAttempts * EthereumProvider.DefaultTransientDelayMs)
+      await failing
+    })
+
+    it("gives a transaction two answers place in two blocks read in one round each block's own receipt and time, never another's", async () => {
+      const prototype = ethers.JsonRpcProvider.prototype,
+        mined = createMined({ data: pool.encodeFunctionData("epoch") }),
+        hashOf = (number: number): string => ethers.toBeHex(number + 1, 32),
+        blocks = range(6).map(number => ({
+          number,
+          hash: hashOf(number),
+          timestamp: BlockTime + number,
+          prefetchedTransactions: [3, 4].includes(number) ? [mined.transaction] : []
+        }))
+      jest.spyOn(prototype, "getNetwork").mockResolvedValue(ethers.Network.from(ChainId))
+      jest.spyOn(prototype, "getBlockNumber").mockResolvedValue(5)
+      jest.spyOn(prototype, "getBlock").mockImplementation(async number => blocks[Number(number)] as unknown as ethers.Block)
+      const alone = jest.spyOn(prototype, "getTransactionReceipt").mockRejectedValue(new Error("no receipt is read alone"))
+      jest.spyOn(EthereumProvider.prototype, "send").mockImplementation(async (method: string, params: unknown[]) => {
+        if (method !== EthereumProvider.BlockReceiptsMethod) return { type: "CALL", from: Sender, to: Pool, input: mined.transaction.data }
+        const number = Number(params[0])
+        return blocks[number].prefetchedTransactions.length === 0
+          ? []
+          : [receiptJson({ ...mined.receipt, hash: Hash, block: number, blockHash: hashOf(number), status: number === 3 ? 1 : 0, from: Sender, to: Pool })]
+      })
+      // The window starts at block 3, so the first round of 4 reads blocks 3, 4 and 5 together.
+      const found = await collect(inspector.activity(window(3, 5)))
+      expect(found.map(({ block, time, status }) => ({ block, time, status }))).toEqual([
+        { block: 3, time: ChainInspectorEVM.blockTime(BlockTime + 3), status: TransactionStatus.success },
+        { block: 4, time: ChainInspectorEVM.blockTime(BlockTime + 4), status: TransactionStatus.failed }
+      ])
+      expect(alone).not.toHaveBeenCalled()
+    })
+
+    it.each([1, 4])("yields the window's transactions when a block read ahead past its end fails, at concurrency %i", async concurrency => {
+      stubChain(Pool)
+      const block = jest.mocked(ethers.JsonRpcProvider.prototype.getBlock),
+        read = block.getMockImplementation()
+      block.mockImplementation(async (number, prefetch) =>
+        prefetch && Number(number) === 5 ? Promise.reject(new Error("node gone")) : read.call(inspector.provider, number, prefetch)
+      )
+      expect((await collect(inspector.activity(window(3, 3), { concurrency }))).map(({ id }) => id)).toEqual([Hash])
+    })
+
+    it.each([1, 4])("fails when a block inside the window cannot be read, at concurrency %i", async concurrency => {
+      stubChain(Pool)
+      const block = jest.mocked(ethers.JsonRpcProvider.prototype.getBlock),
+        read = block.getMockImplementation()
+      block.mockImplementation(async (number, prefetch) =>
+        prefetch && Number(number) === 3 ? Promise.reject(new Error("node gone")) : read.call(inspector.provider, number, prefetch)
+      )
+      await expect(collect(inspector.activity(window(3, 3), { concurrency }))).rejects.toThrow("node gone")
     })
 
     it("reads alone a receipt the block's answer leaves out", async () => {
@@ -975,6 +1057,29 @@ describe("ChainInspectorEVM", () => {
         window = { from: new Date((BlockTime + 1) * 1_000), to: new Date((BlockTime + 2) * 1_000), follow: false }
       expect(ChainInspectorEVM.blocksInside(blocks, window).map(({ number }) => number)).toEqual([1, 2])
       expect(ChainInspectorEVM.blocksInside([], window)).toEqual([])
+    })
+
+    it("keeps the blocks read through the first one after a window, failing only on a failure among them", () => {
+      const manager = getLoggingManager(),
+        rootLevel = manager.rootLevel,
+        record = jest.spyOn(Logger.prototype, "log"),
+        window = { from: new Date((BlockTime + 1) * 1_000), to: new Date((BlockTime + 2) * 1_000), follow: false },
+        blockAt = (number: number) => Either.right<unknown, ethers.Block>({ number, timestamp: BlockTime + number } as unknown as ethers.Block),
+        failed = Either.left<unknown, ethers.Block>(new Error("node gone")),
+        numbersOf = (blocks: ethers.Block[]) => blocks.map(({ number }) => number)
+      manager.setRootLevel(Level.debug)
+      try {
+        expect(numbersOf(ChainInspectorEVM.blocksThroughWindow([1, 2, 3, 4, 5], [blockAt(1), blockAt(2), blockAt(3), failed, blockAt(5)], window))).toEqual([1, 2, 3])
+      } finally {
+        manager.setRootLevel(rootLevel)
+      }
+      expect(
+        record.mock.calls.filter(([level, message]) => level === "debug" && String(message).includes("block 4, past the window's end, was not read and is not needed: node gone"))
+      ).toHaveLength(1)
+      expect(numbersOf(ChainInspectorEVM.blocksThroughWindow([1, 2], [blockAt(1), blockAt(2)], window))).toEqual([1, 2])
+      expect(() => ChainInspectorEVM.blocksThroughWindow([1, 2, 3], [blockAt(1), failed, blockAt(3)], window)).toThrow("node gone")
+      expect(() => ChainInspectorEVM.blocksThroughWindow([1, 2], [blockAt(1), failed], window)).toThrow("node gone")
+      expect(ChainInspectorEVM.blocksThroughWindow([], [], window)).toEqual([])
     })
 
     it("says what a failure says, whether or not it is an Error", () => {
