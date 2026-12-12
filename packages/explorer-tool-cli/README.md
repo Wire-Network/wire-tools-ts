@@ -117,11 +117,20 @@ wex history -n hoodi-bdj5 --from -10m --to now
 wex tx 0x65d4… -n hoodi-bdj5
 ```
 
-Reading a long window of a public Ethereum node takes time: `history` reads every block in
-the window, each block's receipts (one `eth_getBlockReceipts` request per block, or one
-request per transaction on a node without it) and, unless `--direct-only`, a trace of each
-transaction the node will trace, with `--concurrency` requests (default 4) in flight at once.
-`--direct-only` skips the traces, not the receipts.
+Reading a long window of a public Ethereum node takes time. `history` reads every block in
+the window and each block's receipts (one `eth_getBlockReceipts` request per block, or one
+request per transaction on a node without it). On a node that traces, it then sends one
+`debug_traceTransaction` request per transaction traced:
+
+- every transaction it shows, to decode its call tree. Without `--address` it shows every
+  transaction in the window, so every one is traced.
+- with `--address`, also every other transaction in the window that neither was sent to an
+  address nor holds an event of one, to find those that reach it through an inner call.
+  `--direct-only` skips only this search: it shows the transactions sent straight to an
+  address (or creating it), and still traces each of them.
+
+At most `--concurrency` requests (default 4) are in flight at once. Each trace is sent as a
+request of its own, never in a batch, since some nodes refuse debug methods in a batch.
 
 ### `wex state` — current state
 
@@ -221,10 +230,10 @@ Ctrl-C stops a followed window and exits 130; a second Ctrl-C exits at once.
 | Flag | Chain | Meaning |
 |---|---|---|
 | `--address` | all | A contract to show transactions of, repeatable; with `-n`, also a contract's name. Required on Solana. Without it, Ethereum and WIRE show every transaction in the window, and `-n` every transaction of the deployment's contracts. |
-| `--direct-only` | EVM | Only transactions sent straight to an `--address`. By default every transaction in the window is traced, so one that reaches the address through an inner call or event is shown too. |
+| `--direct-only` | EVM | Only transactions sent straight to an `--address`, or creating it; each is still traced, to decode it. By default the other transactions in the window are checked too: one holding an event of the address is shown, and the rest are traced to find those that reach it through an inner call. |
 | `--include-onblock` | WIRE | Keep each block's `onblock` transaction. |
 | `--poll-ms <ms>` | all | How often a followed window checks for new blocks (default 2000). |
-| `--concurrency <n>` | EVM | The most requests in flight at once while scanning: blocks, receipts and traces (default 4). Each block's receipts are one `eth_getBlockReceipts` request; a node without that method is asked for each receipt alone, after one warning. Transactions are still shown in the chain's order. |
+| `--concurrency <n>` | EVM | The most requests in flight at once while scanning: blocks, receipts and traces (default 4). Each block's receipts are one `eth_getBlockReceipts` request; a node without that method is asked for each receipt alone, after one warning, as is a receipt answered from another block of that number (the node is on another fork). Transactions are still shown in the chain's order. |
 
 ### `wex tx` — one decoded transaction
 

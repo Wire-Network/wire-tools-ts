@@ -37,7 +37,7 @@ offers the same three reads:
 | Method | Ethereum | Solana | WIRE |
 |---|---|---|---|
 | `state(target, options)` | Calls every view function without arguments, or one call: `{ call: "balanceOf(0x…)" }` | Decodes every account the program owns (at most `limit` of each type), or one account | Reads every table in the contract's ABI, or one (`table`, `scope`) |
-| `activity(window, options)` | Scans the window's blocks, reading each block's receipts with one `eth_getBlockReceipts` request (each receipt alone on a node without it, after one warning), with at most `concurrency` requests in flight (default 4) and the transactions yielded in the chain's order; traces each transaction (`debug_traceTransaction`, `callTracer`) to find those that reach a target through an inner call or an event. `directOnly` finds only those sent straight to a target, and the one that deployed it; `skipTracing` also those a target emitted an event in | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
+| `activity(window, options)` | Scans the window's blocks, reading each block's receipts with one `eth_getBlockReceipts` request (each receipt alone on a node without it, after one warning, and any receipt the answer cannot vouch for: one from another block of that number, or with no gas price), with at most `concurrency` requests in flight (default 4) and the transactions yielded in the chain's order, each as soon as it and every earlier one are ready (`mapConcurrentIterable`), so a slow trace holds back only those after it; traces (`debug_traceTransaction`, `callTracer`, each trace a request of its own) each transaction it yields, to decode its call tree, and, with targets, each other one neither sent to a target nor holding an event of one, to find those that reach a target through an inner call. `directOnly` finds only those sent straight to a target, and the one that deployed it; `skipTracing` also those a target emitted an event in | Pages `getSignaturesForAddress` for each target (at least one target is required) | Finds the target's actions with `/v1/trace_api/get_actions`, then reads those blocks' traces; `onblock` is left out unless `includeOnblock` |
 | `transaction(id)` | Transaction, receipt and call trace; the fee includes a blob transaction's blob gas | `getParsedTransaction` | `/v1/trace_api/get_transaction_trace` |
 
 `activity` is an async iterable. When the window ends in the future (`follow`), it keeps
@@ -253,7 +253,10 @@ network profile rather than a cluster directory.
   (`ChainInspectorEVM.provider` and contract discovery). It sends a request, or a batch,
   again after a transient failure (`EthereumProvider.isTransient`: a 5xx or 429 answer, a
   timeout, a dropped connection), and names the node by its host in any failure, where
-  ethers would print the whole URL. A read still unanswered after its tries fails:
+  ethers would print the whole URL. A request of the `debug_` or `trace_` namespaces
+  (`EthereumProvider.UnbatchedMethodPattern`) is sent alone, never in ethers' JSON-RPC batch,
+  since some nodes refuse those methods inside a batch (Alchemy's batches leave out its debug
+  and trace APIs); every other request is batched. A read still unanswered after its tries fails:
   `ChainInspectorEVM` records a view's *revert* as its entry's error, never a read the
   node did not answer, which would otherwise end an array early or drop a figure.
 - **`NetworkContractRegistry.create(network)`** checks the node's chain id against the

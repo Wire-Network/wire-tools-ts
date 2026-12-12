@@ -2,7 +2,7 @@ import { EthereumProvider } from "@wireio/explorer-shared"
 import { ethers } from "ethers"
 import { identity } from "lodash"
 
-import { receiptJson } from "./receiptFixtures.js"
+import { FixtureBlockHash, receiptJson } from "./receiptFixtures.js"
 
 const Key = "0123456789abcdef",
   KeyedUrl = `https://rpc.example/v1/rpc/${Key}`,
@@ -34,11 +34,18 @@ interface NodeFixtureOptions {
   body?: string
   /** The JSON-RPC error the node answers with, in place of `Word`. */
   error?: object
+  /** Whether the node refuses, with HTTP 400, a batch holding a `debug_` or `trace_` method (as Alchemy does). */
+  refusesBatchedDebug?: boolean
+  /** Added to the id of each answer, so none answers its request. */
+  answerIdOffset?: number
 }
+
+/** A method the node refuses inside a batch when {@link NodeFixtureOptions.refusesBatchedDebug} says so. */
+const TraceMethod = "debug_traceTransaction"
 
 /** A node met with `outcomes`, then answering. */
 function createNode(outcomes: Outcome[], options: NodeFixtureOptions = {}): NodeFixture {
-  const { attempts = 3, body = "<html>timeout</html>", error } = options,
+  const { attempts = 3, body = "<html>timeout</html>", error, refusesBatchedDebug = false, answerIdOffset = 0 } = options,
     requests: string[][] = [],
     pending = [...outcomes],
     request = new ethers.FetchRequest(KeyedUrl)
@@ -49,7 +56,10 @@ function createNode(outcomes: Outcome[], options: NodeFixtureOptions = {}): Node
     requests.push(batch.map(({ method }) => method))
     if (outcome instanceof Error) throw outcome
     if (outcome != null) return { statusCode: outcome, statusMessage: "Failed", headers: {}, body: ethers.toUtf8Bytes(body) }
-    const answers = batch.map(({ id }) => ({ jsonrpc: "2.0", id, ...(error == null ? { result: Word } : { error }) }))
+    if (refusesBatchedDebug && Array.isArray(payload) && batch.some(({ method }) => EthereumProvider.UnbatchedMethodPattern.test(method))) {
+      return { statusCode: 400, statusMessage: "Bad Request", headers: {}, body: ethers.toUtf8Bytes("debug methods are not supported in batches") }
+    }
+    const answers = batch.map(({ id }) => ({ jsonrpc: "2.0", id: id + answerIdOffset, ...(error == null ? { result: Word } : { error }) }))
     return { statusCode: 200, statusMessage: "OK", headers: {}, body: ethers.toUtf8Bytes(JSON.stringify(Array.isArray(payload) ? answers : answers[0])) }
   }
   return { provider: new EthereumProvider(request, { chainId: ChainId, transientAttempts: attempts, transientDelayMs: 0 }), requests }
@@ -130,6 +140,53 @@ describe("EthereumProvider", () => {
     expect(requests).toHaveLength(1)
   })
 
+  describe("a debug_ or trace_ request", () => {
+    it("is sent alone, at once, while requests made with it of other methods share one batch", async () => {
+      const { provider, requests } = node([])
+      await expect(
+        Promise.all([
+          provider.send(TraceMethod, [Word]),
+          provider.send("trace_transaction", [Word]),
+          provider.getStorage(Address, 0),
+          provider.getCode(Address)
+        ])
+      ).resolves.toEqual([Word, Word, Word, Word])
+      expect(requests).toHaveLength(3)
+      expect(requests).toEqual(expect.arrayContaining([[TraceMethod], ["trace_transaction"], ["eth_getStorageAt", "eth_getCode"]]))
+    })
+
+    it("is answered by a node that refuses debug methods inside a batch, however many are sent together", async () => {
+      const { provider, requests } = node([], { refusesBatchedDebug: true })
+      await expect(Promise.all([1, 2, 3, 4].map(() => provider.send(TraceMethod, [Word])))).resolves.toEqual([Word, Word, Word, Word])
+      expect(requests).toEqual(Array.from({ length: 4 }, () => [TraceMethod]))
+    })
+
+    it("is sent again after a gateway timeout, alone", async () => {
+      const { provider, requests } = node([504])
+      await expect(provider.send(TraceMethod, [Word])).resolves.toBe(Word)
+      expect(requests).toEqual([[TraceMethod], [TraceMethod]])
+    })
+
+    it("fails with the node's JSON-RPC error, as ethers words it, sending nothing again", async () => {
+      const { provider, requests } = node([], { error: { code: -32_601, message: "the method debug_traceTransaction does not exist" } }),
+        failure = await failureOf(provider.send(TraceMethod, [Word]))
+      expect(EthereumProvider.isUnsupportedMethod(failure)).toBe(true)
+      expect(requests).toHaveLength(1)
+    })
+
+    it("fails when the node's answer holds no response to it", async () => {
+      const { provider } = node([], { answerIdOffset: 1_000 })
+      await expect(provider.send(TraceMethod, [Word])).rejects.toMatchObject({ code: EthereumProvider.BadDataCode })
+    })
+
+    it("is refused, unsent, once the provider is destroyed", async () => {
+      const { provider, requests } = node([])
+      provider.destroy()
+      await expect(provider.send(TraceMethod, [Word])).rejects.toMatchObject({ code: EthereumProvider.UnsupportedOperationCode })
+      expect(requests).toEqual([])
+    })
+  })
+
   it("asks the node for its chain id only when it is not told", async () => {
     const told = node([])
     await expect(told.provider.getNetwork()).resolves.toMatchObject({ chainId: BigInt(ChainId) })
@@ -174,7 +231,14 @@ describe("EthereumProvider", () => {
 
     /** Block 7, read with its two transactions. */
     function blockOf(gasPrice = 5n): ethers.Block {
-      return { number: 7, prefetchedTransactions: [{ hash: Word, gasPrice }, { hash: Other, gasPrice }] } as unknown as ethers.Block
+      return {
+        number: 7,
+        hash: FixtureBlockHash,
+        prefetchedTransactions: [
+          { hash: Word, gasPrice },
+          { hash: Other, gasPrice }
+        ]
+      } as unknown as ethers.Block
     }
 
     /** A provider whose `eth_getBlockReceipts` answers `answers` in turn. */
@@ -205,9 +269,27 @@ describe("EthereumProvider", () => {
       expect(receipt.gasPrice).toBe(9n)
     })
 
-    it("fails when a receipt naming no gas price has no transaction in the block", async () => {
-      const { provider } = receiptsNode([receiptJson({ hash: ethers.toBeHex(9n, 32), block: 7, from: Sender, to: Address })])
-      await expect(EthereumProvider.awaitBlockReceipts(provider, blockOf())).rejects.toThrow("block 7 has no such transaction")
+    it.each([
+      [
+        "from another block of that number",
+        receiptJson({ hash: Word, block: 7, blockHash: ethers.toBeHex(1n, 32), from: Sender, to: Address, gasPrice: 3n }),
+        blockOf()
+      ],
+      ["naming no gas price, with no transaction in the block", receiptJson({ hash: ethers.toBeHex(9n, 32), block: 7, from: Sender, to: Address }), blockOf()],
+      ["naming no gas price, its transaction naming none either", receiptJson({ hash: Word, block: 7, from: Sender, to: Address }), blockOf(null)]
+    ])("leaves out a receipt %s, so it is read alone, and keeps the others", async (_reason, doubtful, block) => {
+      const kept = receiptJson({ hash: Other, block: 7, index: 1, from: Sender, to: Address, gasPrice: 3n }),
+        { provider } = receiptsNode([doubtful, kept]),
+        receipts = await EthereumProvider.awaitBlockReceipts(provider, block)
+      expect(receipts.map(({ hash }) => hash)).toEqual([Other])
+    })
+
+    it("matches the block's hash whatever its case", async () => {
+      const { provider } = receiptsNode([
+          receiptJson({ hash: Word, block: 7, blockHash: FixtureBlockHash.toUpperCase().replace("0X", "0x"), from: Sender, to: Address, gasPrice: 3n })
+        ]),
+        receipts = await EthereumProvider.awaitBlockReceipts(provider, blockOf())
+      expect(receipts.map(({ hash }) => hash)).toEqual([Word])
     })
 
     it("asks again while the node has no receipts for the block, then fails naming them", async () => {

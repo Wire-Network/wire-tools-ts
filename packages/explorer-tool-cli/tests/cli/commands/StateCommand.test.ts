@@ -20,6 +20,7 @@ import {
   createInterfaceDirectory,
   createNetworksFile,
   createTestContext,
+  FakeNetworkRegistryBlock,
   Other,
   Pool,
   PoolAbi,
@@ -86,6 +87,7 @@ describe("StateCommand", () => {
     expect([chain, endpoint]).toEqual([ChainKind.EVM, "http://anvil"])
     expect(interfaces.forAddress(ChainKind.EVM, Pool)?.name).toBe("Pool")
     expect(inspector.state).toHaveBeenCalledWith(Pool, { limit: 3 })
+    expect(inspector.state.mock.calls[0]).toStrictEqual([Pool, { limit: 3 }])
     expect(written).toEqual([`EVM Pool ${Pool}  block 40\n  view  epoch  9`])
     expect(inspector.close).toHaveBeenCalled()
   })
@@ -100,7 +102,7 @@ describe("StateCommand", () => {
     expect(inspector.close).toHaveBeenCalled()
   })
 
-  it("reads a network profile's contract by name, through the profile's node and deployment", async () => {
+  it("reads a network profile's contract by name, through the profile's node and deployment, at the deployment's block", async () => {
     const networks: NetworksFileFixture = createNetworksFile(),
       inspector = createFakeInspector(),
       { context, createInspector, networkRegistry } = createTestContext(inspector)
@@ -113,7 +115,7 @@ describe("StateCommand", () => {
       expect(options.connection).toMatchObject({ chain: ChainKind.EVM, network: { name: TestNetworkName } })
       await runState(context, options)
       expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, { endpoint: "EVM", interfaces: networkRegistry.interfaces })
-      expect(inspector.state).toHaveBeenCalledWith(Pool, { limit: 2 })
+      expect(inspector.state).toHaveBeenCalledWith(Pool, { limit: 2, block: FakeNetworkRegistryBlock })
       expect(inspector.close).toHaveBeenCalled()
     } finally {
       Fs.rmSync(networks.directory, { recursive: true, force: true })

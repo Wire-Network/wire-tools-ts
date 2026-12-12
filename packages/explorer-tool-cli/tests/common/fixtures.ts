@@ -145,15 +145,25 @@ const FakeAddressPattern = /^0x[0-9a-fA-F]{40}$/
 /** Where the fake network registry says an interface it names came from. */
 export const FakeInterfaceSource = "fake-network-registry"
 
+/** The block the fake network registry's deployment is resolved at. */
+export const FakeNetworkRegistryBlock = 37
+
 /**
- * A network profile's registry: one Ethereum contract, `Pool` (alias `PoolV2`),
- * on the fake endpoint. A query names its contracts' addresses, or itself when
- * it is an address; a name of one of its contracts names an interface of
- * {@link PoolAbi} from {@link FakeInterfaceSource}.
+ * A network profile's ({@link TestNetworkName}'s) registry resolved at
+ * {@link FakeNetworkRegistryBlock}: by default one Ethereum contract, `Pool`
+ * (alias `PoolV2`), on the fake endpoint. A query names its contracts'
+ * addresses, or itself when it is an address; a name of one of its contracts
+ * names an interface of {@link PoolAbi} from {@link FakeInterfaceSource}.
+ *
+ * @param contracts - The deployment's contracts.
  */
-export function createFakeNetworkRegistry(): NetworkContractRegistry {
-  const registry = createFakeRegistry(ClusterContracts.filter(contract => contract.chain === ChainKind.EVM))
+export function createFakeNetworkRegistry(
+  contracts: RegisteredContract[] = ClusterContracts.filter(contract => contract.chain === ChainKind.EVM)
+): NetworkContractRegistry {
+  const registry = createFakeRegistry(contracts)
   return Object.assign(registry, {
+    network: { name: TestNetworkName },
+    block: FakeNetworkRegistryBlock,
     assertAddresses: (query: string) => {
       const found = registry.find(query)
       if (found.length > 0) return found.map(({ address }) => address)

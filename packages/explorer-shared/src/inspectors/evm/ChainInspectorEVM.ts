@@ -31,7 +31,7 @@ import {
   type StateEntry
 } from "../../model/index.js"
 import { TimeWindow } from "../../time/index.js"
-import { DefaultConcurrency, mapConcurrent, UnlimitedConcurrency } from "../../utils/index.js"
+import { DefaultConcurrency, mapConcurrent, mapConcurrentIterable, UnlimitedConcurrency } from "../../utils/index.js"
 import {
   ChainInspector,
   type ActivityOptions,
@@ -136,7 +136,9 @@ export class ChainInspectorEVM implements ChainInspector {
    * The blocks are read `concurrency` at a time, each one's receipts in one
    * `eth_getBlockReceipts` request (one request per transaction on a node
    * without it), and the transactions of those blocks checked and traced
-   * `concurrency` at a time; they are yielded in the chain's order.
+   * `concurrency` at a time. They are yielded in the chain's order, each as
+   * soon as it and every earlier one are ready, so a slow trace holds back only
+   * the transactions after it ({@link mapConcurrentIterable}).
    */
   async *activity(
     window: TimeWindow,
@@ -158,8 +160,10 @@ export class ChainInspectorEVM implements ChainInspector {
         const numbers = range(next, Math.min(head, next + concurrency - 1) + 1),
           blocks = await mapConcurrent(numbers, concurrency, number => EthereumProvider.awaitBlock(this.provider, number, true)),
           fetched = await this.readTransactions(ChainInspectorEVM.blocksInside(blocks, window), concurrency),
-          found = await mapConcurrent(fetched, concurrency, transaction => this.matching(transaction, targetKeys, options))
-        for (const transaction of found) if (transaction != null) yield this.decode(transaction)
+          found = mapConcurrentIterable(fetched, concurrency, async transaction =>
+            this.matching(await this.withReceipt(transaction), targetKeys, options)
+          )
+        for await (const transaction of found) if (transaction != null) yield this.decode(transaction)
         if (ChainInspectorEVM.blockTime(last(blocks).timestamp) > window.to) return
         next += numbers.length
       }
@@ -234,9 +238,10 @@ export class ChainInspectorEVM implements ChainInspector {
   }
 
   /**
-   * Every transaction of the blocks with its receipt, in the blocks' order:
-   * each block's receipts read in one request, and any receipt that answer
-   * lacks (all of them, on a node without the method) read alone.
+   * Every transaction of the blocks, in the blocks' order, with its receipt
+   * when its block's answer has it: each block's receipts are read in one
+   * request. A receipt that answer lacks (all of them, on a node without the
+   * method) is left for {@link withReceipt} to read alone.
    */
   private async readTransactions(
     blocks: ethers.Block[],
@@ -244,13 +249,19 @@ export class ChainInspectorEVM implements ChainInspector {
   ): Promise<ChainInspectorEVM.FetchedTransaction[]> {
     const carrying = blocks.filter(block => block.prefetchedTransactions.length > 0),
       answered = await mapConcurrent(carrying, concurrency, block => this.readBlockReceipts(block)),
-      receipts = new Map(answered.flat().map(receipt => [receipt.hash, receipt])),
-      transactions = carrying.flatMap(block => block.prefetchedTransactions.map(transaction => ({ transaction, block })))
-    return mapConcurrent(transactions, concurrency, async ({ transaction, block }) => ({
-      transaction,
-      block,
-      receipt: receipts.get(transaction.hash) ?? (await EthereumProvider.awaitReceipt(this.provider, transaction.hash))
-    }))
+      receipts = new Map(answered.flat().map(receipt => [receipt.hash, receipt]))
+    return carrying.flatMap(block =>
+      block.prefetchedTransactions.map(transaction => ({ transaction, block, receipt: receipts.get(transaction.hash) }))
+    )
+  }
+
+  /** `fetched` with its receipt, read alone now when it has none yet. */
+  private async withReceipt(
+    fetched: ChainInspectorEVM.FetchedTransaction
+  ): Promise<ChainInspectorEVM.FetchedTransaction> {
+    return fetched.receipt != null
+      ? fetched
+      : { ...fetched, receipt: await EthereumProvider.awaitReceipt(this.provider, fetched.transaction.hash) }
   }
 
   /**
@@ -889,8 +900,8 @@ export namespace ChainInspectorEVM {
   export interface FetchedTransaction {
     /** The transaction. */
     transaction: ethers.TransactionResponse
-    /** Its receipt. */
-    receipt: ethers.TransactionReceipt
+    /** Its receipt: absent only while an activity scan has yet to read it alone. */
+    receipt?: ethers.TransactionReceipt
     /** Its block. */
     block: ethers.Block
     /** Its call trace, when traced. */

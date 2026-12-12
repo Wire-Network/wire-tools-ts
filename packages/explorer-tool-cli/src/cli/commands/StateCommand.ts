@@ -95,7 +95,9 @@ export function toStateCommandOptions(
 }
 
 /**
- * Read a contract's current state and write it.
+ * Read a contract's current state and write it. Through a network profile the
+ * state is read at the block the profile's deployment is resolved at, the one
+ * each proxy's implementation, and so the ABI decoding it, was matched at.
  *
  * @param context - The run.
  * @param options - What to read, where, and how to print it.
@@ -103,11 +105,12 @@ export function toStateCommandOptions(
  */
 export async function runState(context: ExplorerContext, options: StateCommandOptions): Promise<void> {
   const { connection, output, target } = options
-  await context.withGenericInspector(connection, [target], async ({ inspector, targets }) =>
+  await context.withGenericInspector(connection, [target], async ({ inspector, targets, registry }) => {
+    const state = { ...options.state, ...(registry != null && { block: registry.block }) }
     context.write(
-      ExplorerRenderer.state(output.format, await inspector.state(assertStateTarget(target, targets), options.state), output.render)
+      ExplorerRenderer.state(output.format, await inspector.state(assertStateTarget(target, targets), state), output.render)
     )
-  )
+  })
 }
 
 /**

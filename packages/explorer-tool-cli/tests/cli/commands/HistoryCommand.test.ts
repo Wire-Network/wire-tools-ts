@@ -11,9 +11,11 @@ import {
   toHistoryCommandOptions
 } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
+import { Logger } from "@wireio/shared"
 
 import {
   createFakeInspector,
+  createFakeNetworkRegistry,
   createNetworksFile,
   createTestContext,
   createTransaction,
@@ -121,6 +123,23 @@ describe("HistoryCommand", () => {
 
     it("reads the contracts named, by name or by address", async () => {
       expect((await readTargets(["PoolV2", Other])).targets).toEqual([Pool, Other])
+    })
+
+    it("shows nothing, reading no transaction, when the profile's deployment lists no contracts", async () => {
+      const record = jest.spyOn(Logger.prototype, "log"),
+        inspector = createFakeInspector(ChainKind.EVM, [createTransaction("0x1")]),
+        { context, written } = createTestContext(inspector, undefined, createFakeNetworkRegistry([]))
+      try {
+        await runHistory(context, toHistoryCommandOptions({ network: TestNetworkName, from: "18:35", to: "18:45" }, false, environment), Now)
+        expect(inspector.activity).not.toHaveBeenCalled()
+        expect(written).toEqual([])
+        expect(inspector.close).toHaveBeenCalled()
+        expect(
+          record.mock.calls.filter(([level, message]) => level === "warn" && String(message).includes(`${TestNetworkName}'s deployment lists no contracts`))
+        ).toHaveLength(1)
+      } finally {
+        record.mockRestore()
+      }
     })
   })
 

@@ -16,6 +16,8 @@ export interface ReceiptFields {
   hash: string
   /** The block's number. */
   block: number
+  /** The block's hash; {@link FixtureBlockHash} when it is left out. */
+  blockHash?: string
   /** The transaction's position in its block. */
   index?: number
   /** The sender. */
@@ -55,6 +57,7 @@ export function receiptJson(fields: ReceiptFields): Record<string, unknown> {
   const {
       hash,
       block,
+      blockHash = FixtureBlockHash,
       index = 0,
       from,
       to,
@@ -69,7 +72,7 @@ export function receiptJson(fields: ReceiptFields): Record<string, unknown> {
     where = {
       transactionHash: hash,
       transactionIndex: ethers.toQuantity(index),
-      blockHash: FixtureBlockHash,
+      blockHash,
       blockNumber: ethers.toQuantity(block)
     }
   return {

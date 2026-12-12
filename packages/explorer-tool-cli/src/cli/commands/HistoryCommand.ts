@@ -107,7 +107,8 @@ export function toHistoryCommandOptions(
  * Write every transaction in the window as it is decoded; a window that ends in
  * the future is followed until it ends or the run is interrupted. Through a
  * network profile with no `--address`, the window is that of every contract of
- * the profile's deployment.
+ * the profile's deployment; a deployment without contracts has none to show,
+ * which is logged, and the chain is not read.
  *
  * @param context - The run.
  * @param options - Where, when, what and how to print.
@@ -129,6 +130,11 @@ export async function runHistory(
   let count = 0
   await context.withGenericInspector(connection, queries, async ({ inspector, targets, registry }) => {
     const scanned = targets.length > 0 || registry == null ? targets : registry.contracts.map(({ address }) => address)
+    // An empty target list reads every transaction: a deployment's none must not.
+    if (registry != null && scanned.length === 0) {
+      log.warn(`[wex] network profile ${registry.network.name}'s deployment lists no contracts; there is no history to show`)
+      return
+    }
     for await (const transaction of inspector.activity(window, { ...options.activity, targets: scanned, signal: context.signal })) {
       context.write(toStreamText(output.format, ExplorerRenderer.transaction(output.format, transaction, output.render)))
       count++
