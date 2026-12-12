@@ -1,6 +1,8 @@
 import Assert from "node:assert"
+import { execFile } from "node:child_process"
 import Fs from "node:fs"
 import Path from "node:path"
+import { promisify } from "node:util"
 import { PublicKey as SolanaPublicKey } from "@solana/web3.js"
 import type {
   ClusterConfig,
@@ -15,6 +17,7 @@ import {
   SysioContracts
 } from "@wireio/sdk-core"
 import { KeyGenerator } from "../../clients/wire/KeyGenerator.js"
+import { WireClient } from "../../clients/wire/WireClient.js"
 import { keyPairFromPrivate, solanaKeypair } from "../../utils/keyPairUtils.js"
 import type { StepInput } from "../StepRunner.js"
 import {
@@ -25,6 +28,7 @@ import { KeySteps } from "./KeySteps.js"
 import { eachSeries } from "../../utils/asyncUtils.js"
 import { ceilDiv } from "../../utils/bigintUtils.js"
 import { AnvilProcess } from "../../cluster/processes/AnvilProcess.js"
+import { NodeopProcess } from "../../cluster/processes/NodeopProcess.js"
 import { Report } from "../../report/Report.js"
 import { ClusterBuildContext } from "../ClusterBuildContext.js"
 import { ClusterBuildPhase } from "../ClusterBuildPhase.js"
@@ -775,6 +779,76 @@ export namespace RegistrySteps {
       desynd_fee_flat: DesyndicationFlatFees[tokenCodename],
       custody_shortfall_bps: tokenCodename === LiqEthCodename ? LiqEthCustodyShortfallBps : 0
     }))
+  }
+
+  const execFileAsync = promisify(execFile)
+  const depotIdentityAction = "setdepotid"
+  const depotIdentityTable = "depotid"
+
+  interface DepotIdentityClient {
+    getInfo: WireClient["getInfo"]
+    getTableRows: WireClient["getTableRows"]
+    invoke: WireClient["invoke"]
+  }
+
+  interface DepotIdentityRow {
+    chain_id: string
+  }
+
+  /** Install the proof domain only on the depot identified by its rendered genesis. */
+  export async function initializeDepotIdentity(
+    wire: DepotIdentityClient,
+    expected: string,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    Assert.match(expected, /^(?!0{64}$)[a-f0-9]{64}$/, "Invalid rendered WIRE genesis ID")
+    const { chain_id } = await wire.getInfo()
+    Assert.strictEqual(chain_id, expected, "WIRE RPC chain ID does not match the rendered genesis")
+
+    const account = SysioContractAccount.chains
+    // Bootstrap runs against the freshly deployed ABI before its typed SDK metadata is published.
+    const readIdentity = () => wire.getTableRows<DepotIdentityRow>({
+      account, scope: account, table: depotIdentityTable, limit: 1
+    })
+    const { rows: [existing] } = await readIdentity()
+    if (existing != null) {
+      Assert.strictEqual(existing.chain_id, expected, "Stored WIRE chain ID does not match the rendered genesis")
+      return
+    }
+    signal.throwIfAborted()
+    await wire.invoke(
+      account,
+      depotIdentityAction,
+      { chain_id: expected },
+      WireClient.activeAuthorization(account)
+    )
+    const { rows: [stored] } = await readIdentity()
+    Assert.strictEqual(stored?.chain_id, expected, "Stored WIRE chain ID does not match the rendered genesis")
+  }
+
+  /** Compute the expected ID using the runtime's genesis serialization. */
+  async function runInitializeDepotIdentity<C extends ClusterBuildContext>(
+    ctx: C, _input: null, signal: AbortSignal
+  ): Promise<void> {
+    const { stdout } = await execFileAsync(
+      Path.join(ctx.config.buildPath, KeyGenerator.SysUtilSubpath),
+      [
+        "chain-state", "genesis-id", ClusterConfigProvider.genesisFile(ctx.config),
+        NodeopProcess.GenesisTimestampFlag, NodeopProcess.readGenesisTimestamp(ctx.config)
+      ],
+      { signal }
+    )
+    await initializeDepotIdentity(ctx.wire, stdout.trim(), signal)
+  }
+
+  /** Plan the verification and write of the depot's wallet proof domain. */
+  export function planInitializeDepotIdentity<C extends ClusterBuildContext = ClusterBuildContext>(
+    actor: Report.Actor, name: string, description: string, options: ClusterBuildStepOptions
+  ): ClusterBuildStep<C, null> {
+    return ClusterBuildStep.create<C, null>(
+      actor, name, description, options, null, runInitializeDepotIdentity
+    )
   }
 
   /** Seed chains + tokens + chain-token bindings. */

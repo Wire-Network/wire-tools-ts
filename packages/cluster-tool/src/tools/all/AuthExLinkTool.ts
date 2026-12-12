@@ -1,5 +1,5 @@
 import { ethers } from "ethers"
-import { KeyType, PublicKey, Signature, SysioContracts } from "@wireio/sdk-core"
+import { contracts, SysioContracts } from "@wireio/sdk-core"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import type { WireClient } from "../../clients/wire/WireClient.js"
 import type { EthereumIdentity } from "../../types/KeyPair.js"
@@ -50,58 +50,6 @@ export namespace AuthExLinkTool {
   /** Parameters for {@link createLink}, discriminated on `chainKind`. */
   export type LinkParams = EthereumLinkParams | SolanaLinkParams
 
-  /** Build the authex `createlink` message: `<pubkey>|<account>|<chainKind>|<nonce>|createlink auth`. */
-  function buildLinkMessage(
-    publicKeyString: string,
-    account: string,
-    chainKind: ChainKind,
-    nonce: number
-  ): string {
-    return `${publicKeyString}|${account}|${chainKind}|${nonce}|createlink auth`
-  }
-
-  /**
-   * Sign for Ethereum (EM) — the signer's `signMessage` over the keccak256
-   * digest of the message (ethers applies the EIP-191 prefix to the 32 digest
-   * bytes; the KMS signer does the same, so both custody forms produce the
-   * signature the authex contract recovers).
-   */
-  async function signEthereumMessage(
-    message: string,
-    signer: ethers.Signer
-  ): Promise<Signature> {
-    const digest = ethers.getBytes(ethers.keccak256(ethers.toUtf8Bytes(message)))
-    return Signature.fromHex(await signer.signMessage(digest), KeyType.EM)
-  }
-
-  /**
-   * Sign for Solana (ED) — the authex contract maps SHA256(message) into printable
-   * ASCII [33..126]; the chain's ED25519 verification checks the signature over the
-   * LOWERCASE-HEX encoding of that mapped digest. The signer produces the 64-byte
-   * detached Ed25519 signature of exactly that payload (pure Ed25519 — what a
-   * local key's `PrivateKey.signMessage` and a KMS `ED25519_SHA_512` / `RAW`
-   * Sign both compute); it is returned as the 96-byte Wire ED signature (the
-   * params' 32-byte pubkey + the 64-byte signature) so `recover()` can extract
-   * the key.
-   */
-  async function signSolanaMessage(
-    message: string,
-    signer: SolanaSigner,
-    publicKey: string
-  ): Promise<Signature> {
-    const hashBytes = ethers.getBytes(ethers.sha256(ethers.toUtf8Bytes(message))),
-      mapped = new Uint8Array(hashBytes.length)
-    hashBytes.forEach((byte, index) => {
-      mapped[index] = 33 + (byte % 94)
-    })
-    const hexPayload = ethers.toUtf8Bytes(ethers.hexlify(mapped).slice(2))
-    return Signature.fromRaw(
-      await signer.signMessage(hexPayload),
-      KeyType.ED,
-      PublicKey.from(publicKey)
-    )
-  }
-
   /**
    * Create an authex cross-chain link for a WIRE `account` (ETH `EVM` or SOL `SVM`).
    * Invokes `sysio.authex::createlink`, authorized by `account@active`. The
@@ -114,24 +62,23 @@ export namespace AuthExLinkTool {
    * finality wait. Nothing here chooses: the client routes on the actor.
    */
   export async function createLink(wire: WireClient, params: LinkParams): Promise<void> {
-    // Native discriminated-union narrowing: ts-pattern cannot prove
-    // exhaustiveness over the proto `ChainKind` enum's members.
-    const { chainKind, account, publicKey: publicKeyString } = params,
-      nonce = Date.now(),
-      message = buildLinkMessage(publicKeyString, account, chainKind, nonce),
-      signature = await (params.chainKind === ChainKind.EVM
-        ? signEthereumMessage(message, params.signer)
-        : signSolanaMessage(message, params.signer, publicKeyString))
+    const { chainKind, account, publicKey } = params
+    const chainKindAbi = abiEnumValue(SysioContracts.SysioAuthexChainkind, chainKind)
+    const { chain_id: wireChainId } = await wire.getInfo()
+    const { prepareCreateLink, createLinkSignatureFromRaw } = contracts.sysio.authex
+    const prepared = prepareCreateLink({ account, chainKind: chainKindAbi, publicKey, wireChainId })
+    const rawSignature = params.chainKind === ChainKind.EVM
+      ? ethers.getBytes(await params.signer.signMessage(prepared.signingPayload))
+      : await params.signer.signMessage(prepared.signingPayload)
+    const signature = createLinkSignatureFromRaw(rawSignature, prepared.publicKey, prepared.chainKind)
 
     await wire.getSysioContract(SysioContractName.authex).actions.createlink.invoke(
       {
-        // `ChainKind` (proto) and `SysioAuthexChainkind` (ABI mirror) share
-        // identical numeric values — resolved through the checked bridge.
-        chain_kind: abiEnumValue(SysioContracts.SysioAuthexChainkind, chainKind),
-        account,
+        chain_kind: prepared.chainKind,
+        account: prepared.account,
         sig: signature.toString(),
-        pub_key: publicKeyString,
-        nonce
+        pub_key: prepared.publicKey,
+        nonce: prepared.nonce
       },
       { authorization: [{ actor: account, permission: "active" }] }
     )

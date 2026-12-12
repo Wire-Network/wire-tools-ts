@@ -143,7 +143,23 @@ export async function approveNodeEscrow(
 }
 
 /** Minimal `ethers` surface of `BAR.sol` for the node-owner commit path. */
+export enum BarNodeCommitStatus {
+  Pending = 1,
+  Accepted,
+  Rejected,
+  Refunded
+}
+
+export interface BarNodeCommitView {
+  readonly status: bigint
+}
+
 export interface BarContract extends ethers.BaseContract {
+  nodeCommits: (id: string) => Promise<BarNodeCommitView>
+  refundNodeCommit: (
+    id: string,
+    overrides?: ethers.Overrides
+  ) => Promise<ethers.ContractTransactionResponse>
   commitNode: (
     tokenId: bigint | number,
     wireAccountName: string,
