@@ -528,13 +528,16 @@ export namespace WireAuthorityAuditTool {
   /**
    * The native child permissions the bootstrap delegates on one system
    * contract: each is named after, and linked to, one of the contract's own
-   * actions, and is satisfied by the delegate or by `sysio@active`.
+   * actions, and is satisfied by the delegate or by `sysio@active`. Further
+   * actions may be linked to the same permissions.
    */
   interface DelegatedPermissions {
     /** The contract account holding the permissions. */
     readonly account: string
     /** The permissions, each named after the action it is linked to. */
     readonly permissions: ReadonlyArray<string>
+    /** Further actions of the contract, each linked to the delegated permission it maps to. */
+    readonly sharedLinks: Readonly<Record<string, string>>
     /** The account they delegate to beside `sysio@active`. */
     readonly delegate: string
     /** How a delegation to {@link delegate} is classified. */
@@ -549,6 +552,8 @@ export namespace WireAuthorityAuditTool {
       {
         account: AndonAccount,
         permissions: Object.values<string>(AndonContractSteps.Permission),
+        // The account-creation cord's actions ride the custody cord's pull and clear permissions.
+        sharedLinks: AndonContractSteps.AccountCreationActionPermission,
         delegate: options.panicAccount,
         classification: Classification.andonPanicDelegate,
         role: PanicRole
@@ -556,6 +561,7 @@ export namespace WireAuthorityAuditTool {
       {
         account: BondAccount,
         permissions: Object.values<string>(BondContractSteps.Permission),
+        sharedLinks: {},
         delegate: options.judgeAccount,
         classification: Classification.bondJudgeDelegate,
         role: JudgeRole
@@ -575,7 +581,28 @@ export namespace WireAuthorityAuditTool {
     )
   }
 
-  /** Whether `link` is the one documented link of a delegated permission: its contract's own action of the same name. */
+  /**
+   * The actions of `account` documented as linked to its delegated `permission`:
+   * the action of the same name, then every shared action mapped to it. Empty when
+   * the bootstrap delegates no such permission.
+   */
+  function documentedLinkedActions(
+    options: AuditOptions,
+    account: string,
+    permission: string
+  ): ReadonlyArray<string> {
+    const delegated = findDelegatedPermissions(options, account, permission)
+    return delegated == null
+      ? []
+      : [
+          permission,
+          ...Object.entries(delegated.sharedLinks)
+            .filter(([, linkedPermission]) => linkedPermission === permission)
+            .map(([action]) => action)
+        ]
+  }
+
+  /** Whether `link` is a documented link of a delegated permission: an action of its own contract that {@link documentedLinkedActions} names. */
   function isDelegatedPermissionLink(
     options: AuditOptions,
     account: string,
@@ -583,9 +610,8 @@ export namespace WireAuthorityAuditTool {
     link: API.v1.AccountLinkedAction
   ): boolean {
     return (
-      findDelegatedPermissions(options, account, permission) != null &&
       String(link.account) === account &&
-      String(link.action) === permission
+      documentedLinkedActions(options, account, permission).includes(String(link.action))
     )
   }
 
@@ -635,30 +661,28 @@ export namespace WireAuthorityAuditTool {
   }
 
   /**
-   * The delegated permissions of `response`'s account that exist without the
-   * link to their action. An unlinked action requires the contract's `active`,
-   * so a transaction declaring the delegated permission is rejected.
+   * The documented links of `response`'s delegated permissions that are absent
+   * while the permission exists. An unlinked action requires the contract's
+   * `active`, so a transaction declaring the delegated permission is rejected.
    */
   function missingDelegatedLinks(
     options: AuditOptions,
     response: API.v1.AccountObject
   ): MissingLink[] {
     const account = String(response.account_name)
-    return delegatedPermissionNames(options, response)
-      .filter(permission => {
-        const found = findPermission(response, permission)
-        return (
-          found != null &&
-          !(found.linked_actions ?? []).some(link =>
-            isDelegatedPermissionLink(options, account, permission, link)
-          )
-        )
-      })
-      .map(permission => ({
-        account,
-        permission,
-        action: `${account}::${permission}`
-      }))
+    return delegatedPermissionNames(options, response).flatMap(permission => {
+      const found = findPermission(response, permission)
+      return found == null
+        ? []
+        : documentedLinkedActions(options, account, permission)
+            .filter(
+              action =>
+                !(found.linked_actions ?? []).some(
+                  link => String(link.account) === account && String(link.action) === action
+                )
+            )
+            .map(action => ({ account, permission, action: `${account}::${action}` }))
+    })
   }
 
   /** Whether `permission` is one every account has (`owner`, `active`). */

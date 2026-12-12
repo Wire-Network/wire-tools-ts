@@ -58,8 +58,14 @@ const WireSymbol = "9,WIRE"
  * and `clear`, which move no funds and are billed to `sysio.andon`.
  */
 const PanicAccountWireFunding = 0n
-/** RAM for the Andon child permissions and action links, beyond the deployment gift. */
-const AndonPermissionRamBytes = 10_400
+/**
+ * RAM one `permission_link_object` row bills its account: wire-sysio's
+ * `config::billable_size_v<permission_link_object>` (`libraries/chain/include/sysio/chain/permission_link_object.hpp`,
+ * `sysio_contract.cpp` `linkauth`). The row is 40 bytes of fixed fields plus
+ * `overhead_per_row_per_index_ram_bytes` (32, `config.hpp`) for each of its 3 indices
+ * (id, action, permission): 40 + 3 × 32 = 136, rounded up to `billable_alignment` (16) = 144.
+ */
+const PermissionLinkRamBytes = 144
 /**
  * WIRE the judge account is funded with: none. It only signs `sysio.bond::rslvvalid`
  * and `rslvinvalid`, which move no funds and are billed to `sysio.bond`.
@@ -67,9 +73,18 @@ const AndonPermissionRamBytes = 10_400
 const JudgeAccountWireFunding = 0n
 /**
  * RAM for the bond ruling child permissions and action links, beyond the deployment
- * gift: the same two permissions, two delegates each and two links Andon carries.
+ * gift: two permissions, two delegates each and two links.
  */
-const BondPermissionRamBytes = AndonPermissionRamBytes
+const BondPermissionRamBytes = 10_400
+/**
+ * RAM for the Andon child permissions and action links, beyond the deployment gift:
+ * the two permissions, two delegates each and two links the cord carries
+ * ({@link BondPermissionRamBytes}, the same shape) plus the two links of the
+ * account-creation cord (`pullacct` and `clearacct`). Those add no permission, only
+ * two more `permission_link_object` rows, so the grant rises by exactly
+ * 2 × {@link PermissionLinkRamBytes} = 288: 10,400 + 288 = 10,688.
+ */
+const AndonPermissionRamBytes = BondPermissionRamBytes + 2 * PermissionLinkRamBytes
 /**
  * Nodeop processes started concurrently within a node-start group.
  *
@@ -1002,7 +1017,7 @@ export namespace ClusterBuildDefaults {
     ClusterBuildPhase.create<C>(
       prerequisites,
       "EmergencyStop",
-      "Arm sysio.andon with native pull and clear permissions"
+      "Arm sysio.andon with native pull and clear permissions, linked to the cord and account-creation actions"
     ).push(
       Steps.account.planRamGrant<C>(
         Actor.Sysio,
@@ -1021,6 +1036,14 @@ export namespace ClusterBuildDefaults {
           permission,
           Constants.PANIC_ACCOUNT
         )
+      ),
+      ...Object.values(Steps.contracts.sysio.andon.AccountCreationAction).map(
+        action =>
+          planLinkedAction<C>(
+            SysioContractName.andon,
+            action,
+            Steps.contracts.sysio.andon.AccountCreationActionPermission[action]
+          )
       )
     )
 
@@ -1750,15 +1773,33 @@ export namespace ClusterBuildDefaults {
         },
         authorization
       ),
-      Steps.contracts.sysio.system.planLinkauth<C>(
-        Actor.Sysio,
-        `link-${contract}-${action}`,
-        `link ${account}::${action} to its native permission`,
-        {},
-        { account, code: account, type: action, requirement: action },
-        authorization
-      )
+      planLinkedAction<C>(contract, action, action)
     ]
+  }
+
+  /**
+   * The `linkauth` step requiring `permission` for one action of a system contract.
+   * The contract's own `active` authorizes it.
+   *
+   * @param contract - The contract whose action is linked.
+   * @param action - The action the link applies to.
+   * @param permission - The native permission the action requires.
+   * @returns The linkauth step.
+   */
+  function planLinkedAction<C extends ClusterBuildContext>(
+    contract: SysioContracts.SysioContractName,
+    action: DelegatedAction | Steps.contracts.sysio.andon.AccountCreationAction,
+    permission: DelegatedAction
+  ): ClusterBuildStep.Any<C> {
+    const account = SysioContractAccount[contract]
+    return Steps.contracts.sysio.system.planLinkauth<C>(
+      Actor.Sysio,
+      `link-${contract}-${action}`,
+      `link ${account}::${action} to its ${permission} permission`,
+      {},
+      { account, code: account, type: action, requirement: permission },
+      WireClient.activeAuthorization(account)
+    )
   }
 
   /**

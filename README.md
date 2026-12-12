@@ -154,6 +154,7 @@ pnpm workspace (no nx/turbo/lerna); everything lives under `packages/`.
 | `flow-batch-relay-restart` | `@wireio/test-flow-batch-relay-restart` | Real relay restarts with a durable pending payout and resumes exact settlement |
 | `flow-batch-roster-replacement` | `@wireio/test-flow-batch-roster-replacement` | Nonbootstrap replacement is consumed by both outposts and records canonical accepted deliveries |
 | `flow-batch-operator-prefunding` | `@wireio/test-flow-batch-operator-prefunding` | The pre-funded launch: batch-operator keys pre-created and persisted before the cluster, frozen into the launch-data exports, adopted by the bootstrap (`adoptOnly`), credited by the import, and bonding a user's Ethereum syndication from the first epochs |
+| `flow-account-creation-freeze` | `@wireio/test-flow-account-creation-freeze` | The `newuser` rate pulls the account-creation Andon cord; `newuser` is refused, governance `newnameduser` is exempt, the panic account clears (restarting the window), pulls by hand and clears again; the custody cord stays clear |
 | `flow-governance-handoff` | `@wireio/test-flow-governance-handoff` | Tier-1 node owners take `sysio` through `sysio.nodes`, govern it by msig, absorb a late owner, then hand it to a stand-in council; authority audits before and after |
 | `debugging-*` / `test-app-server` | `@wireio/debugging-*` | OPP debugging server, client tooling, TUI, shared types |
 
@@ -181,7 +182,7 @@ and outbound queue entries are intermediate checks.
 | `flow-batch-relay-restart` | The Ethereum round trip with the sole live relay stopped while a durable return waits; retained-data restart must finish the payout |
 | `flow-batch-roster-replacement` | Both real registries consume the nonbootstrap replacement; its recorded votes match accepted canonical envelopes on both outposts |
 
-The other eleven enabled flows (`flow-batch-operator-slashing`,
+The other twelve enabled flows (`flow-account-creation-freeze`, `flow-batch-operator-slashing`,
 `flow-batch-operator-termination`, `flow-depot-paced-epochs`, `flow-economic-clock`,
 `flow-emissions-soak`, `flow-fixed-batch-op-group`, `flow-governance-handoff`, `flow-node-owner-nft`,
 `flow-operator-collateral-deposit`, `flow-per-chain-epochs`, `flow-producer-registration`) exercise

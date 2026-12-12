@@ -1,0 +1,21 @@
+{
+  "name": "@wireio/test-flow-account-creation-freeze",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Flow: the account-creation Andon cord trips on the newuser rate, refuses newuser, and clears through sysio.andon@clear",
+  "scripts": {
+    "build": "tsc -b tsconfig.json",
+    "test": "node lib/index.js",
+    "test:unit": "node --test tests/*.test.cjs",
+    "clean": "rm -rf lib"
+  },
+  "dependencies": {
+    "@wireio/cluster-tool": "workspace:*",
+    "@wireio/sdk-core": "^1.0.110",
+    "source-map-support": "^0.5.21"
+  },
+  "devDependencies": {
+    "@types/node": "25.5.0"
+  }
+}
