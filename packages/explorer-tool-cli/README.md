@@ -103,7 +103,9 @@ decode with no `--abi`, and the deployment's addresses print as their names. The
   3. any other name the address book gives a contract: that contract's matched interface.
 
   `wex state -n hoodi-bdj5 --address WithdrawalQueue --abi WithdrawalQueueV2` reads the
-  queue's views as version 2 declared them.
+  queue's views as version 2 declared them. In `--abi <address>=<file or name>`, the
+  address may be spelled any way `--address` accepts; the interface binds to the
+  checksummed address, over the deployed one.
 - `history` without `--address` reads every contract of the deployment, not every
   transaction on the chain.
 

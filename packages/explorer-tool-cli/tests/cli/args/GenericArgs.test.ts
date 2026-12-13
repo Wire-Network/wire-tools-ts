@@ -1,8 +1,10 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
+import { ContractInterface } from "@wireio/explorer-shared"
 import {
   applyGenericArgs,
+  bindingAddress,
   ExplorerUsageError,
   GenericChainKinds,
   loadInterfaces,
@@ -24,7 +26,9 @@ import {
 } from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
-const ProgramId = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+const ProgramId = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+  /** {@link Pool} in ICAP form (`ethers.getIcapAddress(Pool)`). */
+  PoolIcap = "XE56B6LYTQM6IC1650ZDTNXH76V5G6HTUW3"
 
 describe("GenericArgs", () => {
   let directory: string
@@ -130,6 +134,26 @@ describe("GenericArgs", () => {
     expect(() => loadInterfaces({ chain: ChainKind.EVM, interfaceFiles: [{ file: "Nope" }] }, undefined, registry)).toThrow(
       'no contract or compiled artifact named "Nope"'
     )
+  })
+
+  it.each([
+    ["checksummed", Pool],
+    ["without 0x, in lower case", Pool.slice(2).toLowerCase()],
+    ["in ICAP form", PoolIcap]
+  ])("binds a profile's addressed file at the deployment's address spelled %s, over the deployed interface", (_spelling, address) => {
+    const registry = createFakeNetworkRegistry(),
+      deployed = ContractInterface.createEVM({ contractName: "PoolV3", abi: PoolAbi }, "deployed", "PoolV3")
+    registry.interfaces.add(deployed, Pool)
+    const interfaces = loadInterfaces({ chain: ChainKind.EVM, interfaceFiles: [{ file: file("Pool.json"), address }] }, Pool, registry)
+    expect(interfaces.forAddress(ChainKind.EVM, Pool)?.source).toBe(file("Pool.json"))
+  })
+
+  it("checksums an address to bind through a profile, and leaves it as given without one", () => {
+    const registry = createFakeNetworkRegistry()
+    expect(bindingAddress(Pool.slice(2).toLowerCase(), registry)).toBe(Pool)
+    expect(bindingAddress(PoolIcap, registry)).toBe(Pool)
+    expect(bindingAddress("not-an-address", registry)).toBe("not-an-address")
+    expect(bindingAddress(Pool.slice(2).toLowerCase())).toBe(Pool.slice(2).toLowerCase())
   })
 
   it("reads a value naming an existing file as a bare file, even with '='", () => {

@@ -2,6 +2,7 @@ import Assert from "node:assert"
 import Fs from "node:fs"
 
 import {
+  AddressBook,
   ContractInterface,
   InterfaceResolver,
   NetworkContractRegistry,
@@ -142,8 +143,9 @@ export function parseInterfaceFileSpec(spec: string): InterfaceFileSpec {
  * command reads — so `--address 0x… --abi Pool.json` needs no `0x…=`.
  *
  * Through a network profile's deployment, the files are added to the
- * deployment's own interfaces and names, and a value that is no file is a
- * contract or compiled artifact name ({@link NetworkContractRegistry.assertInterface}).
+ * deployment's own interfaces and names, a value that is no file is a
+ * contract or compiled artifact name ({@link NetworkContractRegistry.assertInterface}),
+ * and an `address=` is checksummed ({@link bindingAddress}).
  *
  * @param options - The connection; every file must describe its chain.
  * @param defaultAddress - The address the command reads, if any.
@@ -174,7 +176,26 @@ export function loadInterfaces(
           )
   return loaded.reduce(
     (resolver, { spec, contractInterface }, index) =>
-      resolver.add(contractInterface, spec.address ?? (index === defaultIndex ? defaultAddress : undefined)),
+      resolver.add(
+        contractInterface,
+        spec.address == null ? (index === defaultIndex ? defaultAddress : undefined) : bindingAddress(spec.address, registry)
+      ),
     registry?.interfaces ?? new InterfaceResolver()
   )
+}
+
+/**
+ * The address an `--abi address=…` value binds its interface to. Through a
+ * network profile, an Ethereum address in any spelling ethers accepts
+ * (checksummed or not, without `0x`, or ICAP) is checksummed, as the profile
+ * checksums the address the command reads
+ * ({@link NetworkContractRegistry.assertAddresses}), so the binding is found
+ * at that address; without one it is used as given.
+ *
+ * @param address - The address before the `=`.
+ * @param registry - The deployment of the profile the connection reads through, if any.
+ * @returns The address to bind.
+ */
+export function bindingAddress(address: string, registry?: NetworkContractRegistry): string {
+  return registry == null ? address : AddressBook.display(NetworkContractRegistry.Chain, address)
 }
