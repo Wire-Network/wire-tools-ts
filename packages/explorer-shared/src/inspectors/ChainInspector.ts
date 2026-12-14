@@ -47,6 +47,11 @@ export interface ActivityOptions {
   skipTracing?: boolean
   /** WIRE: include the implicit `sysio::onblock` transaction of every block. */
   includeOnblock?: boolean
+  /**
+   * Ethereum: the most requests the scan has in flight at once (blocks,
+   * receipts, traces); a whole number, at least 1, default `DefaultConcurrency` (4).
+   */
+  concurrency?: number
   /** How often a following window polls for new blocks, in milliseconds. */
   pollIntervalMs?: number
   /**

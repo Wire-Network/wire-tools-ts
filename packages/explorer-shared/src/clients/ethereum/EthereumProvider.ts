@@ -1,10 +1,14 @@
+import { asOption } from "@3fv/prelude-ts"
 import { retry } from "@wireio/cluster-tool"
+import { getLogger } from "@wireio/shared"
 import { ethers } from "ethers"
 import { castArray, identity, truncate, uniq } from "lodash"
 import { match, P } from "ts-pattern"
 
 import { NetworkEndpoint } from "../../profiles/index.js"
 import { HttpError } from "../http/index.js"
+
+const log = getLogger(__filename)
 
 /** How a request the node did not answer is sent again. */
 export interface EthereumRetryOptions {
@@ -32,10 +36,15 @@ export interface EthereumProviderOptions extends EthereumRetryOptions {
  *
  * A contract's revert, or any other JSON-RPC error, is an answer: it is never
  * sent again. Requests are repeated as they are, so this is for reads only.
+ *
+ * A request of a method some nodes refuse inside a JSON-RPC batch
+ * ({@link EthereumProvider.UnbatchedMethodPattern}: the `debug_` and `trace_`
+ * namespaces) is sent alone; every other request joins ethers' batch.
  */
 export class EthereumProvider extends ethers.JsonRpcProvider {
   private readonly transientAttempts: number
   private readonly transientDelayMs: number
+  private nextUnbatchedId = EthereumProvider.FirstUnbatchedId
 
   /**
    * @param endpoint - The node's RPC URL (or a prepared request to it).
@@ -50,6 +59,37 @@ export class EthereumProvider extends ethers.JsonRpcProvider {
     super(endpoint, undefined, { staticNetwork: chainId == null ? true : ethers.Network.from(chainId) })
     this.transientAttempts = transientAttempts
     this.transientDelayMs = transientDelayMs
+  }
+
+  /**
+   * Send one request. ethers gathers the requests made together into one
+   * JSON-RPC batch, and some nodes refuse a batch holding a method of the
+   * `debug_` or `trace_` namespaces (Alchemy does), which would fail every
+   * request in it; such a request ({@link EthereumProvider.UnbatchedMethodPattern})
+   * is sent alone, at once, as its own HTTP request, so requests made together
+   * are still sent together, each one separately. Every other request joins
+   * ethers' batch. Either way {@link _send} sends it again while the node does
+   * not answer.
+   *
+   * @param method - The JSON-RPC method.
+   * @param params - Its parameters.
+   * @returns The node's result.
+   * @throws The node's error for the request, as ethers words it; or when the provider is destroyed.
+   */
+  override async send(method: string, params: any[] | Record<string, any>): Promise<any> {
+    if (!EthereumProvider.UnbatchedMethodPattern.test(method)) return super.send(method, params)
+    await this._start()
+    if (this.destroyed) {
+      throw ethers.makeError("provider destroyed; cancelled request", EthereumProvider.UnsupportedOperationCode, { operation: method })
+    }
+    const payload: ethers.JsonRpcPayload = { method, params, id: this.nextUnbatchedId++, jsonrpc: EthereumProvider.JsonRpcVersion },
+      responses: (ethers.JsonRpcResult | ethers.JsonRpcError)[] = await this._send(payload),
+      response = responses.find(({ id }) => id === payload.id)
+    if (response == null) {
+      throw ethers.makeError("missing response for request", EthereumProvider.BadDataCode, { value: responses, info: { payload } })
+    }
+    if ("error" in response) throw this.getRpcError(payload, response)
+    return response.result
   }
 
   /**
@@ -83,12 +123,26 @@ export namespace EthereumProvider {
   export const DefaultTransientAttempts = 5
   /** The wait between those tries by default, in milliseconds. */
   export const DefaultTransientDelayMs = 2_000
+  /** The JSON-RPC method that reads every receipt of one block. */
+  export const BlockReceiptsMethod = "eth_getBlockReceipts"
   /** ethers' code for an HTTP failure. */
   export const ServerErrorCode = "SERVER_ERROR"
   /** ethers' code for a request that timed out. */
   export const TimeoutCode = "TIMEOUT"
-  /** ethers' code for a method the node does not have. */
+  /** ethers' code for a method the node does not have, and for a request to a destroyed provider. */
   export const UnsupportedOperationCode = "UNSUPPORTED_OPERATION"
+  /** ethers' code for an answer that holds no response to the request. */
+  export const BadDataCode = "BAD_DATA"
+  /** The JSON-RPC version every request names. */
+  export const JsonRpcVersion = "2.0"
+  /**
+   * The methods sent alone, never in a JSON-RPC batch: the `debug_` and
+   * `trace_` namespaces, which some nodes refuse inside one (Alchemy's batch
+   * requests leave out its debug and trace APIs).
+   */
+  export const UnbatchedMethodPattern = /^(?:debug|trace)_/
+  /** The id of the first request sent alone; each later one takes the next. */
+  export const FirstUnbatchedId = 1
   /** The JSON-RPC codes of a method the node does not have: "method not found" and "method not supported". */
   export const UnsupportedMethodCodes: readonly number[] = [-32_601, -32_004]
   /** How nodes word that they do not have a method, or do not offer it. */
@@ -194,6 +248,114 @@ export namespace EthereumProvider {
     options: EthereumRetryOptions = {}
   ): Promise<ethers.TransactionReceipt> {
     return awaitPresent(`receipt of transaction ${hash}`, () => provider.getTransactionReceipt(hash), options)
+  }
+
+  /**
+   * The receipt of a transaction in the block that lists it, asked for again
+   * (as {@link awaitBlock} is) until a node has it there. Behind a load
+   * balancer, the node answering may place the transaction in another block of
+   * the chain (the chain reorganized between the block's read and this one); its
+   * receipt is not taken for `block`'s, and each such answer is logged with the
+   * block it names.
+   *
+   * @param provider - Reads the receipt.
+   * @param hash - The transaction's hash.
+   * @param block - The block that lists it.
+   * @param options - The tries and the wait between them.
+   * @returns The receipt, from `block`.
+   * @throws When, after the last try, the node still has no receipt of it in `block`.
+   */
+  export async function awaitBlockReceipt(
+    provider: ethers.Provider,
+    hash: string,
+    block: ethers.Block,
+    options: EthereumRetryOptions = {}
+  ): Promise<ethers.TransactionReceipt> {
+    return awaitPresent(
+      `receipt of transaction ${hash} in block ${block.number} (${block.hash})`,
+      async () => {
+        const receipt = await provider.getTransactionReceipt(hash)
+        if (receipt == null || isSameBlockHash(receipt.blockHash, block.hash)) return receipt
+        log.warn(
+          `[explorer] the node places transaction ${hash} in block ${receipt.blockNumber} (${receipt.blockHash}), ` +
+            `not block ${block.number} (${block.hash}) that lists it: the chain reorganized between the reads`
+        )
+        return undefined
+      },
+      options
+    )
+  }
+
+  /**
+   * The receipts of a mined block, read in one `eth_getBlockReceipts`
+   * request and asked for again (as {@link awaitBlock} is) until a node has
+   * them. A receipt without a gas price (some nodes leave it out of old
+   * receipts) takes its transaction's, as ethers does when it reads one
+   * receipt. A receipt this cannot vouch for is left out, so the caller reads
+   * it alone: one from another block of that number (the node answering is on
+   * another fork), or one with no gas price its transaction can give.
+   *
+   * @param provider - Reads the receipts.
+   * @param block - The block, read with its transactions.
+   * @param options - The tries and the wait between them.
+   * @returns The receipts of `block`, in its order; those left out are missing.
+   * @throws When the node does not have the method ({@link isUnsupportedMethod} says so), or still
+   *   has no receipts for the block after the last try.
+   */
+  export async function awaitBlockReceipts(
+    provider: ethers.JsonRpcApiProvider,
+    block: ethers.Block,
+    options: EthereumRetryOptions = {}
+  ): Promise<ethers.TransactionReceipt[]> {
+    const network = await provider.getNetwork()
+    return awaitPresent(
+      `receipts of block ${block.number}`,
+      async () => {
+        const receipts: ReceiptJson[] = await provider.send(BlockReceiptsMethod, [ethers.toQuantity(block.number)])
+        if (receipts == null) return undefined
+        const usable = receipts.map(receipt => usableReceipt(receipt, block)).filter(receipt => receipt != null)
+        if (usable.length < receipts.length)
+          log.debug(
+            `[explorer] ${receipts.length - usable.length} of block ${block.number}'s receipts left to be read alone: ` +
+              `from another block ${block.number} than ${block.hash}, or with no gas price`
+          )
+        // ethers declares the formatted shape, but formats the node's JSON itself (its own getTransactionReceipt passes the JSON too).
+        return usable.map(receipt =>
+          provider._wrapTransactionReceipt(receipt as unknown as ethers.TransactionReceiptParams, network)
+        )
+      },
+      options
+    )
+  }
+
+  /** A receipt as the node sends it: the fields read before ethers formats it. */
+  export interface ReceiptJson {
+    /** The transaction's hash. */
+    transactionHash: string
+    /** The hash of the block it is in. */
+    blockHash: string
+    /** The gas price, as hex (some nodes name the effective price so). */
+    gasPrice?: string
+    /** The effective gas price, as hex. */
+    effectiveGasPrice?: string
+  }
+
+  /**
+   * A receipt of `block` with a gas price: its own, else its transaction's;
+   * nothing when it is from another block, or neither names a gas price.
+   */
+  function usableReceipt(receipt: ReceiptJson, block: ethers.Block): ReceiptJson {
+    const { transactionHash, blockHash, gasPrice, effectiveGasPrice } = receipt
+    if (!isSameBlockHash(blockHash, block.hash)) return undefined
+    if (gasPrice != null || effectiveGasPrice != null) return receipt
+    return asOption(block.prefetchedTransactions.find(({ hash }) => hash === transactionHash)?.gasPrice)
+      .map(price => ({ ...receipt, effectiveGasPrice: ethers.toQuantity(price) }))
+      .getOrUndefined()
+  }
+
+  /** Whether two block hashes name one block, however each is cased; never for a missing one. */
+  function isSameBlockHash(first: string, second: string): boolean {
+    return first != null && second != null && first.toLowerCase() === second.toLowerCase()
   }
 
   /** What a read answers once it answers something; only its absence is tried again. */

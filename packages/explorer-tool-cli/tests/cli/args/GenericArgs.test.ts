@@ -1,8 +1,11 @@
 import Fs from "node:fs"
 import Path from "node:path"
 
+import { ContractInterface } from "@wireio/explorer-shared"
 import {
   applyGenericArgs,
+  bindingAddress,
+  ExplorerUsageError,
   GenericChainKinds,
   loadInterfaces,
   parseInterfaceFileSpec,
@@ -10,11 +13,22 @@ import {
 } from "@wireio/explorer-tool-cli"
 import { ChainKind } from "@wireio/opp-typescript-models"
 
-import { createInterfaceDirectory, Pool, PoolAbi } from "../../common/fixtures.js"
+import {
+  createFakeNetworkRegistry,
+  createInterfaceDirectory,
+  createNetworksFile,
+  FakeInterfaceSource,
+  Other,
+  Pool,
+  PoolAbi,
+  TestNetworkName,
+  type NetworksFileFixture
+} from "../../common/fixtures.js"
 import { createYargsRecorder } from "../../common/yargsRecorder.js"
 
-const Other = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-  ProgramId = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+const ProgramId = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+  /** {@link Pool} in ICAP form (`ethers.getIcapAddress(Pool)`). */
+  PoolIcap = "XE56B6LYTQM6IC1650ZDTNXH76V5G6HTUW3"
 
 describe("GenericArgs", () => {
   let directory: string
@@ -38,11 +52,14 @@ describe("GenericArgs", () => {
   /** A file in the fixture directory. */
   const file = (name: string) => Path.join(directory, name)
 
-  it("registers the connection flags", () => {
+  it("registers the connection flags: a node, or a network profile in its place", () => {
     const { argv, options } = createYargsRecorder()
     expect(applyGenericArgs(argv)).toBe(argv)
-    expect(options.get("chain")).toMatchObject({ demandOption: true, choices: ["EVM", "SVM", "WIRE"] })
-    expect(options.get("rpc")).toMatchObject({ type: "string", demandOption: true })
+    expect(options.get("chain")).toMatchObject({ choices: ["EVM", "SVM", "WIRE"] })
+    expect(options.get("rpc")).toMatchObject({ type: "string" })
+    expect([options.get("chain"), options.get("rpc")].some(option => "demandOption" in option)).toBe(false)
+    expect(options.get("network")).toMatchObject({ alias: "n", type: "string" })
+    expect(options.has("networks-file")).toBe(true)
     expect(options.get("abi")).toMatchObject({ type: "string", array: true })
     expect(GenericChainKinds).toEqual([ChainKind.EVM, ChainKind.SVM, ChainKind.WIRE])
   })
@@ -56,6 +73,87 @@ describe("GenericArgs", () => {
       interfaceFiles: [{ file: "token.abi" }, { file: "token.abi", address: "sysio.token" }]
     })
     expect(toGenericOptions({ chain: "EVM", rpc: "http://node" }).interfaceFiles).toEqual([])
+  })
+
+  it("refuses a connection naming neither a whole node nor a profile", () => {
+    const message = "name the node with --chain and --rpc, or a network profile with -n <profile>"
+    expect(() => toGenericOptions({ chain: "EVM" })).toThrow(ExplorerUsageError)
+    expect(() => toGenericOptions({ rpc: "http://node" })).toThrow(message)
+    expect(() => toGenericOptions({ network: "", chain: "EVM" })).toThrow(message)
+  })
+
+  describe("through a network profile", () => {
+    let networks: NetworksFileFixture, environment: NodeJS.ProcessEnv
+
+    beforeEach(() => {
+      networks = createNetworksFile()
+      environment = { WEX_NETWORKS_FILE: networks.file }
+    })
+    afterEach(() => Fs.rmSync(networks.directory, { recursive: true, force: true }))
+
+    it("takes the node and the chain from the profile", () => {
+      const options = toGenericOptions({ network: TestNetworkName, abi: ["Pool", `${Other}=Pool`] }, environment)
+      expect(options).toMatchObject({
+        chain: ChainKind.EVM,
+        environment,
+        interfaceFiles: [{ file: "Pool" }, { file: "Pool", address: Other }]
+      })
+      expect(options.network.name).toBe(TestNetworkName)
+      expect(options.endpoint).toBeUndefined()
+      expect(toGenericOptions({ network: TestNetworkName, chain: "EVM" }, environment).chain).toBe(ChainKind.EVM)
+    })
+
+    it("refuses --rpc beside a profile, and a chain the profile's deployment is not on", () => {
+      expect(() => toGenericOptions({ network: TestNetworkName, rpc: "http://node" }, environment)).toThrow(ExplorerUsageError)
+      expect(() => toGenericOptions({ network: TestNetworkName, rpc: "http://node" }, environment)).toThrow(
+        "-n <profile> names the node: leave out --rpc"
+      )
+      expect(() => toGenericOptions({ network: TestNetworkName, chain: "SVM" }, environment)).toThrow(
+        "a network profile's deployment is on EVM, not SVM"
+      )
+    })
+
+    it("refuses a profile the profiles file does not have", () => {
+      expect(() => toGenericOptions({ network: "nowhere" }, environment)).toThrow(/no network profile "nowhere"/)
+    })
+  })
+
+  it("adds the files to a profile's deployment, and takes a value that is no file as a contract or artifact name", () => {
+    const registry = createFakeNetworkRegistry(),
+      assertInterface = jest.spyOn(registry, "assertInterface"),
+      interfaces = loadInterfaces(
+        { chain: ChainKind.EVM, interfaceFiles: [{ file: file("Pool.json"), address: Other }, { file: "PoolV2" }] },
+        Pool,
+        registry
+      )
+    expect(interfaces).toBe(registry.interfaces)
+    expect(interfaces.forAddress(ChainKind.EVM, Other)?.source).toBe(file("Pool.json"))
+    expect(interfaces.forAddress(ChainKind.EVM, Pool)).toMatchObject({ name: "PoolV2", source: FakeInterfaceSource })
+    expect(assertInterface).toHaveBeenCalledTimes(1)
+    expect(assertInterface).toHaveBeenCalledWith("PoolV2")
+    expect(() => loadInterfaces({ chain: ChainKind.EVM, interfaceFiles: [{ file: "Nope" }] }, undefined, registry)).toThrow(
+      'no contract or compiled artifact named "Nope"'
+    )
+  })
+
+  it.each([
+    ["checksummed", Pool],
+    ["without 0x, in lower case", Pool.slice(2).toLowerCase()],
+    ["in ICAP form", PoolIcap]
+  ])("binds a profile's addressed file at the deployment's address spelled %s, over the deployed interface", (_spelling, address) => {
+    const registry = createFakeNetworkRegistry(),
+      deployed = ContractInterface.createEVM({ contractName: "PoolV3", abi: PoolAbi }, "deployed", "PoolV3")
+    registry.interfaces.add(deployed, Pool)
+    const interfaces = loadInterfaces({ chain: ChainKind.EVM, interfaceFiles: [{ file: file("Pool.json"), address }] }, Pool, registry)
+    expect(interfaces.forAddress(ChainKind.EVM, Pool)?.source).toBe(file("Pool.json"))
+  })
+
+  it("checksums an address to bind through a profile, and leaves it as given without one", () => {
+    const registry = createFakeNetworkRegistry()
+    expect(bindingAddress(Pool.slice(2).toLowerCase(), registry)).toBe(Pool)
+    expect(bindingAddress(PoolIcap, registry)).toBe(Pool)
+    expect(bindingAddress("not-an-address", registry)).toBe("not-an-address")
+    expect(bindingAddress(Pool.slice(2).toLowerCase())).toBe(Pool.slice(2).toLowerCase())
   })
 
   it("reads a value naming an existing file as a bare file, even with '='", () => {

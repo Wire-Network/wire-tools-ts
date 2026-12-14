@@ -36,7 +36,7 @@ describe("InspectCommand", () => {
       output: { format: OutputFormat.text, render: { color: false, fullValues: false, pretty: false, emptySlots: false } },
       state: { call: "epoch()" },
       window: undefined,
-      activity: { directOnly: undefined, includeOnblock: undefined, pollIntervalMs: undefined }
+      activity: { directOnly: undefined, includeOnblock: undefined, pollIntervalMs: undefined, concurrency: undefined }
     })
     expect(
       toInspectCommandOptions({ clusterPath: "/tmp/cluster", contract: "Pool", emptySlots: true }, false).output.render.emptySlots

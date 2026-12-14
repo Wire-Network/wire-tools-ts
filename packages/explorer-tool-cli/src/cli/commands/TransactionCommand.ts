@@ -4,7 +4,6 @@ import type { Argv, CommandModule } from "yargs"
 import {
   applyGenericArgs,
   applyOutputArgs,
-  loadInterfaces,
   toGenericOptions,
   toOutputOptions,
   type GenericArgs,
@@ -41,7 +40,8 @@ export const TransactionCommandExamples: [string, string][] = [
     "an Ethereum transaction: calls, events and errors decoded with every ABI given"
   ],
   ["$0 tx 5Kq3… --chain SVM --rpc http://127.0.0.1:8899 --abi liqsol_core.json", "a Solana transaction by signature"],
-  ["$0 tx 3f2a… --chain WIRE --rpc http://127.0.0.1:8888 --json", "a WIRE transaction as JSON"]
+  ["$0 tx 3f2a… --chain WIRE --rpc http://127.0.0.1:8888 --json", "a WIRE transaction as JSON"],
+  ["$0 tx 0x9c1f… -n hoodi-bdj5", "an Ethereum transaction decoded and labelled with a network profile's deployment"]
 ]
 
 /**
@@ -62,14 +62,17 @@ export function applyTransactionArgs(builder: Argv): Argv {
  *
  * @param args - The parsed arguments.
  * @param stdoutIsTTY - Whether stdout is a terminal.
+ * @param environment - Where a network profile's variables are read (default the process's).
  * @returns The run's options.
+ * @throws {@link ExplorerUsageError} when the arguments name no node or profile, or both.
  */
 export function toTransactionCommandOptions(
   args: TransactionArgs,
-  stdoutIsTTY: boolean
+  stdoutIsTTY: boolean,
+  environment: NodeJS.ProcessEnv = process.env
 ): TransactionCommandOptions {
   return {
-    connection: toGenericOptions(args),
+    connection: toGenericOptions(args, environment),
     output: toOutputOptions(args, stdoutIsTTY),
     id: args.id
   }
@@ -82,13 +85,10 @@ export function toTransactionCommandOptions(
  * @param options - Which transaction, where, and how to print it.
  */
 export async function runTransaction(context: ExplorerContext, options: TransactionCommandOptions): Promise<void> {
-  const { connection, output } = options,
-    inspector = context.createInspector(connection.chain, connection.endpoint, loadInterfaces(connection))
-  try {
+  const { connection, output } = options
+  await context.withGenericInspector(connection, [], async ({ inspector }) =>
     context.write(ExplorerRenderer.transaction(output.format, await inspector.transaction(options.id), output.render))
-  } finally {
-    inspector.close()
-  }
+  )
 }
 
 /**

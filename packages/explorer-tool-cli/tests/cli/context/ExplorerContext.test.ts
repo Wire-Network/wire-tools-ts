@@ -10,7 +10,8 @@ import {
   InterfaceResolver,
   NetworkContractRegistry,
   StakingInspector,
-  type BeaconBalanceReading
+  type BeaconBalanceReading,
+  type NetworkProfile
 } from "@wireio/explorer-shared"
 import {
   createExplorerContextDefaultOptions,
@@ -28,6 +29,8 @@ import {
   createFakeStakingInspector,
   createNetworksFile,
   createTestContext,
+  Other,
+  Pool,
   TestChainId,
   TestNetworkName,
   writeCachedLogs
@@ -118,6 +121,63 @@ describe("ExplorerContext", () => {
       "outer — caused by: inner"
     )
     expect(ExplorerContext.describeError("plain")).toBe("plain")
+  })
+
+  describe("generic commands", () => {
+    const network: NetworkProfile.Named = {
+        name: TestNetworkName,
+        profile: { ethereum: { chainId: 1, rpc: { url: "https://rpc.example" }, beacon: [], addressBook: "/book.json", deployBlock: 0, labels: {} } }
+      },
+      environment = { WEX_TEST: "1" }
+
+    it("reads a node named by --rpc with the --abi interfaces, the queries as its addresses, and closes the inspector", async () => {
+      const inspector = createFakeInspector(),
+        { context, createInspector, createNetworkRegistry } = createTestContext(inspector),
+        reading = await context.withGenericInspector(
+          { chain: ChainKind.EVM, endpoint: "http://node", interfaceFiles: [] },
+          [Pool],
+          reading => Promise.resolve(reading)
+        )
+      expect(reading).toEqual({ inspector, targets: [Pool], registry: undefined })
+      expect(createNetworkRegistry).not.toHaveBeenCalled()
+      expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, { endpoint: "http://node", interfaces: expect.any(InterfaceResolver) })
+      expect(inspector.close).toHaveBeenCalledTimes(1)
+    })
+
+    it("reads a profile's node through its deployment, a contract name naming its address", async () => {
+      const inspector = createFakeInspector(),
+        { context, createInspector, createNetworkRegistry, networkRegistry } = createTestContext(inspector),
+        reading = await context.withGenericInspector(
+          { chain: ChainKind.EVM, network, environment, interfaceFiles: [] },
+          ["Pool", "PoolV2", Other],
+          reading => Promise.resolve(reading)
+        )
+      expect(reading).toEqual({ inspector, targets: [Pool, Pool, Other], registry: networkRegistry })
+      expect(createNetworkRegistry).toHaveBeenCalledWith(network, environment, undefined, undefined)
+      expect(createInspector).toHaveBeenCalledWith(ChainKind.EVM, { endpoint: "EVM", interfaces: networkRegistry.interfaces })
+      expect(inspector.close).toHaveBeenCalledTimes(1)
+    })
+
+    it("closes the inspector when the reads fail", async () => {
+      const inspector = createFakeInspector(),
+        { context } = createTestContext(inspector)
+      await expect(
+        context.withGenericInspector({ chain: ChainKind.EVM, network, environment, interfaceFiles: [] }, [], async () => {
+          throw new Error("node down")
+        })
+      ).rejects.toThrow("node down")
+      expect(inspector.close).toHaveBeenCalledTimes(1)
+    })
+
+    it("refuses a name the profile's deployment does not have before making an inspector", async () => {
+      const { context, createInspector } = createTestContext(createFakeInspector()),
+        use = jest.fn()
+      await expect(
+        context.withGenericInspector({ chain: ChainKind.EVM, network, environment, interfaceFiles: [] }, ["Nope"], use)
+      ).rejects.toThrow('no contract named "Nope"')
+      expect(createInspector).not.toHaveBeenCalled()
+      expect(use).not.toHaveBeenCalled()
+    })
   })
 
   describe("staking", () => {

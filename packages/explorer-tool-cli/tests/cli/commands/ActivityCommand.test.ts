@@ -40,7 +40,7 @@ describe("ActivityCommand", () => {
       contracts: ["Pool"],
       output: { format: OutputFormat.json, render: { color: false, fullValues: false, pretty: false } },
       window: { from: undefined, to: undefined, duration: "5m" },
-      activity: { directOnly: true, includeOnblock: undefined, pollIntervalMs: undefined }
+      activity: { directOnly: true, includeOnblock: undefined, pollIntervalMs: undefined, concurrency: undefined }
     })
   })
 

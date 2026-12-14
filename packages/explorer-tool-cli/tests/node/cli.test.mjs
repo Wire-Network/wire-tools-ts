@@ -153,8 +153,14 @@ describe("wex", () => {
     Assert.equal((await run(["bogus"])).status, 2)
     const missing = await run(["state", "--chain", "WIRE", "--address", "sysio.token"])
     Assert.equal(missing.status, 2)
-    Assert.match(missing.stderr, /Missing required argument: rpc \(wex --help lists the commands\)/)
+    Assert.match(
+      missing.stderr,
+      /name the node with --chain and --rpc, or a network profile with -n <profile> \(wex --help lists the commands\)/
+    )
     Assert.doesNotMatch(missing.stderr, /state failed/)
+    const both = await run(["state", "-n", "any-profile", "--rpc", "node", "--address", "sysio.token"])
+    Assert.equal(both.status, 2)
+    Assert.match(both.stderr, /-n <profile> names the node: leave out --rpc/)
   })
 
   it("decodes a WIRE transaction as text on stdout, diagnostics on stderr", async () => {
