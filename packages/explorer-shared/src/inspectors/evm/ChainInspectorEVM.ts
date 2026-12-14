@@ -205,9 +205,21 @@ export class ChainInspectorEVM implements ChainInspector {
    * @throws When the node has no such transaction.
    */
   async transactionCall(id: string): Promise<ChainInspectorEVM.DecodedInputCall> {
+    return (await this.sentCall(id)).call
+  }
+
+  /**
+   * Who sent a transaction and the call it makes, decoded from its input
+   * alone, like {@link transactionCall}: one request.
+   *
+   * @param id - The transaction hash.
+   * @returns The sender (checksummed) and the decoded call.
+   * @throws When the node has no such transaction.
+   */
+  async sentCall(id: string): Promise<ChainInspectorEVM.SentCall> {
     const transaction = await this.provider.getTransaction(id)
     Assert.ok(transaction != null, `ChainInspectorEVM: no transaction ${id}`)
-    return this.decodeInput(transaction.to, transaction.data).call
+    return { sender: ethers.getAddress(transaction.from), call: this.decodeInput(transaction.to, transaction.data).call }
   }
 
   /**
@@ -957,6 +969,14 @@ export namespace ChainInspectorEVM {
     arguments: DecodedArgument[]
     /** Always empty on Ethereum. */
     accounts: DecodedArgument[]
+  }
+
+  /** A transaction's sender and the call it makes. */
+  export interface SentCall {
+    /** The account that sent it, checksummed. */
+    sender: string
+    /** The call, decoded from its input. */
+    call: DecodedInputCall
   }
 
   /** Call data decoded, with the interface and fragment that decoded it. */

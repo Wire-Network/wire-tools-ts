@@ -230,6 +230,7 @@ describe("wex", () => {
     Assert.match(help.stdout, /wex staking operators/)
     Assert.match(help.stdout, /wex staking flows/)
     Assert.match(help.stdout, /wex staking rounds/)
+    Assert.match(help.stdout, /wex staking submittal/)
     Assert.match(help.stdout, /wex staking yield/)
     Assert.match(help.stdout, /wex staking capture/)
     Assert.equal(bare.status, 2)
@@ -269,6 +270,20 @@ describe("wex", () => {
     Assert.equal(bare.status, 2)
     Assert.equal(badLast.status, 2)
     Assert.match(badLast.stderr, /--last must be a whole number of at least 1/)
+  })
+
+  it("shows the submittal view's --at and examples in its help, takes a relative --at, and exits 2 without a profile or with a bad --at", async () => {
+    const help = await run(["staking", "submittal", "--help"]),
+      relative = await run(["staking", "submittal", "--at", "-2h"]),
+      badAt = await run(["staking", "submittal", "-n", "stub-net", "--at", "yesterday"])
+    Assert.equal(help.status, 0)
+    Assert.match(help.stdout, /--at/)
+    Assert.match(help.stdout, /UTC/)
+    Assert.match(help.stdout, /wex staking submittal -n mainnet --at "2026-12-13 06:30"/)
+    Assert.equal(relative.status, 2)
+    Assert.match(relative.stderr, /name the network profile with -n <profile>/)
+    Assert.equal(badAt.status, 2)
+    Assert.match(badAt.stderr, /--at must be an instant/)
   })
 
   it("shows the flows view's flags and examples in its help, and exits 2 without a profile", async () => {

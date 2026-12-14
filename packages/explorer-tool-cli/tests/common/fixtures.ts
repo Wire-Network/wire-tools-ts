@@ -9,8 +9,11 @@ import {
   EthereumLogCache,
   EthereumLogCacheStateCodec,
   InterfaceResolver,
+  StakingBondState,
   StakingEarningsBasis,
   StakingRoundState,
+  StakingSubmittalState,
+  StakingSubmittalWindow,
   StakingValidatorStage,
   StakingYieldWindow,
   StateEntryKind,
@@ -28,6 +31,8 @@ import {
   type StakingYield,
   type StakingOperator,
   type StakingRound,
+  type StakingSubmittal,
+  type StakingSubmittalOptions,
   type StakingSummary,
   type StakingValidator,
   type StakingValidatorDetail,
@@ -362,7 +367,99 @@ export function createStakingYield(): StakingYield {
   }
 }
 
-/** A staking inspector answering with `validators`, `operators`, a recording run of `records`, `flows`, `rounds` and `yieldRead`. */
+/** The oracle the submittal fixture reads. */
+export const SubmittalOracle = "0x00000000000000000000000000000000000000a1"
+/** The report that wins the submittal fixture's round. */
+export const SubmittalWinner = "0x00000000000000000000000000000000000000b1"
+/** The report disproved in the submittal fixture's round. */
+export const SubmittalLoser = "0x00000000000000000000000000000000000000b2"
+/** The transaction that finalized the submittal fixture's round. */
+export const SubmittalResolveTransaction = `0x${"f".repeat(64)}`
+
+/** A UTC time on 13 December 2026. */
+function december13(hours: number, minutes: number, seconds = 0): Date {
+  return new Date(Date.UTC(2026, 11, 13, hours, minutes, seconds))
+}
+
+/**
+ * A finalized, contested round for the target 06:00 UTC on 13 December 2026:
+ * two reports, the second disproved and slashed, the first revealed and
+ * applied by one resolve call.
+ */
+export function createStakingSubmittal(): StakingSubmittal {
+  const { beacon: _beacon, ...source } = createStakingSource(),
+    transaction = (digit: string) => `0x${digit.repeat(64)}`
+  return {
+    ...source,
+    at: december13(6, 30),
+    oracle: { address: SubmittalOracle, label: "YieldOracle" },
+    windowSeconds: {
+      [StakingSubmittalWindow.challenge]: 1_200,
+      [StakingSubmittalWindow.reveal]: 600,
+      [StakingSubmittalWindow.resolution]: 600
+    },
+    bond: ether(1_000_000_000_000_000_000n),
+    rounds: 37,
+    round: {
+      number: 1n,
+      target: december13(6, 0),
+      slot: 4_550_000n,
+      state: StakingSubmittalState.finalized,
+      start: december13(6, 4, 12),
+      startTransaction: transaction("1"),
+      end: december13(6, 44, 13),
+      endTransaction: SubmittalResolveTransaction,
+      pausedSeconds: 0,
+      windows: [
+        { window: StakingSubmittalWindow.challenge, from: december13(6, 4, 12), to: december13(6, 24, 12) },
+        { window: StakingSubmittalWindow.reveal, from: december13(6, 24, 13), to: december13(6, 34, 12) },
+        { window: StakingSubmittalWindow.resolution, from: december13(6, 34, 13), to: december13(6, 44, 12) }
+      ],
+      contested: true,
+      reports: [
+        {
+          submitter: { address: SubmittalWinner, label: "op.one" },
+          time: december13(6, 4, 12),
+          transaction: transaction("1"),
+          root: `0x${"ab".repeat(32)}`,
+          gain: ether(12_345_000_000_000_000n),
+          loss: ether(1_000_000_000_000_000n),
+          activations: 2n,
+          revealOwed: true,
+          reveal: { time: december13(6, 25, 0), transaction: transaction("3") },
+          bond: { state: StakingBondState.returned, amount: ether(1_000_000_000_000_000_000n), settled: { time: december13(6, 44, 13), transaction: SubmittalResolveTransaction } }
+        },
+        {
+          submitter: { address: SubmittalLoser, label: "op.two" },
+          time: december13(6, 10, 0),
+          transaction: transaction("2"),
+          root: `0x${"cd".repeat(32)}`,
+          gain: ether(99_000_000_000_000_000n),
+          loss: ether(0n),
+          activations: 2n,
+          revealOwed: true,
+          reveal: { time: december13(6, 26, 0), transaction: transaction("4") },
+          disproof: {
+            time: december13(6, 40, 0),
+            transaction: transaction("5"),
+            challenger: { address: SubmittalWinner, label: "op.one" },
+            validator: 1_234_567n,
+            claimed: ether(32_100_000_000_000_000_000n)
+          },
+          bond: { state: StakingBondState.slashed, amount: ether(1_000_000_000_000_000_000n), settled: { time: december13(6, 40, 0), transaction: transaction("5") } }
+        }
+      ],
+      resolves: [
+        { time: december13(6, 44, 13), transaction: SubmittalResolveTransaction, sender: { address: SubmittalWinner, label: "op.one" }, finalized: true, returned: 1, slashed: 0 }
+      ],
+      winner: { address: SubmittalWinner, label: "op.one" },
+      reward: ether(1_000_000_000_000_000_000n),
+      yield: ether(11_345_000_000_000_000n)
+    }
+  }
+}
+
+/** A staking inspector answering with `validators`, `operators`, a recording run of `records`, `flows`, `rounds`, `yieldRead`, `detail`, `summary` and `submittal`. */
 export function createFakeStakingInspector(
   validators: StakingValidator[] = [],
   operators: StakingOperator[] = [],
@@ -371,7 +468,8 @@ export function createFakeStakingInspector(
   rounds: StakingRound.List = createStakingRounds(),
   yieldRead: StakingYield = createStakingYield(),
   detail: StakingValidatorDetail = createStakingValidatorDetail(),
-  summary: StakingSummary = createStakingSummary()
+  summary: StakingSummary = createStakingSummary(),
+  submittal: StakingSubmittal = createStakingSubmittal()
 ) {
   return {
     chain: ChainKind.EVM,
@@ -380,6 +478,7 @@ export function createFakeStakingInspector(
     operators: jest.fn(async () => ({ ...createStakingSource(), operators })),
     flows: jest.fn(async () => flows),
     rounds: jest.fn(async () => rounds),
+    submittal: jest.fn(async (_options?: StakingSubmittalOptions) => submittal),
     yield: jest.fn(async () => yieldRead),
     summary: jest.fn(async () => summary),
     record: jest.fn(async (): Promise<StakingBalanceRecord.List> => ({ ...createStakingSource(), validators: 3, records })),

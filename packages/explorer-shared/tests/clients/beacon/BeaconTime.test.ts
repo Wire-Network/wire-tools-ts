@@ -41,4 +41,9 @@ describe("BeaconTime", () => {
   it("turns Unix seconds into a date", () => {
     expect(BeaconTime.toDate(1n)).toEqual(new Date(1_000))
   })
+
+  it("turns a date into whole Unix seconds, dropping the fraction", () => {
+    expect(BeaconTime.toSeconds(new Date(1_999))).toBe(1n)
+    expect(BeaconTime.toSeconds(BeaconTime.toDate(1_796_759_040n))).toBe(1_796_759_040n)
+  })
 })
