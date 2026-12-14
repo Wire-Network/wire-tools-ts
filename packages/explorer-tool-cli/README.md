@@ -138,7 +138,9 @@ request per transaction on a node without it). On a node that traces, it then se
 At most `--concurrency` requests (default 4) are in flight at once. Each trace is sent as a
 request of its own, never in a batch, since some nodes refuse debug methods in a batch.
 Blocks are read up to `--concurrency` at a time, so a round can read a few blocks past the
-window's end; a failure to read one of those does not fail the command. Each transaction
+window's end; a failure to read one of those does not fail the command. A failure to read a
+block inside the window, or its receipts, fails the command only after it has shown every
+transaction of the blocks before it, whatever the `--concurrency`. Each transaction
 is shown with its own block's receipt: when the node places a transaction in another
 block than the one that lists it (the chain reorganized between the reads), its receipt is
 asked for again, and the command fails if the node still disagrees.
