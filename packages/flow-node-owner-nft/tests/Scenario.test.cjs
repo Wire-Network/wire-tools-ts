@@ -2,10 +2,10 @@ const Assert = require("node:assert/strict")
 const { afterEach, mock, test } = require("node:test")
 
 const { SysioContracts } = require("@wireio/sdk-core")
+const { SysioRoaRejectReason } = SysioContracts
 const {
   ClusterBuild,
   NodeOwnerRegStatus,
-  NodeOwnerRejectReason,
   NodeOwnerTier,
   OutputStore,
   Steps
@@ -35,7 +35,6 @@ test("only the rejection fixtures create accounts before registration", () => {
     fixtures = phases.filter(phase =>
       phase.steps.some(step => step.input?.kind === createKind)
     )
-  Assert.equal(NodeOwnerRejectReason.AccountExists, 7)
   Assert.deepEqual(
     fixtures.map(phase => phase.name),
     ["WrongKey", "ExistingAccount"]
@@ -123,8 +122,8 @@ async function checkRejectionState(readbackEncoding) {
         owner: account,
         status: NodeOwnerRegStatus.Rejected,
         reason: duplicate
-          ? NodeOwnerRejectReason.Duplicate
-          : NodeOwnerRejectReason.AccountExists
+          ? SysioRoaRejectReason[SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_DUPLICATE]
+          : SysioRoaRejectReason[SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_ACCOUNT_EXISTS]
       }
     const verifyState = (links, owners = members) => {
       const contracts = {

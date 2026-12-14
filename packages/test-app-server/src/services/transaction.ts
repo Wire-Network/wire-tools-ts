@@ -5,6 +5,8 @@ import {
     API,
     APIClient,
     APIError,
+    contracts,
+    SysioContracts,
     getCompressedPublicKey,
     KeyType,
     PublicKey,
@@ -101,14 +103,7 @@ export async function pushTransaction(
 }
 
 /**
- * Build the message the contract expects:
- * <pubkey_string>|<username>|<chain_kind>|<nonce>|createlink auth
- * The contract uses pubkey_to_string which gives PUB_EM_<hex> format.
- * The contract constructs the message internally from the provided pubKey param,
- * so we just need to sign the same message.
- *
- * NOTE: We are working on a contract client code generation tool that will
- *   eliminate the need for manually constructing messages like this.
+ * Build and sign the AuthEx proof for the selected WIRE chain.
  *
  * @param api - API client to use for pushing the transaction
  * @param chain - The WireChain object containing chain details
@@ -133,13 +128,15 @@ export async function createLinkTransaction(
     type: "EM",
     compressed: ethers.getBytes("0x" + compressedHex)
   })
-  const pubKeyString = pubKeyObj.toHexString()
-
-  const msg = `${pubKeyString}|${username}|${chainKind}|${nonce}|createlink auth`
-
-  const msgHash = ethers.keccak256(ethers.toUtf8Bytes(msg))
-  const messageBytes = ethers.getBytes(msgHash)
-  const ethSig = await wallet.signMessage(messageBytes)
+  const { chain_id: wireChainId } = await api.v1.chain.get_info()
+  if (!wireChainId.equals(chain.id)) {
+    throw new Error("Wire RPC identity does not match the selected network.")
+  }
+  const prepared = contracts.sysio.authex.prepareCreateLink({
+    publicKey: pubKeyObj, account: username, nonce, wireChainId,
+    chainKind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_EVM
+  })
+  const ethSig = await wallet.signMessage(prepared.signingPayload)
   const wireSig = Signature.fromHex(ethSig, KeyType.EM)
 
   const actionData = {
@@ -148,9 +145,9 @@ export async function createLinkTransaction(
     authorization: [{ actor: username, permission: "active" }],
     data: {
       chain_kind: chainKind,
-      username,
+      account: prepared.account,
       sig: wireSig,
-      pub_key: pubKeyString,
+      pub_key: prepared.publicKey,
       nonce
     }
   }

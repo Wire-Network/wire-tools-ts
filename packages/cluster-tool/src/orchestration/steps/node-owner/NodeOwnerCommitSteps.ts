@@ -1,4 +1,10 @@
 import Assert from "node:assert"
+import { EthereumOutpostBootstrapper } from "../../ethereum/EthereumOutpostBootstrapper.js"
+import { outputKey } from "../../OutputStore.js"
+import {
+  loadOutpostContract,
+  resolveLatestNonce
+} from "../../../utils/ethereumUtils.js"
 import { Report } from "../../../report/Report.js"
 import {
   approveNodeEscrow,
@@ -51,6 +57,85 @@ export namespace NodeOwnerCommitSteps {
       ctx.outputs.assert(OperatorDaemonArtifactsKey).ethereumAddresses,
       ctx.ethereum.wallet.signer
     )
+  }
+
+  export const commitIdKey = (account: string) =>
+    outputKey<string>(
+      `bar-commit-${account}`,
+      `BAR commitment ID for ${account}`
+    )
+
+  export function planEnableTrackedCommits(
+    actor: Report.Actor,
+    options: ClusterBuildStepOptions
+  ): ClusterBuildStep {
+    return ClusterBuildStep.create(
+      actor,
+      "enable-tracked-commits",
+      "Enable commit-correlated NFT escrow",
+      options,
+      null,
+      runEnableTrackedCommits
+    )
+  }
+
+  async function runEnableTrackedCommits(
+    ctx: ClusterBuildContext,
+    _input: null,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const bar = resolveBar(ctx)
+    const manager =
+      loadOutpostContract<EthereumOutpostBootstrapper.OutpostManagerExecuteView>(
+        ctx.config.ethereumPath,
+        ctx.outputs.assert(OperatorDaemonArtifactsKey).ethereumAddresses,
+        EthereumOutpostBootstrapper.OutpostManagerContractName,
+        [...EthereumOutpostBootstrapper.OutpostArtifactSubpath],
+        ctx.ethereum.wallet.signer,
+        EthereumOutpostBootstrapper.OutpostManagerContractName,
+        EthereumOutpostBootstrapper.OutpostManagerArtifactName
+      )
+    const tx = await manager.execute(
+      await bar.getAddress(),
+      bar.interface.encodeFunctionData("enableTrackedNodeCommits"),
+      { nonce: await resolveLatestNonce(ctx.ethereum.wallet.signer) }
+    )
+    Assert.strictEqual((await tx.wait(1))?.status, 1)
+  }
+
+  export interface RefundTrackedInput extends StepInput {
+    readonly kind: "NodeOwnerCommitSteps.RefundTrackedInput"
+    readonly account: string
+  }
+
+  export function planRefundTrackedCommit(
+    actor: Report.Actor,
+    options: ClusterBuildStepOptions,
+    account: string
+  ): ClusterBuildStep<ClusterBuildContext, RefundTrackedInput> {
+    return ClusterBuildStep.create<ClusterBuildContext, RefundTrackedInput>(
+      actor,
+      "refund-rejected-commit",
+      `Refund the rejected commitment for ${account}`,
+      options,
+      { kind: "NodeOwnerCommitSteps.RefundTrackedInput", account },
+      runRefundTrackedCommit
+    )
+  }
+
+  async function runRefundTrackedCommit(
+    ctx: ClusterBuildContext,
+    input: RefundTrackedInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const bar = resolveBar(ctx)
+    const tx = await bar.refundNodeCommit(
+      ctx.outputs.assert(commitIdKey(input.account)),
+      { nonce: await resolveLatestNonce(bar) }
+    )
+    Assert.strictEqual((await tx.wait(1))?.status, 1)
   }
 
   /** Input for {@link planApproveEscrow} — one `setApprovalForAll` write. */
@@ -190,5 +275,17 @@ export namespace NodeOwnerCommitSteps {
       1,
       "BAR.commitNode: receipt status must be 1"
     )
+    const barAddress = (await bar.getAddress()).toLowerCase()
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== barAddress) continue
+      const event = bar.interface.parseLog(log)
+      if (event?.name === "NodeCommitTracked") {
+        Assert.strictEqual(event.args.wireAccount, input.wireAccountName)
+        ctx.outputs.set(
+          commitIdKey(input.wireAccountName),
+          String(event.args.commitId)
+        )
+      }
+    }
   }
 }
