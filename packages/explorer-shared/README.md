@@ -389,7 +389,11 @@ network profile rather than a cluster directory.
   a `reopenableFrom`, since it takes no report after the challenge window. Each report follows
   its `BondLocked`, `YieldRevealed`, `YieldDisproved` and the `BondSlashed` / `BondUnlocked` that
   settled its bond; a transaction that settles bonds and is no submit, disprove, reopen or
-  expiry is a resolve call. `LiqEthSubmittal.read` adds the
+  expiry is a resolve call, and so is the one that emits YieldOracleV1's `WindowReopened`, which
+  settles none. That version has no slash pot: its finalize pays the winner the other submitters'
+  bonds (`BondUnlocked` with a `winner` who is not the `loser`), so such a bond is `awarded`, with
+  its `recipient`, rather than `returned`, and the round has no `reward` (V1's `winnerReward` is
+  the sum of the bonds it unlocked, the winner's own included). `LiqEthSubmittal.read` adds the
   blocks' times, each submit, disprove and resolve transaction's sender and call
   (`ChainInspectorEVM.sentCall`: V3's gain and loss sums or V2's yield, the disproved
   validator and V3's claimed balance), the window lengths and bond, and for the open round

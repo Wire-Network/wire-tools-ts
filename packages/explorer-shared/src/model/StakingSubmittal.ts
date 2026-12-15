@@ -38,7 +38,9 @@ export enum StakingBondState {
   /** Unlocked back to its submitter. */
   returned = "returned",
   /** Moved into the slash pot the next winner takes. */
-  slashed = "slashed"
+  slashed = "slashed",
+  /** Paid straight to its target's winner, another submitter (YieldOracleV1, which has no slash pot). */
+  awarded = "awarded"
 }
 
 /**
@@ -103,7 +105,11 @@ export namespace StakingSubmittal {
     resolves: Resolve[]
     /** Finalized: the report applied. */
     winner?: ContractReference
-    /** Finalized: the slash pot the winner took. */
+    /**
+     * Finalized: the slash pot the winner took. Absent on YieldOracleV1, which
+     * has no pot: there the winner is paid the other submitters' bonds
+     * ({@link StakingBondState.awarded}).
+     */
     reward?: NativeAmount
     /** Finalized: the validators' yield the winning report gave (gains less losses); negative for a loss. */
     yield?: NativeAmount
@@ -183,21 +189,25 @@ export namespace StakingSubmittal {
   export interface Bond {
     /** Its state. */
     state: StakingBondState
-    /** What was locked, returned or slashed. */
+    /** What was locked, returned, slashed or paid to the winner. */
     amount?: NativeAmount
-    /** When it was returned or slashed. */
+    /** When it was returned, slashed or paid to the winner. */
     settled?: Step
+    /** Who it was paid to, when that was the winner and not its submitter. */
+    recipient?: ContractReference
   }
 
   /** One resolve call. */
   export interface Resolve extends Step {
     /** Who sent it. */
     sender?: ContractReference
-    /** Whether it finalized the round. */
+    /** Whether it finalized the round; one that did not only settled bonds, or reopened the round (YieldOracleV1). */
     finalized: boolean
-    /** Bonds it returned (the winner's included). */
+    /** Bonds it returned to their submitters (the winner's included). */
     returned: number
     /** Bonds it slashed. */
     slashed: number
+    /** Other submitters' bonds it paid to the winner (YieldOracleV1). */
+    awarded: number
   }
 }

@@ -337,6 +337,7 @@ const ResolveColumns = {
   finalized: "FINALIZED",
   returned: "BONDS RETURNED",
   slashed: "BONDS SLASHED",
+  awarded: "BONDS TO WINNER",
   transaction: "TRANSACTION"
 } as const
 
@@ -373,14 +374,16 @@ const ReopenReasonNames: Record<StakingReopenReason, string> = {
 const BondStateNames: Record<StakingBondState, string> = {
   [StakingBondState.locked]: "locked",
   [StakingBondState.returned]: "returned",
-  [StakingBondState.slashed]: "slashed"
+  [StakingBondState.slashed]: "slashed",
+  [StakingBondState.awarded]: "paid to the winner"
 }
 
 /** The style of each bond state. */
 const BondStateStyles: Record<StakingBondState, StyleFormat> = {
   [StakingBondState.locked]: Styles.muted,
   [StakingBondState.returned]: Styles.success,
-  [StakingBondState.slashed]: Styles.failure
+  [StakingBondState.slashed]: Styles.failure,
+  [StakingBondState.awarded]: Styles.failure
 }
 
 /** The zone the submittal view prints every time in. */
@@ -1631,25 +1634,29 @@ function disproofText(config: RenderConfig, disproof: StakingSubmittal.Disproof)
   )
 }
 
-/** What became of a report's bond. */
+/** What became of a report's bond, and who was paid it when its submitter was not. */
 function bondText(config: RenderConfig, bond: StakingSubmittal.Bond): string {
+  const { state, recipient } = bond,
+    stateName = recipient == null ? BondStateNames[state] : `${BondStateNames[state]} ${recipient.label ?? recipient.address}`
   return [
-    paint(config, BondStateStyles[bond.state], BondStateNames[bond.state]),
+    paint(config, BondStateStyles[state], stateName),
     ...(bond.amount != null ? [unitUtils.formatAmount(bond.amount, BondDigits)] : []),
     ...(bond.settled != null ? [stepText(config, bond.settled)] : [])
   ].join(DetailSeparator)
 }
 
-/** A round's resolve calls. */
+/** A round's resolve calls; the bonds paid to the winner only when a call paid one (YieldOracleV1). */
 function resolveTable(config: RenderConfig, resolves: StakingSubmittal.Resolve[]): string[] {
-  const columns: TextTableColumn[] = [
-    { header: ResolveColumns.time },
-    { header: ResolveColumns.sender },
-    { header: ResolveColumns.finalized },
-    { header: ResolveColumns.returned, align: TextTableAlign.right },
-    { header: ResolveColumns.slashed, align: TextTableAlign.right },
-    { header: ResolveColumns.transaction }
-  ]
+  const withAwarded = resolves.some(resolve => resolve.awarded > 0),
+    columns: TextTableColumn[] = [
+      { header: ResolveColumns.time },
+      { header: ResolveColumns.sender },
+      { header: ResolveColumns.finalized },
+      { header: ResolveColumns.returned, align: TextTableAlign.right },
+      { header: ResolveColumns.slashed, align: TextTableAlign.right },
+      ...(withAwarded ? [{ header: ResolveColumns.awarded, align: TextTableAlign.right }] : []),
+      { header: ResolveColumns.transaction }
+    ]
   return TextTable.render(
     columns,
     resolves.map(resolve => [
@@ -1658,6 +1665,7 @@ function resolveTable(config: RenderConfig, resolves: StakingSubmittal.Resolve[]
       resolve.finalized ? paint(config, Styles.success, Labels.yes) : Labels.no,
       String(resolve.returned),
       String(resolve.slashed),
+      ...(withAwarded ? [String(resolve.awarded)] : []),
       config.fullValues ? resolve.transaction : shortHex(resolve.transaction)
     ]),
     { header: text => paint(config, Styles.heading, text) }

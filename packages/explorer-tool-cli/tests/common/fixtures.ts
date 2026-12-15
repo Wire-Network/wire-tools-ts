@@ -450,7 +450,7 @@ export function createStakingSubmittal(): StakingSubmittal {
         }
       ],
       resolves: [
-        { time: december13(6, 44, 13), transaction: SubmittalResolveTransaction, sender: { address: SubmittalWinner, label: "op.one" }, finalized: true, returned: 1, slashed: 0 }
+        { time: december13(6, 44, 13), transaction: SubmittalResolveTransaction, sender: { address: SubmittalWinner, label: "op.one" }, finalized: true, returned: 1, slashed: 0, awarded: 0 }
       ],
       winner: { address: SubmittalWinner, label: "op.one" },
       reward: ether(1_000_000_000_000_000_000n),

@@ -1077,7 +1077,7 @@ describe("ExplorerRenderer", () => {
               }
             ],
             resolves: [
-              { time: Utc(6, 44, 13), transaction: Transaction("f"), sender: { address: Deployer, label: "deployer" }, finalized: true, returned: 1, slashed: 0 }
+              { time: Utc(6, 44, 13), transaction: Transaction("f"), sender: { address: Deployer, label: "deployer" }, finalized: true, returned: 1, slashed: 0, awarded: 0 }
             ],
             winner: { address: Deployer, label: "deployer" },
             reward: Amount(Ether),
@@ -1176,6 +1176,31 @@ describe("ExplorerRenderer", () => {
         )
         expect(ExplorerRenderer.submittal(OutputFormat.text, expired)).toContain("  state          expired\n")
         expect(ExplorerRenderer.submittal(OutputFormat.text, { ...Finalized, round: undefined }).split("\n").slice(-1)).toEqual(["  the oracle had no round by then"])
+      })
+
+      it("says who was paid a bond that its submitter lost to the winner, and counts those a resolve call paid, only when one did", () => {
+        const [won, lost] = Finalized.round.reports,
+          [resolve] = Finalized.round.resolves,
+          paidTo = (recipient: StakingSubmittal.Bond["recipient"]) =>
+            ExplorerRenderer.submittal(OutputFormat.text, {
+              ...Finalized,
+              round: {
+                ...Finalized.round,
+                reward: undefined,
+                reports: [won, { ...lost, bond: { ...lost.bond, state: StakingBondState.awarded, recipient } }],
+                resolves: [{ ...resolve, awarded: 1 }]
+              }
+            }).split("\n"),
+          lines = paidTo({ address: Deployer, label: "deployer" })
+        expect(lines).toContain(`  winner         deployer ${Deployer} · yield 0.011345 ETH`)
+        expect(lines).toContain("      bond       paid to the winner deployer · 1.0000 ETH · 2026-12-13 06:40:00 UTC  0x5555555555…5555")
+        expect(lines.slice(-2)).toEqual([
+          "    TIME                     SENDER    FINALIZED  BONDS RETURNED  BONDS SLASHED  BONDS TO WINNER  TRANSACTION",
+          "    2026-12-13 06:44:13 UTC  deployer  yes                     1              0                1  0xffffffffff…ffff"
+        ])
+        expect(paidTo({ address: Deployer })).toContain(
+          `      bond       paid to the winner ${Deployer} · 1.0000 ETH · 2026-12-13 06:40:00 UTC  0x5555555555…5555`
+        )
       })
 
       it("prints full hashes when asked, and colours the states on a terminal", () => {

@@ -818,7 +818,8 @@ What it shows:
   open, finalized, reopened (with why: no report was revealed and left undisproved, or more
   than one was by the end of the resolution window) or expired — its start and end, any
   time a pause added to its windows, whether a second report contested it, and a finalized
-  round's winner, the slash pot the winner took and the yield the winning report gave.
+  round's winner, the slash pot the winner took (YieldOracleV1 has none) and the yield the
+  winning report gave.
 - **An open round**: the window it is in at the block read, the first second a resolve can
   finalize it (after its challenge window, or after its resolution window when a report owes a
   reveal), the first second anyone may expire it (YieldOracleV3), and a pause. When no resolve
@@ -833,9 +834,13 @@ What it shows:
 - **Each report**: its submitter and transaction, the root it committed, its sums (YieldOracleV3:
   gain, loss and validators activated; V2: the yield), whether it owed a reveal and when it
   revealed, its disproof (who sent it, the validator and the balance the report claimed), and
-  what became of its bond: still locked, returned or slashed, and when.
+  what became of its bond: still locked, returned or slashed, and when. YieldOracleV1 pays a
+  losing report's bond straight to the winner, so there the bond reads `paid to the winner`,
+  with the winner's name.
 - **Each resolve call**: who sent it, whether it finalized the round, and how many bonds it
-  returned and slashed (a resolve settles the bonds of earlier rounds of the same target too).
+  returned and slashed (a resolve settles the bonds of earlier rounds of the same target too),
+  and, when a YieldOracleV1 call paid any to the winner, how many. The YieldOracleV1 call that
+  reopens a round is listed with the round it closed, with no bond settled.
 
 Not shown yet: calls that reverted (a resolve sent too early, a second report from the same
 submitter) leave no event, so the view cannot see them; and a report's figures are not yet

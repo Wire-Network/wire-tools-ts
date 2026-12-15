@@ -1,7 +1,7 @@
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
 import { ethers } from "ethers"
-import { groupBy, max, uniq } from "lodash"
+import { countBy, groupBy, max, uniq } from "lodash"
 import { match } from "ts-pattern"
 
 import { BeaconTime } from "../../clients/index.js"
@@ -39,7 +39,9 @@ const log = getLogger(__filename)
  * finalized round, so a round is found by time, never by number. An open round
  * is judged by its oracle version's own resolve and reopen rules:
  * {@link FirstOracleVersion} has no reveal window and takes no report after the
- * challenge window, later versions reopen a round with a new report.
+ * challenge window, later versions reopen a round with a new report. A bond is
+ * followed by what its events say: the first version pays the winner the other
+ * submitters' bonds, later ones the pot that slashed bonds went into.
  */
 export namespace LiqEthSubmittal {
   /** The oracle's event of a dead round reopened for its target as the next round. */
@@ -52,13 +54,13 @@ export namespace LiqEthSubmittal {
   export const BondLockedEvent = "BondLocked"
   /** The oracle's event of a bond moved into the slash pot. */
   export const BondSlashedEvent = "BondSlashed"
-  /** The oracle's event of a bond unlocked (to its submitter, on every version since V2). */
+  /** The oracle's event of a bond unlocked: to its submitter, or by {@link FirstOracleVersion} to the winner ({@link LiqEthYieldRounds.WinnerMember}). */
   export const BondUnlockedEvent = "BondUnlocked"
   /** The bond, slash and expiry events' round number; {@link ResumedEvent}'s and YieldApplied's too. */
   export const RoundMember = "round"
   /** {@link ReopenedEvent}'s new round number. */
   export const NewRoundMember = "newRound"
-  /** {@link ReopenedEvent}'s target. */
+  /** {@link ReopenedEvent}'s target; {@link FirstOracleVersion}'s event, which only its resolve call emits, has none. */
   export const NewTargetMember = "newTs"
   /** {@link ExpiredEvent}'s round number after it. */
   export const NextRoundMember = "nextRound"
@@ -70,7 +72,7 @@ export namespace LiqEthSubmittal {
   export const AmountMember = "amount"
   /** {@link ResumedEvent}'s total pause credit of the round, in seconds. */
   export const RoundPausedMember = "roundPausedFor"
-  /** The finalize event's slash pot paid to the winner, in wei. */
+  /** The finalize event's reward, in wei: the slash pot the winner took, or on {@link FirstOracleVersion} the sum of every bond paid to it, its own included. */
   export const RewardMember = "winnerReward"
   /** The oracle's view of a report's bond, in wei. */
   export const BondView = "SUBMITTER_BOND"
@@ -134,7 +136,7 @@ export namespace LiqEthSubmittal {
   }
   /** The events that settle a bond. */
   export const SettleEvents: readonly string[] = [BondSlashedEvent, BondUnlockedEvent]
-  /** The events of a transaction that is not a resolve call even when it settles a bond (a submit, a disprove, an expiry). */
+  /** The events of a transaction that is not a resolve call even when it settles a bond (a submit and the reopen it makes, a disprove, an expiry). */
   export const NonResolveEvents: readonly string[] = [
     LiqEthYieldRounds.SubmittedEvent,
     LiqEthRounds.DisprovedEvent,
@@ -188,6 +190,8 @@ export namespace LiqEthSubmittal {
     applied?: LiqEthEvents.Located
     /** Its last {@link ResumedEvent}. */
     resumed?: LiqEthEvents.Located
+    /** The slash pot its winner took, in wei, when finalized; absent on {@link FirstOracleVersion}, which has none. */
+    pot?: bigint
   }
 
   /** What the open round's view adds, read at the pinned block. */
@@ -262,13 +266,17 @@ export namespace LiqEthSubmittal {
     next: bigint
     /** The number an event gave the first round while it was open, when one did. */
     anchor?: bigint
+    /** Whether an event showed that the oracle has a slash pot, as every version but {@link FirstOracleVersion} does: a bond slashed, or an {@link AppliedEvent}. */
+    hasPot: boolean
   }
 
   /**
    * The oracle's rounds, from its events: each opened by a first report or a
    * reopen, each report followed through reveal, disproof and the settling of
    * its bond, each transaction that settles bonds outside a submit, disprove,
-   * reopen or expiry counted as a resolve call of the round open then.
+   * reopen or expiry counted as a resolve call of the round open then. So is
+   * the transaction of a YieldOracleV1 reopen, which settles none: there only a
+   * resolve reopens a round, while a later version's reopen is a submit's.
    *
    * Every round after the first takes the number its events give it: a
    * reopen's `newRound`, 1 after a finalize, an expiry's `nextRound`. The
@@ -446,7 +454,7 @@ export namespace LiqEthSubmittal {
   /** Play the oracle's events, numbering a first round opened by a report `firstNumber`. */
   function playFrom(events: LiqEthEvents.Located[], firstNumber: bigint): Playback {
     const byTransaction = groupBy(events, event => event.transactionHash),
-      playback: Playback = { rounds: [], sequence: [], next: firstNumber }
+      playback: Playback = { rounds: [], sequence: [], next: firstNumber, hasPot: false }
     uniq(events.map(event => event.transactionHash)).forEach(transaction => playTransaction(playback, byTransaction[transaction]))
     return playback
   }
@@ -472,15 +480,19 @@ export namespace LiqEthSubmittal {
   /** One transaction's oracle events, played in order. */
   function playTransaction(playback: Playback, events: LiqEthEvents.Located[]): void {
     const names = events.map(event => event.name),
-      resolve =
-        playback.open != null &&
+      settles =
         names.some(name => SettleEvents.includes(name) || name === LiqEthYieldRounds.FinalizedEvent) &&
         !names.some(name => NonResolveEvents.includes(name))
-    if (resolve) {
+    if (playback.open != null && (settles || events.some(isResolveReopen))) {
       const [first] = events
       playback.open.resolves.push({ transaction: first.transactionHash, block: first.block, events })
     }
     events.forEach(event => playEvent(playback, event, events))
+  }
+
+  /** Whether an event is the first version's reopen, which names no target and only a resolve call makes; a later version's comes with the submit that made it. */
+  function isResolveReopen(event: LiqEthEvents.Located): boolean {
+    return event.name === ReopenedEvent && uintOf(event, NewTargetMember) == null
   }
 
   /** One event, played. */
@@ -514,6 +526,7 @@ export namespace LiqEthSubmittal {
       .with(BondSlashedEvent, () => {
         const number = uintOf(event, RoundMember),
           disprove = transaction.some(candidate => candidate.name === LiqEthRounds.DisprovedEvent)
+        playback.hasPot = true
         if (disprove) anchorFirst(playback, number)
         const round = disprove ? open : playback.sequence.findLast(candidate => candidate.number === number)
         withReport(round, addressOf(event, LiqEthRounds.SubmitterMember), report => {
@@ -528,6 +541,7 @@ export namespace LiqEthSubmittal {
         if (report != null) report.settled = event
       })
       .with(AppliedEvent, () => {
+        playback.hasPot = true
         anchorFirst(playback, uintOf(event, RoundMember))
         if (open != null) open.applied = event
       })
@@ -536,7 +550,10 @@ export namespace LiqEthSubmittal {
         if (open != null && uintOf(event, RoundMember) === open.number) open.resumed = event
       })
       .with(LiqEthYieldRounds.FinalizedEvent, () => {
-        if (open != null) close(playback, open, StakingSubmittalState.finalized, event)
+        if (open != null) {
+          open.pot = potOf(playback, event, transaction)
+          close(playback, open, StakingSubmittalState.finalized, event)
+        }
         playback.sequence = []
         playback.next = FirstRound
       })
@@ -546,6 +563,20 @@ export namespace LiqEthSubmittal {
         playback.next = uintOf(event, NextRoundMember)
       })
       .otherwise(() => undefined)
+  }
+
+  /**
+   * The slash pot a finalize paid its winner, in wei. {@link FirstOracleVersion}
+   * has none: its reward is the sum of the bonds it unlocked, the winner's own
+   * included. A later version's reward can equal that sum too, but only once a
+   * bond was slashed into its pot.
+   */
+  function potOf({ hasPot }: Playback, finalized: LiqEthEvents.Located, transaction: LiqEthEvents.Located[]): bigint {
+    const reward = uintOf(finalized, RewardMember),
+      unlocked = transaction
+        .filter(event => event.name === BondUnlockedEvent)
+        .reduce((total, event) => total + (uintOf(event, AmountMember) ?? 0n), 0n)
+    return !hasPot && reward > 0n && reward === unlocked ? undefined : reward
   }
 
   /** Open a round. */
@@ -750,33 +781,53 @@ export namespace LiqEthSubmittal {
     const { settled, locked } = report,
       amountOf = (event: LiqEthEvents.Located) => DecodedValue.toBigInt(DecodedEvent.argument(event, AmountMember)),
       amount = settled != null ? amountOf(settled) : locked != null ? amountOf(locked) : undefined,
-      state =
-        settled == null ? StakingBondState.locked : settled.name === BondSlashedEvent ? StakingBondState.slashed : StakingBondState.returned
+      state = settled != null ? settlementOf(settled) : StakingBondState.locked
     return {
       state,
       ...(amount != null && { amount: unitUtils.ether(amount) }),
-      ...(settled != null && { settled: stepOf(inputs, settled) })
+      ...(settled != null && { settled: stepOf(inputs, settled) }),
+      ...(state === StakingBondState.awarded && {
+        recipient: inputs.addressBook.reference(ChainKind.EVM, addressOf(settled, LiqEthYieldRounds.WinnerMember))
+      })
     }
+  }
+
+  /** What one of {@link SettleEvents} did with a bond: slashed it, or unlocked it to its submitter or to the winner. */
+  function settlementOf(settled: LiqEthEvents.Located): StakingBondState {
+    return match(settled.name)
+      .with(BondSlashedEvent, () => StakingBondState.slashed)
+      .otherwise(() =>
+        sameAddress(addressOf(settled, LoserMember), addressOf(settled, LiqEthYieldRounds.WinnerMember))
+          ? StakingBondState.returned
+          : StakingBondState.awarded
+      )
   }
 
   /** One resolve call of the view. */
   function resolveOf(inputs: Inputs, resolve: PlayedResolve): StakingSubmittal.Resolve {
     const sent = inputs.calls.get(resolve.transaction),
-      count = (name: string) => resolve.events.filter(event => event.name === name).length
+      {
+        [StakingBondState.returned]: returned = 0,
+        [StakingBondState.slashed]: slashed = 0,
+        [StakingBondState.awarded]: awarded = 0
+      } = countBy(
+        resolve.events.filter(event => SettleEvents.includes(event.name)),
+        settlementOf
+      )
     return {
       time: inputs.blockTimes.get(resolve.block),
       transaction: resolve.transaction,
       ...(sent != null && { sender: inputs.addressBook.reference(ChainKind.EVM, sent.sender) }),
       finalized: resolve.events.some(event => event.name === LiqEthYieldRounds.FinalizedEvent),
-      returned: count(BondUnlockedEvent),
-      slashed: count(BondSlashedEvent)
+      returned,
+      slashed,
+      awarded
     }
   }
 
   /** A finalized round's winner, the pot it took, and the yield its report gave. */
   function finalizedOf(inputs: Inputs, round: Played): Partial<StakingSubmittal.Round> {
-    const finalized = round.ended,
-      reward = DecodedValue.toBigInt(DecodedEvent.argument(finalized, RewardMember)),
+    const { ended: finalized, pot } = round,
       fromSums =
         round.applied != null
           ? (DecodedValue.toBigInt(DecodedEvent.argument(round.applied, LiqEthRounds.GainMember)) ?? 0n) -
@@ -786,7 +837,7 @@ export namespace LiqEthSubmittal {
       roundYield = fromSums ?? (reportedGwei != null ? reportedGwei * unitUtils.WeiPerGwei : undefined)
     return {
       winner: inputs.addressBook.reference(ChainKind.EVM, addressOf(finalized, LiqEthYieldRounds.WinnerMember)),
-      ...(reward != null && { reward: unitUtils.ether(reward) }),
+      ...(pot != null && { reward: unitUtils.ether(pot) }),
       ...(roundYield != null && { yield: unitUtils.ether(roundYield) })
     }
   }
