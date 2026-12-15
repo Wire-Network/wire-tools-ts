@@ -815,8 +815,8 @@ What it shows:
 
 - **The oracle**: its bond and each window's length, and how many rounds it has played.
 - **The round**: its number and target (the slot whose balances it reports), its state —
-  open, finalized, reopened (with why: no report was valid by the end of the reveal window,
-  or more than one by the end of the resolution window) or expired — its start and end, any
+  open, finalized, reopened (with why: no report was revealed and left undisproved, or more
+  than one was by the end of the resolution window) or expired — its start and end, any
   time a pause added to its windows, whether a second report contested it, and a finalized
   round's winner, the slash pot the winner took and the yield the winning report gave.
 - **An open round**: the window it is in at the block read, the first second a resolve can
@@ -824,8 +824,12 @@ What it shows:
   reveal), the first second anyone may expire it (YieldOracleV3), and a pause. When no resolve
   can finalize it any more — no valid report (revealed and not disproved) once its reveal window
   is over, or more than one once its resolution window is — it says so, and gives the first
-  second a new report for its target can reopen it instead.
-- **Its windows**: when the challenge, reveal and resolution windows open and close.
+  second a new report for its target can reopen it instead: the second after that window, or
+  the disproof that left no valid report. YieldOracleV1 takes no report after the challenge
+  window, so for it the view gives no such time: there only a resolve reopens a round, once all
+  its competing reports are disproved.
+- **Its windows**: when the challenge, reveal and resolution windows open and close
+  (YieldOracleV1 has no reveal window: its reports are revealed in the resolution window).
 - **Each report**: its submitter and transaction, the root it committed, its sums (YieldOracleV3:
   gain, loss and validators activated; V2: the yield), whether it owed a reveal and when it
   revealed, its disproof (who sent it, the validator and the balance the report claimed), and

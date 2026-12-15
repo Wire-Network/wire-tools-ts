@@ -23,9 +23,9 @@ export enum StakingSubmittalWindow {
   resolution = "resolution"
 }
 
-/** Why a round was reopened, or why an open one can only be reopened (identity enum). */
+/** Why a round was reopened, or why no resolve can finalize an open one (identity enum). */
 export enum StakingReopenReason {
-  /** No report was revealed and left undisproved by the end of the reveal window. */
+  /** No report was revealed and left undisproved: each went unrevealed, or was disproved. */
   noValidReport = "noValidReport",
   /** More than one report was revealed and left undisproved by the end of the resolution window. */
   severalValidReports = "severalValidReports"
@@ -93,7 +93,7 @@ export namespace StakingSubmittal {
     endTransaction?: string
     /** Seconds a pause added to its windows (YieldOracleV3); 0 without a pause. */
     pausedSeconds: number
-    /** Its windows: when each opens and closes. */
+    /** Its windows: when each opens and closes; without the reveal window on YieldOracleV1, which has none. */
     windows: Window[]
     /** Whether a second, different report contested it, which obliges every report to reveal. */
     contested: boolean
@@ -107,13 +107,19 @@ export namespace StakingSubmittal {
     reward?: NativeAmount
     /** Finalized: the validators' yield the winning report gave (gains less losses); negative for a loss. */
     yield?: NativeAmount
-    /** Reopened: why. Open: why no resolve can finalize it, so it waits for a new report to reopen it. */
+    /** Reopened: why. Open: why no resolve can finalize it. */
     reopenReason?: StakingReopenReason
     /** Open: the window open at the block read; absent once the resolution window has ended. */
     window?: StakingSubmittalWindow
     /** Open: the first second a resolve can finalize it; absent when none can, or while it has no report. */
     resolvableFrom?: Date
-    /** Open, when no resolve can finalize it ({@link reopenReason}): the first second a new report for its target can reopen it. */
+    /**
+     * Open, when no resolve can finalize it ({@link reopenReason}): the first
+     * second a new report for its target can reopen it. Absent on
+     * YieldOracleV1, which takes no report after the challenge window: there
+     * only a resolve reopens a round, once all its competing reports are
+     * disproved.
+     */
     reopenableFrom?: Date
     /** Open: the first second anyone may expire it (YieldOracleV3). */
     expirableFrom?: Date

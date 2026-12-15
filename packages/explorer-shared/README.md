@@ -383,9 +383,13 @@ network profile rather than a cluster directory.
   YieldOracleV1's `WindowReopened` does not name, so the round takes the target of the one it
   closed. An open round no resolve can finalize (no valid report after the reveal window, or
   more than one after the resolution window) carries its `reopenReason` and `reopenableFrom`
-  instead of `resolvableFrom`. Each report follows its `BondLocked`, `YieldRevealed`, `YieldDisproved` and the
-  `BondSlashed` / `BondUnlocked` that settled its bond; a transaction that settles bonds and is
-  no submit, disprove, reopen or expiry is a resolve call. `LiqEthSubmittal.read` adds the
+  instead of `resolvableFrom`; a round whose last valid report was disproved is reopenable from
+  that disproof. An open YieldOracleV1 round (`LiqEthSubmittal.FirstOracleVersion`) follows that
+  version's own rules: no reveal window, a lone report finalized even when disproved, and never
+  a `reopenableFrom`, since it takes no report after the challenge window. Each report follows
+  its `BondLocked`, `YieldRevealed`, `YieldDisproved` and the `BondSlashed` / `BondUnlocked` that
+  settled its bond; a transaction that settles bonds and is no submit, disprove, reopen or
+  expiry is a resolve call. `LiqEthSubmittal.read` adds the
   blocks' times, each submit, disprove and resolve transaction's sender and call
   (`ChainInspectorEVM.sentCall`: V3's gain and loss sums or V2's yield, the disproved
   validator and V3's claimed balance), the window lengths and bond, and for the open round

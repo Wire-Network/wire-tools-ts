@@ -1150,20 +1150,21 @@ describe("ExplorerRenderer", () => {
         expect(lines.some(line => line.startsWith("  winner"))).toBe(false)
         const over = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: { ...Open.round, window: undefined, pausedSince: undefined, expirableFrom: undefined } })
         expect(over).toContain("  state          open · its resolution window is over · a resolve can finalize it from 2026-12-13 06:44:13 UTC\n")
-        const dead = ExplorerRenderer.submittal(OutputFormat.text, {
-          ...Open,
-          round: {
+        const deadRound = {
             ...Open.round,
             window: undefined,
             resolvableFrom: undefined,
             reopenReason: StakingReopenReason.noValidReport,
-            reopenableFrom: Utc(6, 34, 13),
             pausedSince: undefined,
             expirableFrom: undefined
-          }
-        })
+          },
+          dead = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: { ...deadRound, reopenableFrom: Utc(6, 34, 13) } }),
+          stuck = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: deadRound })
+        expect(stuck).toContain(
+          "  state          open · its resolution window is over · no resolve can finalize it: no report was revealed and left undisproved\n"
+        )
         expect(dead).toContain(
-          "  state          open · its resolution window is over · no resolve can finalize it: no report was revealed and left undisproved by the end of the reveal window · a new report for its target can reopen it from 2026-12-13 06:34:13 UTC\n"
+          "  state          open · its resolution window is over · no resolve can finalize it: no report was revealed and left undisproved · a new report for its target can reopen it from 2026-12-13 06:34:13 UTC\n"
         )
       })
 
@@ -1171,7 +1172,7 @@ describe("ExplorerRenderer", () => {
         const reopened = { ...Finalized, round: { ...Finalized.round, state: StakingSubmittalState.reopened, reopenReason: StakingReopenReason.noValidReport, winner: undefined } },
           expired = { ...Finalized, round: { ...Finalized.round, state: StakingSubmittalState.expired, winner: undefined } }
         expect(ExplorerRenderer.submittal(OutputFormat.text, reopened)).toContain(
-          "  state          reopened · no report was revealed and left undisproved by the end of the reveal window\n"
+          "  state          reopened · no report was revealed and left undisproved\n"
         )
         expect(ExplorerRenderer.submittal(OutputFormat.text, expired)).toContain("  state          expired\n")
         expect(ExplorerRenderer.submittal(OutputFormat.text, { ...Finalized, round: undefined }).split("\n").slice(-1)).toEqual(["  the oracle had no round by then"])

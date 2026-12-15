@@ -9,7 +9,8 @@ import {
   StakingSubmittalState,
   StakingSubmittalWindow,
   type DecodedValue,
-  type LiqEthEvents
+  type LiqEthEvents,
+  type StakingSubmittal
 } from "@wireio/explorer-shared"
 import type { ChainInspectorEVM } from "@wireio/explorer-shared/inspectors/evm"
 import { ChainKind } from "@wireio/opp-typescript-models"
@@ -48,6 +49,14 @@ const Gwei = 1_000_000_000n,
     "function pausedAt() view returns (uint64)",
     "function ROUND_EXPIRY_GRACE() view returns (uint64)",
     "function submissions(uint64,address) view returns (bytes32 yieldRoot, uint256 bond, address proposer, bool revealRequired)"
+  ],
+  /** The oracle's views as YieldOracleV1 has them: no reveal window, no window ends, no pause or expiry, no reveal duty. */
+  FirstOracleAbi = [
+    "function curMeta() view returns (uint64 firstSubmissionTs, uint64 ts, bytes32 beaconRoot, bool finalized, uint64 round)",
+    "function CHALLENGE_WINDOW() view returns (uint64)",
+    "function RESOLUTION_WINDOW() view returns (uint64)",
+    "function SUBMITTER_BOND() view returns (uint256)",
+    "function submissions(uint64,address) view returns (bytes32 yieldRoot, uint256 bond, address proposer, bool revealed, bool disproved)"
   ]
 
 /** A block's time, in seconds. */
@@ -401,14 +410,17 @@ describe("LiqEthSubmittal", () => {
       [hashOf("c2")]: { sender: Challenger, call: { function: "resolveChallenge", arguments: [], accounts: [] } }
     }
 
-    /** A reader over the V3 oracle and a fake node answering blocks and transactions. */
-    function createReader(answer = answers(), missing: string[] = []) {
+    /** A reader over the oracle (V3 unless told otherwise) and a fake node answering blocks and transactions. */
+    function createReader(answer = answers(), missing: string[] = [], oracleAbi = OracleAbi, version = 3) {
       const { inspector, calls } = createFakeInspector(answer),
-        { deployment } = createDeployment({
-          [LiqEthContract.YieldOracle]: OracleAbi,
-          [LiqEthContract.StakingModule]: LiveAbis[LiqEthContract.StakingModule],
-          [LiqEthContract.LiqEthToken]: LiveAbis[LiqEthContract.LiqEthToken]
-        }),
+        { deployment } = createDeployment(
+          {
+            [LiqEthContract.YieldOracle]: oracleAbi,
+            [LiqEthContract.StakingModule]: LiveAbis[LiqEthContract.StakingModule],
+            [LiqEthContract.LiqEthToken]: LiveAbis[LiqEthContract.LiqEthToken]
+          },
+          version
+        ),
         getBlock = jest.fn(async (block: number) => ({ timestamp: Number(secondsOf(block)) })),
         sentCall = jest.fn(async (transaction: string) => {
           if (missing.includes(transaction) || Calls[transaction] == null) throw new Error(`no transaction ${transaction}`)
@@ -416,6 +428,16 @@ describe("LiqEthSubmittal", () => {
         })
       Object.assign(inspector, { provider: { getBlock }, sentCall })
       return { reader: new LiqEthReader(inspector, deployment, 1_000), inspector, calls, getBlock, sentCall }
+    }
+
+    /** A report of target T3 revealed. */
+    function reveal(proposer: string, block: number, transaction: string): LiqEthEvents.Located {
+      return located("YieldRevealed", [["ts", "uint64", T3], ["proposer", "address", proposer]], block, transaction)
+    }
+
+    /** A report of target T3 disproved; only versions since V2 slash its bond with it. */
+    function disprove(submitter: string, block: number, transaction: string): LiqEthEvents.Located {
+      return located("YieldDisproved", [["ts", "uint64", T3], ["submitter", "address", submitter]], block, transaction)
     }
 
     const book = new AddressBook().set(ChainKind.EVM, P1, "op.one").set(ChainKind.EVM, Oracle, "YieldOracle")
@@ -429,6 +451,7 @@ describe("LiqEthSubmittal", () => {
       expect(sentCall.mock.calls.map(([transaction]) => transaction).sort()).toEqual([hashOf("d1"), hashOf("d2"), hashOf("d3")].sort())
       expect(inputs.windowSeconds).toEqual(Windows)
       expect(inputs.bond).toBe(Bond)
+      expect(inputs.open.version).toBe(3)
       expect(inputs.open.expiryGrace).toBe(98_292n)
       expect(inputs.open.revealRequired).toEqual(new Map([[P1.toLowerCase(), false], [P2.toLowerCase(), true]]))
     })
@@ -506,8 +529,6 @@ describe("LiqEthSubmittal", () => {
             await LiqEthSubmittal.read(reader, inspector, events, book, BeaconTime.toDate(seconds), BeaconTime.toDate(seconds))
           ).round
         },
-        reveal = (proposer: string, block: number, transaction: string) =>
-          located("YieldRevealed", [["ts", "uint64", T3], ["proposer", "address", proposer]], block, transaction),
         contested = [...submit(T3, P1, 80, "d1"), ...submit(T3, P2, 81, "d2")],
         revealed = [...contested, reveal(P1, 230, "g1"), reveal(P2, 231, "g2")],
         unrevealed = await roundAt(contested, start + 1_801n),
@@ -517,11 +538,12 @@ describe("LiqEthSubmittal", () => {
           [
             ...submit(T3, P1, 80, "d1"),
             reveal(P1, 230, "g1"),
-            located("YieldDisproved", [["ts", "uint64", T3], ["submitter", "address", P1]], 240, "d3"),
+            disprove(P1, 240, "d3"),
             located("BondSlashed", [["round", "uint64", 1n], ["submitter", "address", P1], ["amount", "uint256", Bond]], 240, "d3")
           ],
           start + 1_950n
-        )
+        ),
+        bothDisproved = await roundAt([...revealed, disprove(P2, 235, "g3"), disprove(P1, 245, "g4")], start + 2_000n)
       expect([unrevealed.reopenReason, unrevealed.reopenableFrom, unrevealed.resolvableFrom]).toEqual([
         StakingReopenReason.noValidReport,
         BeaconTime.toDate(start + 1_801n),
@@ -533,7 +555,13 @@ describe("LiqEthSubmittal", () => {
         undefined
       ])
       expect([undecided.reopenReason, undecided.resolvableFrom]).toEqual([undefined, BeaconTime.toDate(start + 2_401n)])
-      expect([lone.contested, lone.reopenReason, lone.resolvableFrom]).toEqual([false, StakingReopenReason.noValidReport, undefined])
+      expect([lone.contested, lone.reopenReason, lone.reopenableFrom, lone.resolvableFrom]).toEqual([
+        false,
+        StakingReopenReason.noValidReport,
+        timeOf(240),
+        undefined
+      ])
+      expect([bothDisproved.reopenReason, bothDisproved.reopenableFrom]).toEqual([StakingReopenReason.noValidReport, timeOf(245)])
       expect(LiqEthSubmittal.ReopenAfter).toEqual({
         [StakingReopenReason.noValidReport]: StakingSubmittalWindow.reveal,
         [StakingReopenReason.severalValidReports]: StakingSubmittalWindow.resolution
@@ -549,6 +577,83 @@ describe("LiqEthSubmittal", () => {
         { round } = LiqEthSubmittal.build(await LiqEthSubmittal.read(reader, inspector, events, book, timeOf(95), timeOf(95)))
       expect([round.number, round.target, round.slot, round.reports]).toEqual([2n, BeaconTime.toDate(T3), Time.slotAt(BeaconTime.toDate(T3)), []])
       expect([round.resolvableFrom, round.reopenReason]).toEqual([undefined, undefined])
+    })
+
+    describe("a YieldOracleV1 round", () => {
+      const start = secondsOf(80),
+        challengeEnd = start + BigInt(Windows[StakingSubmittalWindow.challenge]),
+        resolutionEnd = challengeEnd + BigInt(Windows[StakingSubmittalWindow.resolution]),
+        lone = submit(T3, P1, 80, "d1"),
+        contested = [...lone, ...submit(T3, P2, 81, "d2")],
+        bothRevealed = [...contested, reveal(P1, 190, "g1"), reveal(P2, 191, "g2")]
+
+      /** The round `events` leave open, as the V1 oracle's view shows it at `seconds`. */
+      async function roundAt(events: LiqEthEvents.Located[], seconds: bigint): Promise<StakingSubmittal.Round> {
+        const { reader, inspector } = createReader(answers(), [], FirstOracleAbi, LiqEthSubmittal.FirstOracleVersion)
+        return LiqEthSubmittal.build(
+          await LiqEthSubmittal.read(reader, inspector, events, book, BeaconTime.toDate(seconds), BeaconTime.toDate(seconds))
+        ).round
+      }
+
+      it("is never reopened by a new report: past its resolution window without exactly one valid report, only the reason is given", async () => {
+        const unrevealed = await roundAt(contested, resolutionEnd + 1n),
+          several = await roundAt(bothRevealed, resolutionEnd + 1n)
+        expect([unrevealed.window, unrevealed.reopenReason, unrevealed.reopenableFrom, unrevealed.resolvableFrom]).toEqual([
+          undefined,
+          StakingReopenReason.noValidReport,
+          undefined,
+          undefined
+        ])
+        expect([several.reopenReason, several.reopenableFrom, several.resolvableFrom]).toEqual([
+          StakingReopenReason.severalValidReports,
+          undefined,
+          undefined
+        ])
+      })
+
+      it("is not dead while its reports can still be revealed or disproved, and is finalized by a resolve with one valid report", async () => {
+        const expected = [undefined, undefined, BeaconTime.toDate(resolutionEnd)],
+          rounds = [
+            await roundAt(contested, challengeEnd + 1n),
+            await roundAt(bothRevealed, resolutionEnd),
+            await roundAt([...bothRevealed, disprove(P2, 200, "g3")], resolutionEnd + 1n)
+          ]
+        rounds.forEach(round => expect([round.reopenReason, round.reopenableFrom, round.resolvableFrom]).toEqual(expected))
+      })
+
+      it("cannot be finalized from the disproof of its last competing report", async () => {
+        const round = await roundAt([...bothRevealed, disprove(P2, 200, "g3"), disprove(P1, 201, "g4")], secondsOf(202))
+        expect([round.reopenReason, round.reopenableFrom, round.resolvableFrom]).toEqual([StakingReopenReason.noValidReport, undefined, undefined])
+      })
+
+      it("with a lone report is finalized after its challenge window, disproved or not", async () => {
+        const expected = [undefined, BeaconTime.toDate(challengeEnd)],
+          unrevealed = await roundAt(lone, resolutionEnd + 1n),
+          disproved = await roundAt([...lone, reveal(P1, 190, "g1"), disprove(P1, 200, "g3")], resolutionEnd + 1n)
+        expect([unrevealed.reopenReason, unrevealed.resolvableFrom]).toEqual(expected)
+        expect([disproved.reopenReason, disproved.resolvableFrom]).toEqual(expected)
+      })
+
+      it("reopened by a resolve is dead once its challenge window passed without a report", async () => {
+        const reopened = [
+            ...contested,
+            located("WindowReopened", [["firstSubmissionTs", "uint64", secondsOf(290)], ["newRound", "uint64", 2n]], 290, "v2")
+          ],
+          end = secondsOf(290) + BigInt(Windows[StakingSubmittalWindow.challenge]),
+          waiting = await roundAt(reopened, end),
+          over = await roundAt(reopened, end + 1n)
+        expect([waiting.number, waiting.reopenReason, waiting.resolvableFrom]).toEqual([2n, undefined, undefined])
+        expect([over.reopenReason, over.reopenableFrom, over.resolvableFrom]).toEqual([StakingReopenReason.noValidReport, undefined, undefined])
+      })
+
+      it("has no reveal window", async () => {
+        const round = await roundAt(contested, challengeEnd + 1n)
+        expect(round.window).toBe(StakingSubmittalWindow.resolution)
+        expect(round.windows.map(window => [window.window, window.from, window.to])).toEqual([
+          [StakingSubmittalWindow.challenge, timeOf(80), BeaconTime.toDate(challengeEnd)],
+          [StakingSubmittalWindow.resolution, BeaconTime.toDate(challengeEnd + 1n), BeaconTime.toDate(resolutionEnd)]
+        ])
+      })
     })
 
     it("builds a finalized round's winner, slash pot and applied yield, and a reopened round's reason", async () => {

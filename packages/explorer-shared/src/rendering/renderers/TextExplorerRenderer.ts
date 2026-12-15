@@ -365,7 +365,7 @@ const SubmittalWindowNames: Record<StakingSubmittalWindow, string> = {
 
 /** Why a round was reopened, as the view says it. */
 const ReopenReasonNames: Record<StakingReopenReason, string> = {
-  [StakingReopenReason.noValidReport]: "no report was revealed and left undisproved by the end of the reveal window",
+  [StakingReopenReason.noValidReport]: "no report was revealed and left undisproved",
   [StakingReopenReason.severalValidReports]: "more than one report was revealed and left undisproved by the end of the resolution window"
 }
 
@@ -1555,10 +1555,10 @@ function submittalStateText(config: RenderConfig, round: StakingSubmittal.Round)
         ...(round.resolvableFrom != null ? [`${Labels.resolvableFrom} ${utcTime(round.resolvableFrom)}`] : []),
         ...(round.reopenReason != null
           ? [
-              paint(config, Styles.failure, `${Labels.cannotResolve}: ${ReopenReasonNames[round.reopenReason]}`),
-              `${Labels.reopenableFrom} ${utcTime(round.reopenableFrom)}`
+              paint(config, Styles.failure, `${Labels.cannotResolve}: ${ReopenReasonNames[round.reopenReason]}`)
             ]
           : []),
+        ...(round.reopenableFrom != null ? [`${Labels.reopenableFrom} ${utcTime(round.reopenableFrom)}`] : []),
         ...(round.expirableFrom != null ? [`${Labels.expirableFrom} ${utcTime(round.expirableFrom)}`] : []),
         ...(round.pausedSince != null ? [paint(config, Styles.failure, `${Labels.oraclePausedSince} ${utcTime(round.pausedSince)}`)] : [])
       ].join(DetailSeparator)
