@@ -821,7 +821,10 @@ What it shows:
   round's winner, the slash pot the winner took and the yield the winning report gave.
 - **An open round**: the window it is in at the block read, the first second a resolve can
   finalize it (after its challenge window, or after its resolution window when a report owes a
-  reveal), the first second anyone may expire it (YieldOracleV3), and a pause.
+  reveal), the first second anyone may expire it (YieldOracleV3), and a pause. When no resolve
+  can finalize it any more — no valid report (revealed and not disproved) once its reveal window
+  is over, or more than one once its resolution window is — it says so, and gives the first
+  second a new report for its target can reopen it instead.
 - **Its windows**: when the challenge, reveal and resolution windows open and close.
 - **Each report**: its submitter and transaction, the root it committed, its sums (YieldOracleV3:
   gain, loss and validators activated; V2: the yield), whether it owed a reveal and when it

@@ -113,6 +113,15 @@ export namespace LiqEthSubmittal {
   export const FirstRound = 1n
   /** How much a reopen raises the round number: a reopen's `newRound` less this is the round it ended. */
   export const ReopenIncrement = 1n
+  /**
+   * The window after which a new report for the target reopens a round no
+   * resolve can finalize, by why: with no valid report once the reveal window
+   * is over, with more than one once the resolution window is.
+   */
+  export const ReopenAfter: Readonly<Record<StakingReopenReason, StakingSubmittalWindow>> = {
+    [StakingReopenReason.noValidReport]: StakingSubmittalWindow.reveal,
+    [StakingReopenReason.severalValidReports]: StakingSubmittalWindow.resolution
+  }
   /** The events that settle a bond. */
   export const SettleEvents: readonly string[] = [BondSlashedEvent, BondUnlockedEvent]
   /** The events of a transaction that is not a resolve call even when it settles a bond (a submit, a disprove, an expiry). */
@@ -249,6 +258,10 @@ export namespace LiqEthSubmittal {
    * played with that number, so every bond settled by round number finds its
    * report.
    *
+   * A reopen keeps its round's target; YieldOracleV1's `WindowReopened` does
+   * not name it, so the reopened round takes the target of the round it
+   * closed, else that of its first report, else `current`'s while it is open.
+   *
    * @param events - The deployment's events, in chain order.
    * @param oracle - The oracle's address.
    * @param current - The oracle's open round at the block read, when known.
@@ -258,10 +271,15 @@ export namespace LiqEthSubmittal {
     const fromOracle = events.filter(event => sameAddress(event.emitter.address, oracle)),
       counted = playFrom(fromOracle, FirstRound),
       { rounds, anchor = currentNumberOf(counted.rounds, current) } = counted,
-      [first] = rounds
-    if (first == null || anchor == null || anchor === first.number) return rounds
-    log.debug(`[explorer] the oracle numbers the first round of its events ${anchor}; counted from ${FirstRound}, they are played again`)
-    return playFrom(fromOracle, anchor).rounds
+      [first] = rounds,
+      renumbered = first == null || anchor == null || anchor === first.number ? rounds : playFrom(fromOracle, anchor).rounds
+    if (renumbered !== rounds) log.debug(`[explorer] the oracle numbers the first round of its events ${anchor}; counted from ${FirstRound}, they were played again`)
+    renumbered
+      .filter(round => round.target == null && round.state === StakingSubmittalState.open && current != null)
+      .forEach(round => {
+        round.target = current.target
+      })
+    return renumbered
   }
 
   /**
@@ -414,7 +432,12 @@ export namespace LiqEthSubmittal {
   /** The number `current` gives the first round, when it is the only round and still open for the same target. */
   function currentNumberOf(rounds: Played[], current: CurrentRound): bigint {
     const [only] = rounds
-    return rounds.length === 1 && only.state === StakingSubmittalState.open && current?.target === only.target && current.number >= FirstRound
+    return rounds.length === 1 &&
+      only.state === StakingSubmittalState.open &&
+      current != null &&
+      only.target != null &&
+      current.target === only.target &&
+      current.number >= FirstRound
       ? current.number
       : undefined
   }
@@ -446,12 +469,14 @@ export namespace LiqEthSubmittal {
         const newRound = uintOf(event, NewRoundMember)
         anchorFirst(playback, newRound - ReopenIncrement)
         if (open != null) close(playback, open, StakingSubmittalState.reopened, event)
-        openRound(playback, newRound, uintOf(event, NewTargetMember), event)
+        openRound(playback, newRound, uintOf(event, NewTargetMember) ?? open?.target, event)
       })
       .with(LiqEthYieldRounds.SubmittedEvent, () => {
-        const round = open ?? openRound(playback, playback.next, uintOf(event, LiqEthYieldRounds.TargetMember), event),
+        const target = uintOf(event, LiqEthYieldRounds.TargetMember),
+          round = open ?? openRound(playback, playback.next, target, event),
           submitter = addressOf(event, LiqEthYieldRounds.ProposerMember),
           locked = transaction.find(candidate => candidate.name === BondLockedEvent && sameAddress(addressOf(candidate, UserMember), submitter))
+        round.target ??= target
         round.reports.push({ submitter, submitted: event, ...(locked != null && { locked }) })
       })
       .with(LiqEthRounds.RevealedEvent, () =>
@@ -628,7 +653,10 @@ export namespace LiqEthSubmittal {
     return match(round.state)
       .with(StakingSubmittalState.finalized, () => ({ ...base, ...finalizedOf(inputs, round) }))
       .with(StakingSubmittalState.reopened, () => ({ ...base, reopenReason: reopenReasonOf(reports) }))
-      .with(StakingSubmittalState.open, () => ({ ...base, ...openOf(inputs, ends, contested || reports.some(report => report.revealOwed === true)) }))
+      .with(StakingSubmittalState.open, () => ({
+        ...base,
+        ...openOf(inputs, ends, contested || reports.some(report => report.revealOwed === true), reports)
+      }))
       .with(StakingSubmittalState.expired, () => base)
       .exhaustive()
   }
@@ -742,18 +770,55 @@ export namespace LiqEthSubmittal {
 
   /** Why a round was reopened: none of its reports was valid, or more than one. */
   function reopenReasonOf(reports: StakingSubmittal.Report[]): StakingReopenReason {
-    const valid = reports.filter(report => report.reveal != null && report.disproof == null).length
+    return validCountOf(reports) === 0 ? StakingReopenReason.noValidReport : StakingReopenReason.severalValidReports
+  }
+
+  /** How many reports are valid: revealed and not disproved. */
+  function validCountOf(reports: StakingSubmittal.Report[]): number {
+    return reports.filter(report => report.reveal != null && report.disproof == null).length
+  }
+
+  /**
+   * Why no resolve can finalize an open round at `seconds`, as the oracle
+   * decides it; `undefined` while one still can. A new report for the target
+   * reopens the round with no valid report once the reveal window is over, or
+   * with more than one once the resolution window is. A resolve finalizes a
+   * round that owes reveals only with exactly one valid report, and an
+   * uncontested lone report while it is not disproved.
+   */
+  function deadReasonOf(
+    ends: Record<StakingSubmittalWindow, bigint>,
+    seconds: bigint,
+    revealOwed: boolean,
+    reports: StakingSubmittal.Report[]
+  ): StakingReopenReason {
+    const valid = validCountOf(reports),
+      reopenable = (seconds > ends[StakingSubmittalWindow.reveal] && valid === 0) || (seconds > ends[StakingSubmittalWindow.resolution] && valid > 1),
+      soloResolvable = !revealOwed && reports.some(report => report.disproof == null)
+    if (!reopenable || soloResolvable) return undefined
     return valid === 0 ? StakingReopenReason.noValidReport : StakingReopenReason.severalValidReports
   }
 
-  /** An open round's window now, when a resolve can finalize it, when it may be expired, and the pause. */
-  function openOf(inputs: Inputs, ends: Record<StakingSubmittalWindow, bigint>, revealOwed: boolean): Partial<StakingSubmittal.Round> {
+  /**
+   * An open round's window now; when a resolve can finalize it, or why none
+   * can and when a new report can reopen it; when it may be expired; and the
+   * pause.
+   */
+  function openOf(
+    inputs: Inputs,
+    ends: Record<StakingSubmittalWindow, bigint>,
+    revealOwed: boolean,
+    reports: StakingSubmittal.Report[]
+  ): Partial<StakingSubmittal.Round> {
     const { open, blockTime } = inputs,
-      window = windowAt(ends, BeaconTime.toSeconds(blockTime)),
+      seconds = BeaconTime.toSeconds(blockTime),
+      window = windowAt(ends, seconds),
+      dead = deadReasonOf(ends, seconds, revealOwed, reports),
       resolvable = (revealOwed ? ends[StakingSubmittalWindow.resolution] : ends[StakingSubmittalWindow.challenge]) + 1n
     return {
       ...(window != null && { window }),
-      resolvableFrom: BeaconTime.toDate(resolvable),
+      ...(dead == null && reports.length > 0 && { resolvableFrom: BeaconTime.toDate(resolvable) }),
+      ...(dead != null && { reopenReason: dead, reopenableFrom: BeaconTime.toDate(ends[ReopenAfter[dead]] + 1n) }),
       ...(open?.expiryGrace != null && {
         expirableFrom: BeaconTime.toDate(ends[StakingSubmittalWindow.resolution] + open.expiryGrace + 1n)
       }),

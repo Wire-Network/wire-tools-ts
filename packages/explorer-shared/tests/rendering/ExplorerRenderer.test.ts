@@ -1150,6 +1150,21 @@ describe("ExplorerRenderer", () => {
         expect(lines.some(line => line.startsWith("  winner"))).toBe(false)
         const over = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: { ...Open.round, window: undefined, pausedSince: undefined, expirableFrom: undefined } })
         expect(over).toContain("  state          open · its resolution window is over · a resolve can finalize it from 2026-12-13 06:44:13 UTC\n")
+        const dead = ExplorerRenderer.submittal(OutputFormat.text, {
+          ...Open,
+          round: {
+            ...Open.round,
+            window: undefined,
+            resolvableFrom: undefined,
+            reopenReason: StakingReopenReason.noValidReport,
+            reopenableFrom: Utc(6, 34, 13),
+            pausedSince: undefined,
+            expirableFrom: undefined
+          }
+        })
+        expect(dead).toContain(
+          "  state          open · its resolution window is over · no resolve can finalize it: no report was revealed and left undisproved by the end of the reveal window · a new report for its target can reopen it from 2026-12-13 06:34:13 UTC\n"
+        )
       })
 
       it("says why a round was reopened, that an expired one expired, and when the oracle had no round", () => {

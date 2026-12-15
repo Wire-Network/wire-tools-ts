@@ -23,7 +23,7 @@ export enum StakingSubmittalWindow {
   resolution = "resolution"
 }
 
-/** Why a round was reopened (identity enum). */
+/** Why a round was reopened, or why an open one can only be reopened (identity enum). */
 export enum StakingReopenReason {
   /** No report was revealed and left undisproved by the end of the reveal window. */
   noValidReport = "noValidReport",
@@ -107,12 +107,14 @@ export namespace StakingSubmittal {
     reward?: NativeAmount
     /** Finalized: the validators' yield the winning report gave (gains less losses); negative for a loss. */
     yield?: NativeAmount
-    /** Reopened: why. */
+    /** Reopened: why. Open: why no resolve can finalize it, so it waits for a new report to reopen it. */
     reopenReason?: StakingReopenReason
     /** Open: the window open at the block read; absent once the resolution window has ended. */
     window?: StakingSubmittalWindow
-    /** Open: the first second a resolve can finalize it. */
+    /** Open: the first second a resolve can finalize it; absent when none can, or while it has no report. */
     resolvableFrom?: Date
+    /** Open, when no resolve can finalize it ({@link reopenReason}): the first second a new report for its target can reopen it. */
+    reopenableFrom?: Date
     /** Open: the first second anyone may expire it (YieldOracleV3). */
     expirableFrom?: Date
     /** Open: when the oracle was paused, while it is (YieldOracleV3 extends the windows by the pause). */

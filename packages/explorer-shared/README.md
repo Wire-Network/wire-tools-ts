@@ -379,7 +379,11 @@ network profile rather than a cluster directory.
   before `at`). The events may begin after the oracle's first round, so the first round they
   hold takes the number the first event naming it gives — a reopen, an expiry, `YieldApplied`,
   `YieldRoundResumed` or a disprove's `BondSlashed`, else `curMeta` while it is the only round
-  and open — and the events are played with it. Each report follows its `BondLocked`, `YieldRevealed`, `YieldDisproved` and the
+  and open — and the events are played with it. A reopen keeps its round's target, which
+  YieldOracleV1's `WindowReopened` does not name, so the round takes the target of the one it
+  closed. An open round no resolve can finalize (no valid report after the reveal window, or
+  more than one after the resolution window) carries its `reopenReason` and `reopenableFrom`
+  instead of `resolvableFrom`. Each report follows its `BondLocked`, `YieldRevealed`, `YieldDisproved` and the
   `BondSlashed` / `BondUnlocked` that settled its bond; a transaction that settles bonds and is
   no submit, disprove, reopen or expiry is a resolve call. `LiqEthSubmittal.read` adds the
   blocks' times, each submit, disprove and resolve transaction's sender and call

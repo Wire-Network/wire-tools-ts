@@ -267,6 +267,19 @@ describe("LiqEthSubmittal", () => {
       expect(playedWith(scenario(), { target: T3, number: 5n })).toEqual([1n, 1n, 2n, 1n])
     })
 
+    it("gives a YieldOracleV1 reopen, which names no target, the target of the round it closed, else its first report's, else the open round's", () => {
+      const v1Reopen = (block: number, transaction: string): LiqEthEvents.Located =>
+          located("WindowReopened", [["firstSubmissionTs", "uint64", secondsOf(block)], ["newRound", "uint64", 2n]], block, transaction),
+        [, closedAfter] = LiqEthSubmittal.play([...submit(T3, P1, 80, "v1"), v1Reopen(90, "v2")], Oracle),
+        [reported] = LiqEthSubmittal.play([v1Reopen(90, "v2"), ...submit(T3, P1, 95, "v3")], Oracle),
+        [waiting] = LiqEthSubmittal.play([v1Reopen(90, "v2")], Oracle, { target: T3, number: 2n }),
+        [unknown] = LiqEthSubmittal.play([v1Reopen(90, "v2")], Oracle)
+      expect([closedAfter.number, closedAfter.target, closedAfter.state]).toEqual([2n, T3, StakingSubmittalState.open])
+      expect([reported.number, reported.target, reported.reports.length]).toEqual([2n, T3, 1])
+      expect(waiting.target).toBe(T3)
+      expect(unknown.target).toBeUndefined()
+    })
+
     it("ignores other contracts' events, and has no round without the oracle's", () => {
       expect(LiqEthSubmittal.play(scenario(), Token)).toEqual([])
       expect(LiqEthSubmittal.play([], Oracle)).toEqual([])
@@ -483,6 +496,59 @@ describe("LiqEthSubmittal", () => {
       expect(view.round.reports[0].revealOwed).toBe(false)
       expect(view.round.resolvableFrom).toEqual(BeaconTime.toDate(secondsOf(80) + 1_201n))
       expect(view.round.pausedSince).toEqual(BeaconTime.toDate(late))
+    })
+
+    it("says why no resolve can finalize an open round, and when a new report for its target can reopen it", async () => {
+      const start = secondsOf(80),
+        roundAt = async (events: LiqEthEvents.Located[], seconds: bigint) => {
+          const { reader, inspector } = createReader()
+          return LiqEthSubmittal.build(
+            await LiqEthSubmittal.read(reader, inspector, events, book, BeaconTime.toDate(seconds), BeaconTime.toDate(seconds))
+          ).round
+        },
+        reveal = (proposer: string, block: number, transaction: string) =>
+          located("YieldRevealed", [["ts", "uint64", T3], ["proposer", "address", proposer]], block, transaction),
+        contested = [...submit(T3, P1, 80, "d1"), ...submit(T3, P2, 81, "d2")],
+        revealed = [...contested, reveal(P1, 230, "g1"), reveal(P2, 231, "g2")],
+        unrevealed = await roundAt(contested, start + 1_801n),
+        several = await roundAt(revealed, start + 2_401n),
+        undecided = await roundAt(revealed, start + 1_801n),
+        lone = await roundAt(
+          [
+            ...submit(T3, P1, 80, "d1"),
+            reveal(P1, 230, "g1"),
+            located("YieldDisproved", [["ts", "uint64", T3], ["submitter", "address", P1]], 240, "d3"),
+            located("BondSlashed", [["round", "uint64", 1n], ["submitter", "address", P1], ["amount", "uint256", Bond]], 240, "d3")
+          ],
+          start + 1_950n
+        )
+      expect([unrevealed.reopenReason, unrevealed.reopenableFrom, unrevealed.resolvableFrom]).toEqual([
+        StakingReopenReason.noValidReport,
+        BeaconTime.toDate(start + 1_801n),
+        undefined
+      ])
+      expect([several.reopenReason, several.reopenableFrom, several.resolvableFrom]).toEqual([
+        StakingReopenReason.severalValidReports,
+        BeaconTime.toDate(start + 2_401n),
+        undefined
+      ])
+      expect([undecided.reopenReason, undecided.resolvableFrom]).toEqual([undefined, BeaconTime.toDate(start + 2_401n)])
+      expect([lone.contested, lone.reopenReason, lone.resolvableFrom]).toEqual([false, StakingReopenReason.noValidReport, undefined])
+      expect(LiqEthSubmittal.ReopenAfter).toEqual({
+        [StakingReopenReason.noValidReport]: StakingSubmittalWindow.reveal,
+        [StakingReopenReason.severalValidReports]: StakingSubmittalWindow.resolution
+      })
+    })
+
+    it("builds a round a YieldOracleV1 reopen opened before any report: its target from the oracle, neither resolvable nor dead yet", async () => {
+      const { reader, inspector } = createReader(answers(2n)),
+        events = [
+          ...submit(T3, P1, 80, "d1"),
+          located("WindowReopened", [["firstSubmissionTs", "uint64", secondsOf(90)], ["newRound", "uint64", 2n]], 90, "v2")
+        ],
+        { round } = LiqEthSubmittal.build(await LiqEthSubmittal.read(reader, inspector, events, book, timeOf(95), timeOf(95)))
+      expect([round.number, round.target, round.slot, round.reports]).toEqual([2n, BeaconTime.toDate(T3), Time.slotAt(BeaconTime.toDate(T3)), []])
+      expect([round.resolvableFrom, round.reopenReason]).toEqual([undefined, undefined])
     })
 
     it("builds a finalized round's winner, slash pot and applied yield, and a reopened round's reason", async () => {

@@ -206,6 +206,8 @@ const Labels = {
   windowWord: "window",
   resolutionOver: "its resolution window is over",
   resolvableFrom: "a resolve can finalize it from",
+  cannotResolve: "no resolve can finalize it",
+  reopenableFrom: "a new report for its target can reopen it from",
   expirableFrom: "anyone may expire it from",
   oraclePausedSince: "the oracle is paused since",
   started: "started",
@@ -1551,6 +1553,12 @@ function submittalStateText(config: RenderConfig, round: StakingSubmittal.Round)
         state,
         round.window != null ? `${Labels.inWindow} ${SubmittalWindowNames[round.window]} ${Labels.windowWord}` : Labels.resolutionOver,
         ...(round.resolvableFrom != null ? [`${Labels.resolvableFrom} ${utcTime(round.resolvableFrom)}`] : []),
+        ...(round.reopenReason != null
+          ? [
+              paint(config, Styles.failure, `${Labels.cannotResolve}: ${ReopenReasonNames[round.reopenReason]}`),
+              `${Labels.reopenableFrom} ${utcTime(round.reopenableFrom)}`
+            ]
+          : []),
         ...(round.expirableFrom != null ? [`${Labels.expirableFrom} ${utcTime(round.expirableFrom)}`] : []),
         ...(round.pausedSince != null ? [paint(config, Styles.failure, `${Labels.oraclePausedSince} ${utcTime(round.pausedSince)}`)] : [])
       ].join(DetailSeparator)
