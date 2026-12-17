@@ -300,14 +300,6 @@ export class SyndicationPluginUnderwritingScenario extends SyndicationScenario {
         Constants.EthereumUser,
         HarnessConstants.DEV_K1_PUBLIC_KEY
       ),
-      Steps.account.planRamGrant(
-        Actor.Sysio,
-        "allocate-ethereum-user-ram",
-        "allocate the fixture account RAM for its own payout row",
-        SyndicationScenario.WriteOptions,
-        Constants.EthereumUser,
-        Constants.EthereumUserRamBytes
-      ),
       EthereumFundingTool.planCreateWallet(
         Actor.User,
         "create-ethereum-wallet",

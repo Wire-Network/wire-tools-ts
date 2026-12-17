@@ -24,7 +24,6 @@ export namespace SyndicationPluginUnderwritingScenarioConstants {
   export const EthereumWalletName = "plugin-underwriting-ethereum-user"
   /** WIRE destination owned by the independent Ethereum syndicator. */
   export const EthereumUser = "synd.ethuser"
-  export const EthereumUserRamBytes = 1024
   export const EthereumAlias = "ethnodealias"
   /** The syndicated amount in native liqETH precision (`BatchOperatorUnderwritingSteps.ethereumNativeAmount`). */
   export const EthereumNativeAmount =
