@@ -107,7 +107,7 @@ CONVERT_OUTPUT=$(run-clio convert k1_public_key "${PUBLIC_KEY}")
 create_account() {
    local name="$1"
    echo "Creating account ${name}.."
-   run-clio system newaccount sysio "$name" "$PUBLIC_KEY" "$PUBLIC_KEY" -p sysio@active
+   run-clio create account sysio "$name" "$PUBLIC_KEY" "$PUBLIC_KEY" -p sysio@active
 }
 
 create_account_if_not_exists() {
