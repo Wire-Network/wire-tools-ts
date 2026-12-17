@@ -36,7 +36,6 @@ export class ClusterConfigGenesisRenderer implements Renderer {
           max_transaction_cpu_usage: Constants.MAX_TRANSACTION_CPU_USAGE,
           min_transaction_cpu_usage: 100,
           max_transaction_lifetime: 3_600,
-          max_transaction_delay: 3_888_000,
           max_inline_action_size: 524_287,
           max_inline_action_depth: 10,
           max_authority_depth: Constants.MAX_AUTHORITY_DEPTH,

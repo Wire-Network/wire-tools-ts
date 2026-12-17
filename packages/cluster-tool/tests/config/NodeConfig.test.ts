@@ -853,7 +853,6 @@ describe("NodeConfig", () => {
         "max_transaction_cpu_usage",
         "min_transaction_cpu_usage",
         "max_transaction_lifetime",
-        "max_transaction_delay",
         "max_inline_action_size",
         "max_inline_action_depth",
         "max_authority_depth",
