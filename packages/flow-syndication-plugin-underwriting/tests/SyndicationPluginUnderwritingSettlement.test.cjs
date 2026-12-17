@@ -97,10 +97,9 @@ test("after setup the flow pushes no underwriter action and provisions no bonder
     after = all.slice(configured + 1),
     writes = after.map(step => step.input?.kind).filter(kind => kind != null)
   Assert.ok(configured > 0)
-  // The only writes after setup are the users' own: three syndications and one createlink,
-  // the Ethereum user's account, wallet, funding, link, deposit, approval and syndication,
-  // then the shared restoration of the pair rules. The typed parked-credit verifies are the
-  // only other Steps with an input, and they read only.
+  // The users create accounts and links, register the node alias and exercise
+  // syndication and payout. Only the daemons underwrite. The final step restores
+  // the pair rules and the typed parked-credit checks are reads.
   Assert.deepEqual(
     writes.filter(kind => kind !== ParkedCreditKind),
     [
@@ -109,12 +108,19 @@ test("after setup the flow pushes no underwriter action and provisions no bonder
       "SolanaLiqSyndicationTool.SyndInput",
       "SyndicationUserSteps.LinkSolanaKeyInput",
       "AccountSteps.CreateKeyedInput",
+      "AccountSteps.RamGrantInput",
       "EthereumFundingTool.CreateWalletInput",
       "EthereumFundingTool.SetBalanceInput",
       "SyndicationUserSteps.LinkEthereumKeyInput",
+      "NodeOwnerRegistrationSteps.RegisterNodeOwnerInput",
       "EthereumSyndicationTool.DepositLiqEthInput",
       "EthereumSyndicationTool.ApproveLiqEthInput",
       "EthereumSyndicationTool.SyndicateInput",
+      "EthereumFundingTool.CreateWalletInput",
+      "EthereumPayout",
+      "EthereumPayout",
+      "EthereumPayout",
+      "EthereumPayout",
       "SyndicationScenario.RestoreConfigInput"
     ]
   )
@@ -428,15 +434,27 @@ function mockCustody({ state, attestations, pool, decoded }) {
   )
 }
 
-for (const fault of ["none", "envelope-yield", "pool", "covered", "syndicated", "unpersisted-user"]) {
+for (const fault of [
+  "none",
+  "envelope-yield",
+  "pool",
+  "covered",
+  "syndicated",
+  "unpersisted-user"
+]) {
   test(`first custody equals the newest total_syndicated: ${fault}`, async () => {
     const { ctx, all } = planned(),
       total = 410_000_000_000n + Constants.Plan.amount,
       // A whole increment of yield in the envelope raises the coverage by one increment.
-      envelopeYield = fault === "envelope-yield" ? SyndicationScenario.Increment : 0n
+      envelopeYield =
+        fault === "envelope-yield" ? SyndicationScenario.Increment : 0n
     ctx.outputs.set(Constants.Plan.firstEpoch, 4)
     ctx.outputs.set(Constants.Plan.firstRequest, 1)
-    mockEnvelope(4, Constants.Plan.amount + (fault === "syndicated" ? 1n : 0n), envelopeYield)
+    mockEnvelope(
+      4,
+      Constants.Plan.amount + (fault === "syndicated" ? 1n : 0n),
+      envelopeYield
+    )
     mock.method(WireSyndicationTool, "readRequest", async () => ({
       covered: (
         SyndicationScenario.coveredOf(Constants.Plan.amount + envelopeYield) -
@@ -462,12 +480,20 @@ for (const fault of ["none", "envelope-yield", "pool", "covered", "syndicated", 
     })
     const run = runner(ctx, all, "first-covered-custody")
     if (fault === "none" || fault === "envelope-yield") await run()
-    else if (fault === "syndicated") await Assert.rejects(run, /envelope syndicates/)
+    else if (fault === "syndicated")
+      await Assert.rejects(run, /envelope syndicates/)
     else await Assert.rejects(run)
   })
 }
 
-for (const fault of ["none", "no-yield", "envelope-yield", "uncovered-yield", "attested", "pool"]) {
+for (const fault of [
+  "none",
+  "no-yield",
+  "envelope-yield",
+  "uncovered-yield",
+  "attested",
+  "pool"
+]) {
   test(`second custody is exact across a LIQ_YIELD claim: ${fault}`, async () => {
     const { ctx, all } = planned(),
       firstTotal = 410_000_000_000n + Constants.Plan.amount,
@@ -506,13 +532,15 @@ for (const fault of ["none", "no-yield", "envelope-yield", "uncovered-yield", "a
       ]
     // The relay's paced crank can put a 1-lamport LIQ_YIELD into the second syndication's open
     // envelope: sysio.synd covers it too, one increment more for a whole-increment syndication.
-    const envelopeYield = fault === "envelope-yield" || fault === "uncovered-yield" ? 1n : 0n
+    const envelopeYield =
+      fault === "envelope-yield" || fault === "uncovered-yield" ? 1n : 0n
     ctx.outputs.set(Constants.Plan.secondEpoch, 6)
     ctx.outputs.set(Constants.Plan.secondRequest, 2)
     mockEnvelope(6, Constants.Plan.laterAmount, envelopeYield)
     mock.method(WireSyndicationTool, "readRequest", async () => ({
       covered: SyndicationScenario.coveredOf(
-        Constants.Plan.laterAmount + (fault === "uncovered-yield" ? 0n : envelopeYield)
+        Constants.Plan.laterAmount +
+          (fault === "uncovered-yield" ? 0n : envelopeYield)
       ).toString()
     }))
     mockCustody({
@@ -528,7 +556,8 @@ for (const fault of ["none", "no-yield", "envelope-yield", "uncovered-yield", "a
       ]
     })
     const run = runner(ctx, all, "second-covered-custody")
-    if (fault === "none" || fault === "no-yield" || fault === "envelope-yield") await run()
+    if (fault === "none" || fault === "no-yield" || fault === "envelope-yield")
+      await run()
     else if (fault === "uncovered-yield")
       await Assert.rejects(run, {
         actual: Constants.Plan.laterAmount,
@@ -565,9 +594,20 @@ test("custody waits for an unreported claim and its persisted LIQ_YIELD", async 
   mock.method(SolanaLiqSyndicationTool, "readPoolBalance", async () => 11n)
   // The custody attestations travel Solana -> depot: the relays report the outpost's backlog to
   // the depot, so the wait adds no traffic while one is missing.
-  const epochStates = mock.method(Steps.contracts.sysio.epoch, "readEpochStates", async () => ({})),
-    push = mock.method(Steps.contracts.sysio.epoch, "runNotetraffic", async () => undefined)
-  const observation = await BatchOperatorUnderwritingSteps.readSettledCustody(ctx, "t")
+  const epochStates = mock.method(
+      Steps.contracts.sysio.epoch,
+      "readEpochStates",
+      async () => ({})
+    ),
+    push = mock.method(
+      Steps.contracts.sysio.epoch,
+      "runNotetraffic",
+      async () => undefined
+    )
+  const observation = await BatchOperatorUnderwritingSteps.readSettledCustody(
+    ctx,
+    "t"
+  )
   Assert.equal(observation.pool, 11n)
   Assert.equal(observation.attestations.at(-1).sequence, 5n)
   Assert.ok(persisted >= 2)
@@ -822,7 +862,8 @@ for (const [credit, fault] of [
   [plannedEthereumCredit, "none"],
   [roundedEthereumCredit, "none"],
   [roundedEthereumCredit, "over-credit"],
-  [plannedEthereumCredit, "capital"]
+  [plannedEthereumCredit, "capital"],
+  [plannedEthereumCredit, "alias"]
 ]) {
   test(`Ethereum settlement with ${credit} credited units waits on the holder's balance: ${fault}`, async () => {
     const { ctx, all } = planned(),
@@ -842,8 +883,12 @@ for (const [credit, fault] of [
         ? holderReads++ === 0
           ? 0n
           : credit + (fault === "over-credit" ? 1n : 0n)
-        : capital -
-          (fault === "capital" && account === operatorAccount(2) ? 1n : 0n)
+        : account === Constants.EthereumAlias
+          ? fault === "alias"
+            ? 1n
+            : 0n
+          : capital -
+            (fault === "capital" && account === operatorAccount(2) ? 1n : 0n)
     )
     const envelope = mock.method(
       WireSyndicationTool,
@@ -870,7 +915,9 @@ for (const [credit, fault] of [
         run,
         fault === "over-credit"
           ? /exactly its LIQETH principal/
-          : /operator LIQETH underwriting capital/
+          : fault === "alias"
+            ? /syndication must not credit the node alias/
+            : /operator LIQETH underwriting capital/
       )
     Assert.ok(holderReads >= 2, "the step must poll the holder's balance")
     Assert.equal(envelope.mock.callCount(), 0)

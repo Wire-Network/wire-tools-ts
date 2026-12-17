@@ -1,17 +1,18 @@
 import Assert from "node:assert"
 import {
+  contracts,
   getCompressedPublicKey,
   KeyType,
   PublicKey,
   SysioContracts
 } from "@wireio/sdk-core"
 import {
+  BarNodeCommitStatus,
   ClusterBuildPhase,
   EthereumFundingTool,
   FlowScenario,
   matchesProtoEnum,
   NodeOwnerRegStatus,
-  NodeOwnerRejectReason,
   NodeOwnerTier,
   pollUntil,
   ProtocolTiming,
@@ -26,7 +27,8 @@ import {
 } from "@wireio/cluster-tool"
 import { NodeOwnerNftScenarioConstants as Constants } from "./NodeOwnerNftScenarioConstants.js"
 
-const { SysioAuthexChainkind, SysioContractName } = SysioContracts
+const { SysioAuthexChainkind, SysioContractName, SysioRoaRejectReason } =
+  SysioContracts
 const { Actor } = Report
 const {
   commit: CommitSteps,
@@ -38,7 +40,7 @@ const {
 async function assertRejectedAudit(
   ctx: ClusterBuildContext,
   account: string,
-  reason: NodeOwnerRejectReason
+  reason: SysioContracts.SysioRoaRejectReason
 ): Promise<void> {
   const audit = await WireNodeOwnerTool.readNodeOwnerReg(ctx.wire, account)
   Assert.strictEqual(
@@ -46,10 +48,9 @@ async function assertRejectedAudit(
     NodeOwnerRegStatus.Rejected,
     `audit status must be REJECTED for ${account}`
   )
-  Assert.strictEqual(
-    Number(audit?.reason),
-    reason,
-    `audit reason must be ${NodeOwnerRejectReason[reason]} for ${account}`
+  Assert.ok(
+    matchesProtoEnum(audit?.reason, SysioRoaRejectReason, reason),
+    `audit reason must be ${SysioRoaRejectReason[reason]} for ${account}, got ${audit?.reason}`
   )
 }
 
@@ -57,7 +58,7 @@ async function assertRejectedAudit(
 async function assertRejectedWithoutRow(
   ctx: ClusterBuildContext,
   account: string,
-  reason: NodeOwnerRejectReason
+  reason: SysioContracts.SysioRoaRejectReason
 ): Promise<void> {
   Assert.ok(
     (await WireNodeOwnerTool.readNodeOwner(ctx.wire, account)) == null,
@@ -125,7 +126,11 @@ async function verifyExistingAccountRejected(
   linkedWalletName: string,
   rejectedWalletName: string
 ): Promise<void> {
-  await assertRejectedWithoutRow(ctx, account, NodeOwnerRejectReason.AccountExists)
+  await assertRejectedWithoutRow(
+    ctx,
+    account,
+    SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_ACCOUNT_EXISTS
+  )
   await assertPreservedEthereumLink(
     ctx,
     account,
@@ -134,10 +139,12 @@ async function verifyExistingAccountRejected(
   )
 }
 
-async function verifyDuplicateRejected(ctx: ClusterBuildContext): Promise<void> {
+async function verifyDuplicateRejected(
+  ctx: ClusterBuildContext
+): Promise<void> {
   const account = Constants.DuplicateAccount,
     registration = await WireNodeOwnerTool.readNodeOwner(ctx.wire, account)
-  await assertRejectedAudit(ctx, account, NodeOwnerRejectReason.Duplicate)
+  await assertRejectedAudit(ctx, account, SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_DUPLICATE)
   Assert.strictEqual(
     Number(registration?.tier),
     NodeOwnerTier.T1,
@@ -185,7 +192,10 @@ async function assertNodeOwnerRegistrationAborts(
 async function verifyHappyPathConfirmed(
   ctx: ClusterBuildContext
 ): Promise<void> {
-  const registration = await WireNodeOwnerTool.readNodeOwner(ctx.wire, Constants.HappyPathAccount)
+  const registration = await WireNodeOwnerTool.readNodeOwner(
+    ctx.wire,
+    Constants.HappyPathAccount
+  )
   Assert.ok(
     registration != null,
     `missing nodeowners row for ${Constants.HappyPathAccount}`
@@ -195,7 +205,10 @@ async function verifyHappyPathConfirmed(
     NodeOwnerTier.T1,
     "registered tier must be T1"
   )
-  const audit = await WireNodeOwnerTool.readNodeOwnerReg(ctx.wire, Constants.HappyPathAccount)
+  const audit = await WireNodeOwnerTool.readNodeOwnerReg(
+    ctx.wire,
+    Constants.HappyPathAccount
+  )
   Assert.strictEqual(
     Number(audit?.status),
     NodeOwnerRegStatus.Confirmed,
@@ -222,21 +235,145 @@ export async function verifyCommitPathConfirmed(
   await pollUntil(
     `nodeowners row for ${Constants.CommitPathAccount} via OPP`,
     async () =>
-      (await WireNodeOwnerTool.readNodeOwner(ctx.wire, Constants.CommitPathAccount)) != null,
+      (await WireNodeOwnerTool.readNodeOwner(
+        ctx.wire,
+        Constants.CommitPathAccount
+      )) != null,
     Constants.CommitPathDeadlineMs,
     Constants.CommitPathPollIntervalMs
   )
-  const registration = await WireNodeOwnerTool.readNodeOwner(ctx.wire, Constants.CommitPathAccount)
+  const registration = await WireNodeOwnerTool.readNodeOwner(
+    ctx.wire,
+    Constants.CommitPathAccount
+  )
   Assert.strictEqual(
     Number(registration.tier),
     NodeOwnerTier.T1,
     "commit-path registered tier must be T1"
   )
-  const audit = await WireNodeOwnerTool.readNodeOwnerReg(ctx.wire, Constants.CommitPathAccount)
+  const audit = await WireNodeOwnerTool.readNodeOwnerReg(
+    ctx.wire,
+    Constants.CommitPathAccount
+  )
   Assert.strictEqual(
     Number(audit?.status),
     NodeOwnerRegStatus.Confirmed,
     "commit-path audit status must be CONFIRMED"
+  )
+}
+
+const trackedSecond = "sharednode"
+const trackedRejected = Constants.ExistingAccount
+const secondRejected = Constants.WrongKeyAccount
+const additionalTierThree = ["sharedthird", "sharedlast"] as const
+const trackedFirstTierAlias = "sharea"
+const trackedSecondTier = ["sharedsecond", "sharedseat"] as const
+
+async function verifyTrackedOutcomes(ctx: ClusterBuildContext): Promise<void> {
+  const bar = CommitSteps.resolveBar(ctx)
+  const cases = [
+    [Constants.CommitPathAccount, BarNodeCommitStatus.Accepted],
+    [trackedSecond, BarNodeCommitStatus.Accepted],
+    [trackedFirstTierAlias, BarNodeCommitStatus.Accepted],
+    ...trackedSecondTier.map(
+      account => [account, BarNodeCommitStatus.Accepted] as const
+    ),
+    [trackedRejected, BarNodeCommitStatus.Rejected],
+    [secondRejected, BarNodeCommitStatus.Rejected],
+    ...additionalTierThree.map(
+      account => [account, BarNodeCommitStatus.Accepted] as const
+    )
+  ] as const
+  await pollUntil(
+    "Ethereum records a terminal result for each node commitment",
+    async () =>
+      (
+        await Promise.all(
+          cases.map(async ([account, status]) => {
+            const commit = await bar.nodeCommits(
+              ctx.outputs.assert(CommitSteps.commitIdKey(account))
+            )
+            return Number(commit.status) === status
+          })
+        )
+      ).every(Boolean),
+    2 * Constants.CommitPathDeadlineMs,
+    Constants.CommitPathPollIntervalMs
+  )
+  const second = await WireNodeOwnerTool.readNodeOwner(ctx.wire, trackedSecond)
+  Assert.strictEqual(Number(second?.tier), NodeOwnerTier.T3)
+  Assert.ok(!(await WireNodeOwnerTool.readNodeOwner(ctx.wire, trackedRejected)))
+  Assert.ok(!(await WireNodeOwnerTool.readNodeOwner(ctx.wire, secondRejected)))
+  const auth = new contracts.sysio.authex.AuthexClient({ client: ctx.wire.api })
+  const address = ctx.ethereum.wallet.address
+  Assert.strictEqual(
+    await auth.getEthereumFundingAccount(address),
+    Constants.CommitPathAccount
+  )
+  const linked = (await auth.getLinksByEthereumAddress(address)).map(
+    row => row.username
+  )
+  const expected = [
+    Constants.CommitPathAccount,
+    trackedSecond,
+    trackedFirstTierAlias,
+    ...trackedSecondTier,
+    ...additionalTierThree
+  ]
+  Assert.deepStrictEqual(linked.sort(), expected.sort())
+  Assert.strictEqual(
+    Number(
+      (await WireNodeOwnerTool.readNodeOwner(ctx.wire, trackedFirstTierAlias))
+        ?.tier
+    ),
+    NodeOwnerTier.T1
+  )
+  for (const account of trackedSecondTier) {
+    Assert.strictEqual(
+      Number((await WireNodeOwnerTool.readNodeOwner(ctx.wire, account))?.tier),
+      NodeOwnerTier.T2
+    )
+  }
+  for (const account of [
+    Constants.CommitPathAccount,
+    trackedFirstTierAlias,
+    ...trackedSecondTier,
+    ...additionalTierThree
+  ]) {
+    const data = await ctx.wire.api.v1.chain.get_account(account)
+    const permission = data.permissions.find(
+      row => row.perm_name.toString() === "active"
+    )
+    Assert.deepStrictEqual(
+      permission?.required_auth.keys.map(row => row.key.toString()),
+      [PublicKey.from(Constants.DEV_K1_PUBLIC_KEY).toString()]
+    )
+  }
+  for (const account of [trackedRejected, secondRejected]) {
+    await assertRejectedAudit(ctx, account, SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_ACCOUNT_EXISTS)
+  }
+}
+
+async function verifyTrackedRefund(ctx: ClusterBuildContext): Promise<void> {
+  const bar = CommitSteps.resolveBar(ctx)
+  const commit = await bar.nodeCommits(
+    ctx.outputs.assert(CommitSteps.commitIdKey(trackedRejected))
+  )
+  Assert.strictEqual(Number(commit.status), BarNodeCommitStatus.Refunded)
+  Assert.strictEqual(
+    Number(
+      (
+        await bar.nodeCommits(
+          ctx.outputs.assert(CommitSteps.commitIdKey(secondRejected))
+        )
+      ).status
+    ),
+    BarNodeCommitStatus.Rejected
+  )
+  const tokens = MintSteps.resolveMockWireNodes(ctx)
+  Assert.strictEqual(
+    await tokens.balanceOf(ctx.ethereum.wallet.address, NodeOwnerTier.T3),
+    1n
   )
 }
 
@@ -441,7 +578,7 @@ export class NodeOwnerNftScenario extends FlowScenario {
           assertRejectedWithoutRow(
             ctx,
             Constants.NameInvalidAccount,
-            NodeOwnerRejectReason.NameInvalid
+            SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_NAME_INVALID
           ),
         stepOptions
       )
@@ -668,8 +805,9 @@ export class NodeOwnerNftScenario extends FlowScenario {
     ClusterBuildPhase.create(
       cluster,
       "CommitNodePath",
-      "BAR.commitNode emits the full NodeOwnerRegistration via OPP → nodeowners row + CONFIRMED audit"
+      "A shared wallet registers distinct nodes and refunds only the rejected commitment"
     ).push(
+      CommitSteps.planEnableTrackedCommits(Actor.EthereumOutpost, stepOptions),
       MintSteps.planMint(
         Actor.User,
         "mint-commit-path",
@@ -693,12 +831,120 @@ export class NodeOwnerNftScenario extends FlowScenario {
         Constants.CommitPathAccount,
         Constants.DEV_K1_PUBLIC_KEY
       ),
+      MintSteps.planMint(
+        Actor.User,
+        "mint-shared-tier-three",
+        "Mint five Tier 3 NFTs",
+        stepOptions,
+        NodeOwnerTier.T3,
+        5
+      ),
+      CommitSteps.planCommitNode(
+        Actor.User,
+        "commit-shared-tier-three",
+        "Register a second node with the same Ethereum depositor",
+        stepOptions,
+        NodeOwnerTier.T3,
+        trackedSecond,
+        Constants.OtherWireKey
+      ),
+      CommitSteps.planCommitNode(
+        Actor.User,
+        "commit-existing-wire-account",
+        "Submit a separate commitment naming an existing WIRE account",
+        stepOptions,
+        NodeOwnerTier.T3,
+        trackedRejected,
+        Constants.DEV_K1_PUBLIC_KEY
+      ),
+      ...additionalTierThree.map((account, index) =>
+        CommitSteps.planCommitNode(
+          Actor.User,
+          `commit-more-tier-three-${index + 1}`,
+          "Register another Tier 3 node from the same depositor",
+          stepOptions,
+          NodeOwnerTier.T3,
+          account,
+          Constants.DEV_K1_PUBLIC_KEY
+        )
+      ),
+      CommitSteps.planCommitNode(
+        Actor.User,
+        "commit-second-existing-wire-account",
+        "Reject another commitment naming an existing WIRE account",
+        stepOptions,
+        NodeOwnerTier.T3,
+        secondRejected,
+        Constants.DEV_K1_PUBLIC_KEY
+      ),
+      MintSteps.planMint(
+        Actor.User,
+        "mint-shared-tier-one",
+        "Mint one more Tier 1 NFT",
+        stepOptions,
+        NodeOwnerTier.T1,
+        1
+      ),
+      CommitSteps.planCommitNode(
+        Actor.User,
+        "commit-shared-tier-one",
+        "Register another Tier 1 node from the same depositor",
+        stepOptions,
+        NodeOwnerTier.T1,
+        trackedFirstTierAlias,
+        Constants.DEV_K1_PUBLIC_KEY
+      ),
+      MintSteps.planMint(
+        Actor.User,
+        "mint-shared-tier-two",
+        "Mint two Tier 2 NFTs",
+        stepOptions,
+        NodeOwnerTier.T2,
+        2
+      ),
+      ...trackedSecondTier.map((account, index) =>
+        CommitSteps.planCommitNode(
+          Actor.User,
+          `commit-shared-tier-two-${index + 1}`,
+          "Register a Tier 2 node from the same depositor",
+          stepOptions,
+          NodeOwnerTier.T2,
+          account,
+          Constants.DEV_K1_PUBLIC_KEY
+        )
+      ),
       verifyStep(
         Actor.Sysio,
         "confirmed-commit-path",
         "nodeowners row lands via the OPP hop; audit status CONFIRMED",
         verifyCommitPathConfirmed,
-        { timeoutMs: Constants.CommitPathDeadlineMs + ProtocolTiming.PollDeadlineBufferMs }
+        {
+          timeoutMs:
+            Constants.CommitPathDeadlineMs + ProtocolTiming.PollDeadlineBufferMs
+        }
+      ),
+      verifyStep(
+        Actor.EthereumOutpost,
+        "tracked-outcomes",
+        "Each accepted commit and the rejected commit settle on BAR, with one funding account",
+        verifyTrackedOutcomes,
+        {
+          timeoutMs:
+            2 * Constants.CommitPathDeadlineMs +
+            ProtocolTiming.PollDeadlineBufferMs
+        }
+      ),
+      CommitSteps.planRefundTrackedCommit(
+        Actor.User,
+        stepOptions,
+        trackedRejected
+      ),
+      verifyStep(
+        Actor.EthereumOutpost,
+        "tracked-refund",
+        "Only the rejected NFT returns to the depositor",
+        verifyTrackedRefund,
+        stepOptions
       )
     )
   }

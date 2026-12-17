@@ -47,21 +47,6 @@ export enum NodeOwnerRegStatus {
   Rejected = 1
 }
 
-/** nodeownerreg.reject_reason values (mirror sysio.roa.hpp); meaningful only when REJECTED. */
-export enum NodeOwnerRejectReason {
-  None = 0,
-  NameInvalid = 1,
-  /** Historical audit value. Fresh claims create the account inside nodeownreg. */
-  OwnerNotAccount = 2,
-  /** Historical audit value. Existing names reject regardless of the submitted key. */
-  AccountKeyMismatch = 3,
-  Duplicate = 4,
-  LinkKeyMismatch = 5,
-  TierCapReached = 6,
-  /** Target existed before the claim; only new accounts may register. */
-  AccountExists = 7
-}
-
 /** Minimal `ethers` surface of `MockWireNodes.sol`. */
 export interface MockWireNodesContract extends ethers.BaseContract {
   mint: (
@@ -143,7 +128,23 @@ export async function approveNodeEscrow(
 }
 
 /** Minimal `ethers` surface of `BAR.sol` for the node-owner commit path. */
+export enum BarNodeCommitStatus {
+  Pending = 1,
+  Accepted,
+  Rejected,
+  Refunded
+}
+
+export interface BarNodeCommitView {
+  readonly status: bigint
+}
+
 export interface BarContract extends ethers.BaseContract {
+  nodeCommits: (id: string) => Promise<BarNodeCommitView>
+  refundNodeCommit: (
+    id: string,
+    overrides?: ethers.Overrides
+  ) => Promise<ethers.ContractTransactionResponse>
   commitNode: (
     tokenId: bigint | number,
     wireAccountName: string,
