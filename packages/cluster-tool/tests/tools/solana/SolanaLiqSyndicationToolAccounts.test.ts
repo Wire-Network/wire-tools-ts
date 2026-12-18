@@ -425,7 +425,7 @@ describe("SolanaLiqSyndicationTool instruction account maps", () => {
     expect(instruction.keys.slice(declared)).toEqual(manifest)
   })
 
-  it("the payment manifest is the playbook's fourteen accounts, none signing", () => {
+  it("the payment manifest includes the holder preference and requires no signatures", () => {
     const manifest = SolanaLiqSyndicationTool.payPendingDesyndicationManifest(userPdas)
     expect(manifest.map(({ pubkey }) => pubkey.toBase58())).toEqual(
       [
@@ -442,11 +442,15 @@ describe("SolanaLiqSyndicationTool instruction account maps", () => {
         TOKEN_2022_PROGRAM_ID,
         userPdas.extraAccountMetaList,
         userPdas.transferHookProgram,
-        userPdas.liqsolCoreProgram
+        userPdas.liqsolCoreProgram,
+        PublicKey.findProgramAddressSync(
+          [Buffer.from("liq_payout_destination"), userPdas.user.toBuffer(), userPdas.liqsolMint.toBuffer()],
+          userPdas.liqsolCoreProgram
+        )[0]
       ].map(key => key.toBase58())
     )
     expect(manifest.map(({ isWritable }) => isWritable)).toEqual([
-      true, true, false, true, true, true, true, false, true, false, false, false, false, false
+      true, true, false, true, true, true, true, false, true, false, false, false, false, false, false
     ])
     expect(manifest.every(({ isSigner }) => !isSigner)).toBe(true)
   })

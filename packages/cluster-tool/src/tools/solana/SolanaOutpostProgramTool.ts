@@ -49,19 +49,18 @@ export namespace SolanaOutpostProgramTool {
     /** The Token-2022 transfer hook the liqSOL mint delegates every transfer to. */
     transferHook: "transfer_hook",
     /** Validator leaderboard the liqsol staking surface reads + cranks. */
-    validatorLeaderboard: "validator_leaderboard"
+    validatorLeaderboard: "validator_leaderboard",
+    /** Settles the order-authorized liqSOL returns. */
+    liqSwap: "liq_swap"
   } as const
 
   /** One wire-solana Anchor program's crate name (see {@link AnchorProgram}). */
   export type AnchorProgram = (typeof AnchorProgram)[keyof typeof AnchorProgram]
 
   /**
-   * Every {@link AnchorProgram} the cluster's validator loads at genesis. All
-   * four are required: `liqsol_core` alone gives an OPP outpost with NO liqsol
-   * surface, so the `init-*` scripts that stand up the mint, the transfer hook,
-   * the distribution/stake state and the leaderboard have nothing to
-   * initialize against and every real `synd` / `report_liq_yield` path is
-   * unreachable.
+   * Every {@link AnchorProgram} the cluster's validator loads at genesis.
+   * The staking programs provide the liqSOL mint, transfer hook and leaderboard.
+   * The liq-swap program settles order-authorized payouts from that mint.
    */
   export const GenesisAnchorPrograms: ReadonlyArray<AnchorProgram> =
     Object.values(AnchorProgram)
