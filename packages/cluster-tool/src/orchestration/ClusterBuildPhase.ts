@@ -1,3 +1,5 @@
+import { existsSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { performance } from "node:perf_hooks"
 import Bluebird from "bluebird"
 import { match } from "ts-pattern"
@@ -120,6 +122,17 @@ export class ClusterBuildPhase<
     // the whole top-level child returns, so this flat list is the only narrative
     // a run killed mid-group leaves behind (see `ClusterBuildContext.completedPhases`).
     this.context.completedPhases.push(phase)
+    const clusterPath = this.context.config?.clusterPath
+    if (this.context.trackBootstrapProgress && !controller.signal.aborted &&
+        clusterPath && existsSync(join(clusterPath, "cluster-config.json"))) {
+      const destination = join(clusterPath, "bootstrap-progress.json")
+      const temporary = destination + ".tmp"
+      writeFileSync(temporary, JSON.stringify({
+        completedPhases: this.context.completedPhases.length,
+        completedAt: Date.now()
+      }))
+      renameSync(temporary, destination)
+    }
     return [phase]
   }
 
