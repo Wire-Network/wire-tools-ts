@@ -46,6 +46,9 @@ export class ClusterBuildContext<
    */
   readonly completedPhases: Report.Phase[] = []
 
+  /** Local flows opt in to the progress marker consumed by their heartbeat. */
+  trackBootstrapProgress = false
+
   private wireClient: WireClient | null = null
   private ethereumClient: EthereumClient | null = null
   private solanaClient: SolanaClient | null = null
