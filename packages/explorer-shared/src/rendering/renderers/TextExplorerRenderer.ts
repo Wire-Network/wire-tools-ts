@@ -27,8 +27,13 @@ import {
   StakingBalanceRecordReason,
   StakingEarningsBasis,
   StakingExitKind,
+  StakingBondState,
+  StakingReopenReason,
   StakingRound,
   StakingRoundState,
+  StakingSubmittal,
+  StakingSubmittalState,
+  StakingSubmittalWindow,
   StakingYield,
   StakingTopUpState,
   StakingYieldWindow,
@@ -39,6 +44,7 @@ import {
   type StakingBalanceRecord,
   type StakingFlows,
   type StakingOperator,
+  type StakingChainSource,
   type StakingSource,
   type StakingSummary,
   type StakingValidatorDetail,
@@ -189,6 +195,46 @@ const Labels = {
   roundsFinalized: "rounds finalized",
   showing: "showing",
   noRounds: "no yield rounds",
+  oracle: "oracle",
+  roundsPlayed: "rounds played",
+  chosenAt: "showing the round at",
+  noneListed: "none",
+  noOracleRound: "the oracle had no round by then",
+  target: "target",
+  state: "state",
+  inWindow: "in its",
+  windowWord: "window",
+  resolutionOver: "its resolution window is over",
+  resolvableFrom: "a resolve can finalize it from",
+  cannotResolve: "no resolve can finalize it",
+  reopenableFrom: "a new report for its target can reopen it from",
+  expirableFrom: "anyone may expire it from",
+  oraclePausedSince: "the oracle is paused since",
+  started: "started",
+  ended: "ended",
+  notYet: "not yet",
+  pausedFor: "paused for",
+  contested: "contested",
+  winner: "winner",
+  slashPot: "slash pot taken",
+  yieldWord: "yield",
+  windowsHeading: "windows",
+  reportsHeading: "reports",
+  reportWord: "report",
+  submitted: "submitted",
+  root: "root",
+  sums: "sums",
+  gain: "gain",
+  loss: "loss",
+  activated: "activated",
+  reveal: "reveal",
+  owed: "owed",
+  notOwed: "not owed",
+  revealed: "revealed",
+  notRevealed: "not revealed",
+  by: "by",
+  bondWord: "bond",
+  resolvesHeading: "resolve calls",
   earningsIn: "earnings in the round of",
   slot: "slot",
   disproved: "disproved",
@@ -275,6 +321,79 @@ const RoundColumns = {
   index: "INDEX",
   finalized: "FINALIZED"
 } as const
+
+/** The headings of the submittal view's windows table. */
+const SubmittalWindowColumns = {
+  window: "WINDOW",
+  from: "FROM",
+  to: "TO",
+  length: "LENGTH"
+} as const
+
+/** The headings of the submittal view's resolve-calls table. */
+const ResolveColumns = {
+  time: "TIME",
+  sender: "SENDER",
+  finalized: "FINALIZED",
+  returned: "BONDS RETURNED",
+  slashed: "BONDS SLASHED",
+  awarded: "BONDS TO WINNER",
+  transaction: "TRANSACTION"
+} as const
+
+/** How each yield-oracle round state reads. */
+const SubmittalStateNames: Record<StakingSubmittalState, string> = {
+  [StakingSubmittalState.open]: "open",
+  [StakingSubmittalState.finalized]: "finalized",
+  [StakingSubmittalState.reopened]: "reopened",
+  [StakingSubmittalState.expired]: "expired"
+}
+
+/** The style of each yield-oracle round state. */
+const SubmittalStateStyles: Record<StakingSubmittalState, StyleFormat> = {
+  [StakingSubmittalState.open]: Styles.label,
+  [StakingSubmittalState.finalized]: Styles.success,
+  [StakingSubmittalState.reopened]: Styles.failure,
+  [StakingSubmittalState.expired]: Styles.failure
+}
+
+/** How each window of a yield-oracle round reads. */
+const SubmittalWindowNames: Record<StakingSubmittalWindow, string> = {
+  [StakingSubmittalWindow.challenge]: "challenge",
+  [StakingSubmittalWindow.reveal]: "reveal",
+  [StakingSubmittalWindow.resolution]: "resolution"
+}
+
+/** Why a round was reopened, as the view says it. */
+const ReopenReasonNames: Record<StakingReopenReason, string> = {
+  [StakingReopenReason.noValidReport]: "no report was revealed and left undisproved",
+  [StakingReopenReason.severalValidReports]: "more than one report was revealed and left undisproved by the end of the resolution window"
+}
+
+/** How each bond state reads. */
+const BondStateNames: Record<StakingBondState, string> = {
+  [StakingBondState.locked]: "locked",
+  [StakingBondState.returned]: "returned",
+  [StakingBondState.slashed]: "slashed",
+  [StakingBondState.awarded]: "paid to the winner"
+}
+
+/** The style of each bond state. */
+const BondStateStyles: Record<StakingBondState, StyleFormat> = {
+  [StakingBondState.locked]: Styles.muted,
+  [StakingBondState.returned]: Styles.success,
+  [StakingBondState.slashed]: Styles.failure,
+  [StakingBondState.awarded]: Styles.failure
+}
+
+/** The zone the submittal view prints every time in. */
+const UtcZone = "UTC"
+
+/** Characters of an ISO 8601 time through its seconds (`YYYY-MM-DDTHH:mm:ss`). */
+const IsoSecondsLength = 19
+
+/** The letter between an ISO 8601 date and its time. */
+const IsoTimeSeparator = "T"
 
 /** The headings of a round's earnings table. */
 const EarningsColumns = {
@@ -923,6 +1042,31 @@ export const TextExplorerRenderer: ExplorerRendererBackend = {
     ].join("\n")
   },
 
+  submittal(submittal: StakingSubmittal, config: RenderConfig): string {
+    const { round } = submittal,
+      oracleFacts: [string, string][] = [
+        [Labels.oracle, oracleText(config, submittal)],
+        [Labels.roundsPlayed, `${submittal.rounds}${DetailSeparator}${Labels.chosenAt} ${utcTime(submittal.at)}`]
+      ],
+      facts = round == null ? oracleFacts : [...oracleFacts, ...submittalRoundFacts(config, round)]
+    return [
+      chainSourceLine(config, submittal, utcTime),
+      ...indented(1, [
+        ...factLines(facts, labelWidth(facts.map(([label]) => label))),
+        ...(round == null
+          ? [Labels.noOracleRound]
+          : [
+              paint(config, Styles.heading, Labels.windowsHeading),
+              ...indented(1, submittalWindowTable(config, round)),
+              paint(config, Styles.heading, Labels.reportsHeading),
+              ...indented(1, round.reports.length === 0 ? [Labels.noneListed] : round.reports.flatMap((report, position) => reportLines(config, report, position))),
+              paint(config, Styles.heading, Labels.resolvesHeading),
+              ...indented(1, round.resolves.length === 0 ? [Labels.noneListed] : resolveTable(config, round.resolves))
+            ])
+      ])
+    ].join("\n")
+  },
+
   summary(summary: StakingSummary, config: RenderConfig): string {
     const { validators, operators, flows } = summary,
       ether = (value: NativeAmount) => unitUtils.formatAmount(value, FlowDigits),
@@ -1356,7 +1500,186 @@ function sourceLine(config: RenderConfig, source: StakingSource): string {
     : source.beacon.read
       ? `${Labels.beacon} ${source.beacon.nodes.join(ItemSeparator)}`
       : paint(config, Styles.failure, `${Labels.beaconError} ${source.beacon.error ?? source.beacon.nodes.join(ItemSeparator)}`)
-  return [paint(config, Styles.heading, source.network), `${Labels.block} ${source.block}`, localTime(source.time), beacon].join(ColumnGap)
+  return [chainSourceLine(config, source, localTime), beacon].join(ColumnGap)
+}
+
+/** Where a view that reads only the execution chain was read: the network, the block and its time. */
+function chainSourceLine(config: RenderConfig, source: StakingChainSource, time: (time: Date) => string): string {
+  return [paint(config, Styles.heading, source.network), `${Labels.block} ${source.block}`, time(source.time)].join(ColumnGap)
+}
+
+/** The oracle, the bond a report locks and each window's length. */
+function oracleText(config: RenderConfig, submittal: StakingSubmittal): string {
+  const lengths = StakingSubmittal.WindowOrder.map(
+    window => `${SubmittalWindowNames[window]} ${TimeWindow.formatDuration(submittal.windowSeconds[window] * TimeWindow.DurationUnitMs[TimeWindow.DurationUnit.s])}`
+  )
+  return [
+    reference(config, submittal.oracle),
+    ...(submittal.bond != null ? [`${Labels.bondWord} ${unitUtils.formatAmount(submittal.bond, BondDigits)}`] : []),
+    `${Labels.windowsHeading} ${lengths.join(ItemSeparator)}`
+  ].join(DetailSeparator)
+}
+
+/** A yield-oracle round's facts: its number and target, state, start and end, pause, contest and outcome. */
+function submittalRoundFacts(config: RenderConfig, round: StakingSubmittal.Round): [string, string][] {
+  const amount = (value: NativeAmount) => unitUtils.formatAmount(value, RoundDigits)
+  return [
+    [Labels.roundWord, `${round.number}${DetailSeparator}${Labels.target} ${utcTime(round.target)} (${Labels.slot} ${round.slot})`],
+    [Labels.state, submittalStateText(config, round)],
+    [Labels.started, stepText(config, { time: round.start, transaction: round.startTransaction })],
+    [Labels.ended, round.end == null ? Labels.notYet : stepText(config, { time: round.end, transaction: round.endTransaction })],
+    ...(round.pausedSeconds > 0
+      ? [[Labels.pausedFor, TimeWindow.formatDuration(round.pausedSeconds * TimeWindow.DurationUnitMs[TimeWindow.DurationUnit.s])] as [string, string]]
+      : []),
+    [Labels.contested, round.contested ? Labels.yes : Labels.no],
+    ...(round.winner != null
+      ? [
+          [
+            Labels.winner,
+            [
+              reference(config, round.winner),
+              ...(round.reward != null ? [`${Labels.slashPot} ${amount(round.reward)}`] : []),
+              ...(round.yield != null ? [`${Labels.yieldWord} ${amount(round.yield)}`] : [])
+            ].join(DetailSeparator)
+          ] as [string, string]
+        ]
+      : [])
+  ]
+}
+
+/** A round's state: an open round's window and the times it can be resolved or expired; a reopened round's reason. */
+function submittalStateText(config: RenderConfig, round: StakingSubmittal.Round): string {
+  const state = paint(config, SubmittalStateStyles[round.state], SubmittalStateNames[round.state])
+  return match(round.state)
+    .with(StakingSubmittalState.open, () =>
+      [
+        state,
+        round.window != null ? `${Labels.inWindow} ${SubmittalWindowNames[round.window]} ${Labels.windowWord}` : Labels.resolutionOver,
+        ...(round.resolvableFrom != null ? [`${Labels.resolvableFrom} ${utcTime(round.resolvableFrom)}`] : []),
+        ...(round.reopenReason != null
+          ? [
+              paint(config, Styles.failure, `${Labels.cannotResolve}: ${ReopenReasonNames[round.reopenReason]}`)
+            ]
+          : []),
+        ...(round.reopenableFrom != null ? [`${Labels.reopenableFrom} ${utcTime(round.reopenableFrom)}`] : []),
+        ...(round.expirableFrom != null ? [`${Labels.expirableFrom} ${utcTime(round.expirableFrom)}`] : []),
+        ...(round.pausedSince != null ? [paint(config, Styles.failure, `${Labels.oraclePausedSince} ${utcTime(round.pausedSince)}`)] : [])
+      ].join(DetailSeparator)
+    )
+    .with(StakingSubmittalState.reopened, () =>
+      round.reopenReason == null ? state : `${state}${DetailSeparator}${ReopenReasonNames[round.reopenReason]}`
+    )
+    .with(StakingSubmittalState.finalized, StakingSubmittalState.expired, () => state)
+    .exhaustive()
+}
+
+/** A round's windows: each one's first and last second, and its length. */
+function submittalWindowTable(config: RenderConfig, round: StakingSubmittal.Round): string[] {
+  const columns: TextTableColumn[] = [
+    { header: SubmittalWindowColumns.window },
+    { header: SubmittalWindowColumns.from },
+    { header: SubmittalWindowColumns.to },
+    { header: SubmittalWindowColumns.length, align: TextTableAlign.right }
+  ]
+  return TextTable.render(
+    columns,
+    round.windows.map((window, position) => [
+      SubmittalWindowNames[window.window],
+      utcTime(window.from),
+      utcTime(window.to),
+      TimeWindow.formatDuration(window.to.getTime() - (position === 0 ? round.start : round.windows[position - 1].to).getTime())
+    ]),
+    { header: text => paint(config, Styles.heading, text) }
+  )
+}
+
+/** One report: who submitted it and when, what it committed, its reveal, its disproof and its bond. */
+function reportLines(config: RenderConfig, report: StakingSubmittal.Report, position: number): string[] {
+  const amount = (value: NativeAmount) => unitUtils.formatAmount(value, RoundDigits),
+    sums = [
+      ...(report.gain != null ? [`${Labels.gain} ${amount(report.gain)}`] : []),
+      ...(report.loss != null ? [`${Labels.loss} ${amount(report.loss)}`] : []),
+      ...(report.activations != null ? [`${report.activations} ${Labels.activated}`] : []),
+      ...(report.yield != null ? [`${Labels.yieldWord} ${amount(report.yield)}`] : [])
+    ],
+    reveal = [
+      ...(report.revealOwed != null ? [report.revealOwed ? Labels.owed : Labels.notOwed] : []),
+      report.reveal != null ? `${Labels.revealed} ${stepText(config, report.reveal)}` : Labels.notRevealed
+    ],
+    facts: [string, string][] = [
+      [Labels.submitted, stepText(config, report)],
+      ...(report.root != null ? [[Labels.root, config.fullValues ? report.root : shortHex(report.root)] as [string, string]] : []),
+      ...(sums.length > 0 ? [[Labels.sums, sums.join(DetailSeparator)] as [string, string]] : []),
+      [Labels.reveal, reveal.join(DetailSeparator)],
+      ...(report.disproof != null ? [[Labels.disproved, disproofText(config, report.disproof)] as [string, string]] : []),
+      [Labels.bondWord, bondText(config, report.bond)]
+    ]
+  return [
+    `${Labels.reportWord} ${position + 1}${DetailSeparator}${reference(config, report.submitter)}`,
+    ...indented(1, factLines(facts, labelWidth(facts.map(([label]) => label))))
+  ]
+}
+
+/** A report's disproof: when, by whom, and the validator balance it proved wrong. */
+function disproofText(config: RenderConfig, disproof: StakingSubmittal.Disproof): string {
+  return paint(
+    config,
+    Styles.failure,
+    [
+      stepText(config, disproof),
+      ...(disproof.challenger != null ? [`${Labels.by} ${disproof.challenger.label ?? disproof.challenger.address}`] : []),
+      ...(disproof.validator != null ? [`${Labels.validator} ${disproof.validator}`] : []),
+      ...(disproof.claimed != null ? [`${Labels.claimed} ${unitUtils.formatAmount(disproof.claimed, ReadingDigits)}`] : [])
+    ].join(DetailSeparator)
+  )
+}
+
+/** What became of a report's bond, and who was paid it when its submitter was not. */
+function bondText(config: RenderConfig, bond: StakingSubmittal.Bond): string {
+  const { state, recipient } = bond,
+    stateName = recipient == null ? BondStateNames[state] : `${BondStateNames[state]} ${recipient.label ?? recipient.address}`
+  return [
+    paint(config, BondStateStyles[state], stateName),
+    ...(bond.amount != null ? [unitUtils.formatAmount(bond.amount, BondDigits)] : []),
+    ...(bond.settled != null ? [stepText(config, bond.settled)] : [])
+  ].join(DetailSeparator)
+}
+
+/** A round's resolve calls; the bonds paid to the winner only when a call paid one (YieldOracleV1). */
+function resolveTable(config: RenderConfig, resolves: StakingSubmittal.Resolve[]): string[] {
+  const withAwarded = resolves.some(resolve => resolve.awarded > 0),
+    columns: TextTableColumn[] = [
+      { header: ResolveColumns.time },
+      { header: ResolveColumns.sender },
+      { header: ResolveColumns.finalized },
+      { header: ResolveColumns.returned, align: TextTableAlign.right },
+      { header: ResolveColumns.slashed, align: TextTableAlign.right },
+      ...(withAwarded ? [{ header: ResolveColumns.awarded, align: TextTableAlign.right }] : []),
+      { header: ResolveColumns.transaction }
+    ]
+  return TextTable.render(
+    columns,
+    resolves.map(resolve => [
+      utcTime(resolve.time),
+      resolve.sender == null ? Labels.unknown : (resolve.sender.label ?? resolve.sender.address),
+      resolve.finalized ? paint(config, Styles.success, Labels.yes) : Labels.no,
+      String(resolve.returned),
+      String(resolve.slashed),
+      ...(withAwarded ? [String(resolve.awarded)] : []),
+      config.fullValues ? resolve.transaction : shortHex(resolve.transaction)
+    ]),
+    { header: text => paint(config, Styles.heading, text) }
+  )
+}
+
+/** When and in which transaction something happened, in UTC. */
+function stepText(config: RenderConfig, step: StakingSubmittal.Step): string {
+  return [step.time == null ? Labels.unknownTime : utcTime(step.time), config.fullValues ? step.transaction : shortHex(step.transaction)].join(ColumnGap)
+}
+
+/** A time as `YYYY-MM-DD HH:mm:ss UTC`: block times are whole seconds. */
+function utcTime(time: Date): string {
+  return `${time.toISOString().slice(0, IsoSecondsLength).replace(IsoTimeSeparator, " ")} ${UtcZone}`
 }
 
 /** One validator's cells. */

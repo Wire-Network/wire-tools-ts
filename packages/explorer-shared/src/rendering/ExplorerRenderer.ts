@@ -9,6 +9,7 @@ import type {
   StakingBalanceRecord,
   StakingFlows,
   StakingRound,
+  StakingSubmittal,
   StakingYield,
   StakingOperator,
   StakingSummary,
@@ -175,6 +176,18 @@ export namespace ExplorerRenderer {
    */
   export function rounds(format: OutputFormat, list: StakingRound.List, options: RenderOptions = {}): string {
     return backendFor(format).rounds(shown(format, list), resolve(options))
+  }
+
+  /**
+   * Render one round of a pool's yield oracle (`wex staking submittal`).
+   *
+   * @param format - Text (the round's facts and windows, then its reports and resolve calls, times in UTC) or JSON.
+   * @param submittal - The round, its reports and resolves, and where it was read.
+   * @param options - Colour (text), indentation (JSON).
+   * @returns The rendered round.
+   */
+  export function submittal(format: OutputFormat, submittal: StakingSubmittal, options: RenderOptions = {}): string {
+    return backendFor(format).submittal(shown(format, submittal), resolve(options))
   }
 
   /**
