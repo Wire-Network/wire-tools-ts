@@ -27,17 +27,18 @@ const {
     SysioContracts
   }: typeof SDK = require("@wireio/sdk-core"),
   {
-    prepareCreateLink
+    createLinkSigningPayload
   }: typeof Authex = require("@wireio/sdk-core/contracts/sysio/authex/index")
 
 /** Account whose Solana identity is linked by the bootstrap regression. */
 const SolanaAccount = "batchop.a"
 /** Account whose Ethereum identity the EVM link cases bind. */
 const EthereumAccount = "batchop.b"
+const WireChainId = "23".repeat(32)
 
 /** The authex `createlink` message the tool signs for an EVM link (its documented format). */
 function evmLinkMessage(publicKey: string, nonce: number): string {
-  return `${publicKey}|${EthereumAccount}|${ChainKind.EVM}|${nonce}|createlink auth`
+  return `${publicKey}|${EthereumAccount}|${ChainKind.EVM}|${nonce}|${WireChainId}|createlink auth v2`
 }
 
 /** The keccak256 digest of an EVM link message — what the signer is handed. */
@@ -80,6 +81,15 @@ describe("AuthExLinkTool", () => {
           .spyOn(contract.actions.createlink, "invoke")
           .mockResolvedValue(null)
       jest.spyOn(wire, "getSysioContract").mockReturnValue(contract)
+      jest.spyOn(wire, "getInfo").mockResolvedValue({
+        chain_id: WireChainId,
+        server_version: "",
+        head_block_id: "",
+        head_block_num: 0,
+        last_irreversible_block_num: 0,
+        head_block_time: "",
+        head_block_producer: ""
+      })
       return { wire, invoke }
     }
 
@@ -206,16 +216,12 @@ describe("AuthExLinkTool", () => {
       expect(invoke).toHaveBeenCalledTimes(1)
       const [data, options] = invoke.mock.calls[0],
         signature = Signature.from(data.sig),
-        prepared = prepareCreateLink({
-          account: SolanaAccount,
-          publicKey,
-          chainKind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM,
-          nonce: Number(data.nonce)
-        })
+        message = `${publicKey}|${SolanaAccount}|${ChainKind.SVM}|${Number(data.nonce)}|${WireChainId}|createlink auth v2`,
+        signingPayload = createLinkSigningPayload(message, SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM)
 
       expect(data).toMatchObject({
         account: SolanaAccount,
-        chain_kind: prepared.chainKind,
+        chain_kind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM,
         pub_key: publicKey.toString()
       })
       expect(signature.type).toBe(KeyType.ED)
@@ -226,12 +232,12 @@ describe("AuthExLinkTool", () => {
         signature.data.array.subarray(0, nacl.sign.publicKeyLength)
       ).toEqual(publicKey.data.array)
       expect(
-        signature.verifyMessage(Bytes.from(prepared.signingPayload), publicKey)
+        signature.verifyMessage(Bytes.from(signingPayload), publicKey)
       ).toBe(true)
       // The ONE payload, signed by the ONE algorithm: exactly the bytes
       // `PrivateKey.signMessage` produces for the same key and message.
       expect(data.sig).toBe(
-        privateKey.signMessage(Bytes.from(prepared.signingPayload)).toString()
+        privateKey.signMessage(Bytes.from(signingPayload)).toString()
       )
       expect(options).toEqual({
         authorization: [{ actor: SolanaAccount, permission: "active" }]
@@ -251,19 +257,15 @@ describe("AuthExLinkTool", () => {
       })
 
       const [data] = invoke.mock.calls[0],
-        prepared = prepareCreateLink({
-          account: SolanaAccount,
-          publicKey,
-          chainKind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM,
-          nonce: Number(data.nonce)
-        })
+        message = `${publicKey}|${SolanaAccount}|${ChainKind.SVM}|${Number(data.nonce)}|${WireChainId}|createlink auth v2`,
+        signingPayload = createLinkSigningPayload(message, SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM)
       // The signer was AWAITED over exactly the SDK's signing payload (the
       // lowercase hex of the mapped digest, as UTF-8)…
-      expect(payloads).toEqual([Bytes.from(prepared.signingPayload).array])
+      expect(payloads).toEqual([Bytes.from(signingPayload).array])
       // …and its 64-byte signature rides the 96-byte Wire ED signature the
       // local key would have produced.
       expect(data.sig).toBe(
-        privateKey.signMessage(Bytes.from(prepared.signingPayload)).toString()
+        privateKey.signMessage(Bytes.from(signingPayload)).toString()
       )
     })
 

@@ -91,7 +91,8 @@ export namespace ExternalClusterConfigSteps {
    */
   function isClonableEntry(source: string): boolean {
     const base = Path.basename(source)
-    if (CloneExcludedDirnames.has(base) || source.endsWith(PidFileSuffix)) return false
+    if (CloneExcludedDirnames.has(base) || base === "bootstrap-progress.json" ||
+        base === "bootstrap-progress.json.tmp" || source.endsWith(PidFileSuffix)) return false
     const stats = Fs.lstatSync(source)
     return (
       !stats.isSocket() &&

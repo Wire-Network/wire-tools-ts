@@ -1,5 +1,5 @@
 import { ethers } from "ethers"
-import { KeyType, PublicKey, Signature, SysioContracts } from "@wireio/sdk-core"
+import { Checksum256, KeyType, PublicKey, Signature, SysioContracts } from "@wireio/sdk-core"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import type { WireClient } from "../../clients/wire/WireClient.js"
 import type { EthereumIdentity } from "../../types/KeyPair.js"
@@ -50,14 +50,16 @@ export namespace AuthExLinkTool {
   /** Parameters for {@link createLink}, discriminated on `chainKind`. */
   export type LinkParams = EthereumLinkParams | SolanaLinkParams
 
-  /** Build the authex `createlink` message: `<pubkey>|<account>|<chainKind>|<nonce>|createlink auth`. */
+  /** Bind the external wallet proof to the exact WIRE chain. */
   function buildLinkMessage(
     publicKeyString: string,
     account: string,
     chainKind: ChainKind,
-    nonce: number
+    nonce: number,
+    wireChainId: string
   ): string {
-    return `${publicKeyString}|${account}|${chainKind}|${nonce}|createlink auth`
+    const chainId = Checksum256.from(wireChainId).toString()
+    return `${publicKeyString}|${account}|${chainKind}|${nonce}|${chainId}|createlink auth v2`
   }
 
   /**
@@ -116,9 +118,10 @@ export namespace AuthExLinkTool {
   export async function createLink(wire: WireClient, params: LinkParams): Promise<void> {
     // Native discriminated-union narrowing: ts-pattern cannot prove
     // exhaustiveness over the proto `ChainKind` enum's members.
+    const { chain_id: wireChainId } = await wire.getInfo()
     const { chainKind, account, publicKey: publicKeyString } = params,
       nonce = Date.now(),
-      message = buildLinkMessage(publicKeyString, account, chainKind, nonce),
+      message = buildLinkMessage(publicKeyString, account, chainKind, nonce, wireChainId),
       signature = await (params.chainKind === ChainKind.EVM
         ? signEthereumMessage(message, params.signer)
         : signSolanaMessage(message, params.signer, publicKeyString))

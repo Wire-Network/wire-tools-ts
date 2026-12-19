@@ -1203,8 +1203,14 @@ export namespace ClusterBuildDefaults {
     ClusterBuildPhase.create<C>(
       prerequisites,
       "Registry",
-      "Seed chains + tokens"
+      "Initialize the depot identity and seed chains and tokens"
     ).push(
+      Steps.contracts.sysio.chains.planSetDepotIdentity<C>(
+        Actor.Sysio,
+        "set-depot-identity",
+        "initialize the WIRE chain ID for external-wallet proofs",
+        {}
+      ),
       Steps.registry.planSeedRegistry<C>(
         Actor.Sysio,
         "seed-registry",

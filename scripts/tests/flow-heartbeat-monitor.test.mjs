@@ -8,7 +8,9 @@ import { SlugName } from "@wireio/sdk-core"
 
 import {
   bootstrapBailReason,
+  bootstrapClockStart,
   bootstrapDeadlineSeconds,
+  readBootstrapProgress,
   chainBacklogReports,
   chainEligibleOperators,
   chainDueAtMs,
@@ -906,4 +908,32 @@ test("a due 60 s Ethereum standing still while Solana flows plateaus past its 12
   Assert.equal(beat(1), null)
   Assert.equal(beat(2), null)
   Assert.equal(beat(3), "DEPOT_OUTPOST_ETHEREUM")
+})
+
+
+test("bootstrap clock allows live construction and still bails on a stalled phase", () => {
+  const firstLive = 90_000
+  const lastCompleted = 440_000
+  const now = 452_000
+  const duration = () => 30
+  const remaining = { ETHEREUM: null, SOLANA: null }
+  const elapsedSince = (current, progress) =>
+    Math.floor((current - bootstrapClockStart(firstLive, progress)) / 1000)
+  Assert.notEqual(bootstrapBailReason(Chains, remaining, elapsedSince(now, null), 6, duration, 30), null)
+  Assert.equal(bootstrapBailReason(Chains, remaining, elapsedSince(now, lastCompleted), 6, duration, 30), null)
+  Assert.notEqual(bootstrapBailReason(Chains, remaining, elapsedSince(801_000, lastCompleted), 6, duration, 30), null)
+  Assert.equal(bootstrapClockStart(null, lastCompleted), null)
+})
+
+
+test("bootstrap progress recorded during probes is read against a fresh clock", async t => {
+  const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "wire-bootstrap-clock-"))
+  t.after(() => Fs.rm(dir, { recursive: true, force: true }))
+  const beatStarted = Date.now() - 1000
+  const completedAt = beatStarted + 500
+  const file = Path.join(dir, "bootstrap-progress.json")
+  await Fs.writeFile(file, JSON.stringify({ completedPhases: 3, completedAt }))
+  Assert.equal(readBootstrapProgress(dir), completedAt)
+  await Fs.writeFile(file, JSON.stringify({ completedPhases: 3, completedAt: Date.now() + 60_000 }))
+  Assert.equal(readBootstrapProgress(dir), null)
 })
