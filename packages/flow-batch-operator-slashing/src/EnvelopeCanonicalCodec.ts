@@ -293,8 +293,9 @@ export interface TaggedEnvelopeInput {
  * `sha256(data)` differs per tag (that is what produces the distinct dispute-candidate checksums).
  *
  * Mirrors `contracts/tests/sysio.dispute_tests.cpp::encode_envelope`: one message carrying one
- * benign `ATTESTATION_TYPE_UNSPECIFIED` attestation whose `data` is the tag (UNSPECIFIED makes the
- * winner's eventual dispatch a no-op). The semantic header is derived per {@link deriveSemanticHeader}
+ * supported `ATTESTATION_TYPE_SYNDICATE_LIQ` attestation whose `data` is the tag. The tag carries no
+ * valid syndication credit, so the handler refuses its payload while the envelope can complete.
+ * The semantic header is derived per {@link deriveSemanticHeader}
  * and BOTH chains are continued — the message chain via `previous_message_id` and the envelope chain
  * via `previous_envelope_hash` — so the winning envelope passes `apply_consensus`.
  *
@@ -305,9 +306,10 @@ export interface TaggedEnvelopeInput {
  * @returns The serialized envelope bytes.
  */
 export function encodeTaggedEnvelope(input: TaggedEnvelopeInput): Uint8Array {
-  const data = new TextEncoder().encode(input.tag)
+  const data = new TextEncoder().encode(input.tag),
+    attestationType = AttestationType.SYNDICATE_LIQ
   const attestations: CanonicalAttestation[] = [
-    { type: AttestationType.UNSPECIFIED, data }
+    { type: attestationType, data }
   ]
   const header = deriveSemanticHeader({
     version: input.payloadVersion,
@@ -334,7 +336,7 @@ export function encodeTaggedEnvelope(input: TaggedEnvelopeInput): Uint8Array {
           payload: {
             version: input.payloadVersion,
             attestations: [
-              { type: AttestationType.UNSPECIFIED, dataSize: data.length, data }
+              { type: attestationType, dataSize: data.length, data }
             ]
           }
         }
