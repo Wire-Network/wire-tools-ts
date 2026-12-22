@@ -65,6 +65,10 @@ export namespace SlashingScenarioConstants {
    * and non-bootstrapped, so the flow fully controls their deliveries.
    */
   export const DisputeOperators = ["dispop.a", "dispop.b", "dispop.c"] as const
+  /** Positive WIRE collateral minimum for each non-bootstrapped dispute operator (9 decimals). */
+  export const MinimumBond = 1_000_000_000n
+  /** WIRE deposited by each dispute operator, covering the minimum with a slashable bond. */
+  export const BondAmount = 2_000_000_000n
   /** Group SIZE the dispute needs — three divergent deliveries, no majority. */
   export const DisputeOperatorCount = DisputeOperators.length
   /**
@@ -193,7 +197,7 @@ export namespace SlashingScenarioConstants {
    * already made it due, and the next.
    */
   export const ActivationHeadroomEpochBudget = 2
-  /** Epochs budgeted for a dispute operator to flip OPERATOR_STATUS_ACTIVE after `processbatch`. */
+  /** Epochs budgeted for a dispute operator to flip OPERATOR_STATUS_ACTIVE after its bond deposit. */
   export const ActiveEpochBudget = 2
   /**
    * Epochs budgeted, from the moment all three dispute operators are ACTIVE, for
