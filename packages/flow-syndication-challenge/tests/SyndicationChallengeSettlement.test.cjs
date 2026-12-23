@@ -115,6 +115,9 @@ const Before = {
   challenger: 500_000_000n
 }
 
+/** The hold bond the challenged request charged. */
+const Hold = 200_000_000n
+
 /** What `sysio.synd` records on the INVALID envelope when a yield of `yieldReleased` was released beside the tranche. */
 function invalidEnvelope(yieldReleased) {
   const released = Constants.Burst + yieldReleased
@@ -124,12 +127,18 @@ function invalidEnvelope(yieldReleased) {
     yield_total: String(yieldReleased),
     released: String(released),
     burned: String(Constants.Amount - Constants.Burst + released),
-    forfeit: String(SyndicationScenario.coveredOf(Constants.Amount + yieldReleased))
+    forfeit: String(SyndicationScenario.coveredOf(Constants.Amount + yieldReleased)),
+    challenge_extra: "0"
   }
 }
 
+/** What the challenger holds once the crank returned its extra: the hold bond waits for its claim. */
+const Refunded = Before.challenger - Hold
+/** What the challenger holds once it claimed its hold bond and the bounty. */
+const Claimed = Before.challenger + Constants.Bounty
+
 /** The step named `name` of a freshly planned scenario, with `Before` recorded and the shadow reads mocked. */
-function invalidStep(name, envelope, bonderLoss) {
+function invalidStep(name, envelope, bonderLoss, challenger) {
   const ctx = { outputs: new OutputStore(), config: { dataPath: "/tmp/unused-unit-wallet" } },
     build = ClusterBuild.forContext(ctx),
     released = BigInt(envelope.released),
@@ -138,12 +147,17 @@ function invalidStep(name, envelope, bonderLoss) {
     balances = {
       [Constants.User.account]: Before.holder + Constants.Burst - fee,
       [SyndicationScenario.Bonder]: Before.bonder - bonderLoss,
-      [Constants.Challenger.account]: Before.challenger - Constants.Extra + Constants.Bounty
+      [Constants.Challenger.account]: challenger
     }
   new SyndicationChallengeScenario().plan(build)
   const step = steps(build).find(value => value.name === name)
   Assert.ok(step, `flow must contain ${name}`)
-  ctx.outputs.set(Constants.Before, Before).set(Constants.Epoch, 4).set(Constants.Request, 9).set(Constants.ClaimError, "")
+  ctx.outputs
+    .set(Constants.Before, Before)
+    .set(Constants.Hold, Hold)
+    .set(Constants.Epoch, 4)
+    .set(Constants.Request, 9)
+    .set(Constants.ClaimError, "")
   mock.method(SyndicationScenario, "readEnvelope", async () => envelope)
   mock.method(WireSyndicationTool, "readRequest", async () => ({ forfeit_pending: "0" }))
   mock.method(WireSyndicationTool, "readItems", async () => [])
@@ -152,7 +166,7 @@ function invalidStep(name, envelope, bonderLoss) {
   mock.method(
     SyndicationScenario,
     "readFees",
-    async () => Before.fees - Constants.Bounty + fee + Constants.Extra + forfeit - released
+    async () => Before.fees - Constants.Bounty + fee + forfeit - released
   )
   return () => step.runner(ctx, step.input, new AbortController().signal)
 }
@@ -170,7 +184,12 @@ for (const [label, yieldReleased, field, error] of [
   test(`INVALID accounting burns and forfeits what the contract does: ${label}`, async () => {
     const envelope = invalidEnvelope(yieldReleased),
       expected = BigInt(envelope[field]),
-      run = invalidStep("invalid-accounting", { ...envelope, [field]: String(expected + error) }, BigInt(envelope.forfeit))
+      run = invalidStep(
+        "invalid-accounting",
+        { ...envelope, [field]: String(expected + error) },
+        BigInt(envelope.forfeit),
+        Refunded
+      )
     if (error === 0n) await run()
     else await Assert.rejects(run, { actual: expected + error, expected })
   })
@@ -184,7 +203,20 @@ for (const [label, yieldReleased, bonderLoss] of [
   test(`settled claims leave the bonder short its forfeit: ${label}`, async () => {
     const envelope = invalidEnvelope(yieldReleased),
       forfeit = BigInt(envelope.forfeit),
-      run = invalidStep("claims-settled", envelope, bonderLoss)
+      run = invalidStep("claims-settled", envelope, bonderLoss, Claimed)
     if (bonderLoss === forfeit) await run()
     else await Assert.rejects(run, { actual: Before.bonder - bonderLoss, expected: Before.bonder - forfeit })
   })
+
+// An upheld challenge costs nothing: the crank returns the extra, the claim the hold bond and the bounty.
+for (const [name, expected] of [
+  ["invalid-accounting", Refunded],
+  ["claims-settled", Claimed]
+])
+  for (const kept of [0n, Constants.Extra])
+    test(`${name} requires the challenger's extra back: ${kept} kept`, async () => {
+      const envelope = invalidEnvelope(0n),
+        run = invalidStep(name, envelope, BigInt(envelope.forfeit), expected - kept)
+      if (kept === 0n) await run()
+      else await Assert.rejects(run, { actual: expected - kept, expected })
+    })

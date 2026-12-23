@@ -639,7 +639,7 @@ contract/mint addresses via the same shapes.
 | `desynd_burst` / `desynd_refill` | `1000000000000000` / `ceil(1000000000000000 / <chain's epoch duration>)` | likewise — the refill per second |
 | `window_sec` | `900` (`--syndication-challenge-window-sec`; flows pin `60`) | challenge window before `sysio.bond::approve` can succeed **(cluster; production: longer)** |
 | `bounty` | `0` | bounty posted on each envelope's `sysio.bond` request |
-| `challenge_extra` | `1000000000` | one token charged to a challenger on top of the hold bond (the contract refuses `0`) |
+| `challenge_extra` | `1000000000` | one token charged to a challenger on top of the hold bond, returned on an INVALID ruling and kept as a fee on a VALID one (the contract refuses `0`) |
 | `min_desyndicate` | LIQETH: `100000000`; LIQSOL: `50000000` | Gross return floor, 0.1 ETH / 0.05 SOL at depot precision (9 decimals). |
 | `desynd_fee_flat` | LIQETH: `5000000`; LIQSOL: `100000` | Flat charge, 0.005 ETH / 0.0001 SOL; must be strictly below min_desyndicate. |
 

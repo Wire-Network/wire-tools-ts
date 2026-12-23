@@ -42,7 +42,9 @@ export function syndEnvelopeRow(
     burned: 0,
     outcome,
     forfeit: 0,
-    bounty_returned: 0
+    bounty_returned: 0,
+    challenger: "",
+    challenge_extra: 0
   }
 }
 
