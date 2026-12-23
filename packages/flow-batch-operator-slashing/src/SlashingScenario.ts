@@ -10,6 +10,7 @@ import {
   NodeConfig,
   Report,
   Steps,
+  WireCollateralTool,
   WireEconomicClockTool,
   WireOperatorProvisioningTool,
   matchesProtoEnum,
@@ -222,6 +223,9 @@ export class SlashingScenario extends FlowScenario {
     // Enough bootstrapped batch ops to keep the rest of the network healthy
     // while the dispute operators drive the contested outpost.
     batchOperatorCount: Constants.BootstrapBatchOperatorCount,
+    requiredBatchOperatorCollateral: [
+      WireCollateralTool.createWireRequirement(Constants.MinimumBond)
+    ],
     // One group of exactly DisputeOperators.length per chain, set at bootstrap and
     // never changed mid-run. Every advance draws the chain's group from its pool,
     // so the contested chain's advance after the dispute operators turn ACTIVE
@@ -268,7 +272,18 @@ export class SlashingScenario extends FlowScenario {
       },
       contestedDueStepOptions = {
         timeoutMs: Constants.contestedDueDeadlineMs() + Constants.PollDeadlineBufferMs
-      }
+      },
+      collateralSteps = Constants.DisputeOperators.map(operator => {
+        const [funding, deposit] = WireCollateralTool.planDeposit(
+          Actor.BatchOperator,
+          `deposit-${operator}`,
+          `bond ${operator}'s WIRE collateral and activate it`,
+          {},
+          operator,
+          WireCollateralTool.createWireCollateral(Constants.BondAmount)
+        )
+        return { funding, deposit }
+      })
 
     // ── 1. SetupDispute — 3 T1 voters, 3 SBP-less dispute ops, 2-group/3-op epoch ──
     const setup = ClusterBuildPhaseGroup.create(
@@ -320,9 +335,8 @@ export class SlashingScenario extends FlowScenario {
     // The 3 divergent-delivery operators, provisioned SBP-less (no daemon) and
     // non-bootstrapped via the ONE provisioning mechanism, so they never
     // auto-deliver — the flow pushes their deliveries by hand. They join the
-    // contested chain only, so the other chain never seats them. With
-    // `req_batchop_collat` empty (this flow does not set it), processbatch can
-    // flip them ACTIVE with no collateral deposits.
+    // contested chain only, so the other chain never seats them. Each posts
+    // the configured WIRE collateral before it can become ACTIVE.
     WireOperatorProvisioningTool.planOperatorAccountProvisioning(
       setup,
       "ProvisionDisputeOperators",
@@ -336,14 +350,22 @@ export class SlashingScenario extends FlowScenario {
       }))
     )
 
+    // Fund every operator before the activation-headroom guard. Only the three
+    // bond deposits, which reevaluate eligibility inline, run inside that window.
+    ClusterBuildPhase.create(
+      setup,
+      "FundDisputeOperators",
+      "Fund the dispute operators' WIRE collateral before their activation window"
+    ).push(...collateralSteps.map(({ funding }) => funding))
+
     // Nothing rebuilds a schedule mid-run. Every chain runs one group, and each
     // advance's `sysio.epoch::finishadv` draws it from the chain's pool: the first
     // `operators_per_epoch` ACTIVE batch operators SERVING the chain,
     // non-bootstrapped first, then the group's members, then by account. A draw
     // that differs from the group is announced (`epochstate.next_group`) and takes
     // duty at the advance after. The dispute operators serve the contested chain
-    // from provisioning, so once `processbatch` flips them ACTIVE
-    // (`req_batchop_collat` is empty) its next natural advance, pushed by the
+    // from provisioning, so once their deposits flip them ACTIVE,
+    // its next natural advance, pushed by the
     // bootstrapped relays after their consensus on the epoch then live, announces
     // exactly the three of them, and the advance after the bootstrapped group
     // still on duty relays its epoch puts them on duty.
@@ -370,16 +392,7 @@ export class SlashingScenario extends FlowScenario {
         `the ${Constants.ContestedChain} chain is idle, or far enough short of its due_at, for every ACTIVE flip to land before its next advance`,
         headroomStepOptions
       ),
-      ...Constants.DisputeOperators.map(operator =>
-        DisputeSteps.planProcessbatch(
-          Actor.Sysio,
-          `force-eligible-${operator}`,
-          `flip ${operator} eligible via opreg::processbatch`,
-          {},
-          operator,
-          { was_eligible: false, is_eligible: true }
-        )
-      ),
+      ...collateralSteps.map(({ deposit }) => deposit),
       ...Constants.DisputeOperators.map(operator =>
         DisputeSteps.planAwaitOperatorActive(
           Actor.Sysio,
