@@ -14,8 +14,9 @@ const { SysioContractName } = SysioContracts
 
 /**
  * Helpers for creating `sysio.authex` cross-chain links (Ethereum EM/secp256k1
- * and Solana ED/Ed25519). The signing logic follows the authex contract's
- * message format + per-chain hash/encoding requirements.
+ * and Solana ED/Ed25519). The linked key signs two lines, `WIRE message` and
+ * the link message's digest as 64 lowercase hex characters; an EM key signs
+ * them as an EIP-191 message, an ED key as plain bytes.
  */
 export namespace AuthExLinkTool {
   /**

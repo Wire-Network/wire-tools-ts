@@ -4,6 +4,7 @@ import {
   Action,
   PrivateKey,
   SignedTransaction,
+  SigningPurpose,
   SysioContracts,
   Transaction
 } from "@wireio/sdk-core"
@@ -411,7 +412,8 @@ export async function assertBootstrapKeyRefused(
       ]
     }),
     signature = PrivateKey.from(identity.privateKey).signDigest(
-      transaction.signingDigest(info.chain_id).msgDigest
+      transaction.signingDigest(info.chain_id).msgDigest,
+      SigningPurpose.transaction
     )
   await Assert.rejects(
     ctx.wire.api.v1.chain.push_transaction(
