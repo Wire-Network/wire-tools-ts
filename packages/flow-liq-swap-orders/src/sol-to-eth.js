@@ -78,8 +78,8 @@ async function runSolOriginOrders(ctx, signal) {
   const token = ct.EthereumSyndicationTool.loadLiqEthToken(ctx,receiver);
   const outpostAddresses = ct.EthereumSyndicationTool.readDeployAddresses(ctx,"outpost-addrs.json");
   const artifact = createRequire(join(ctx.config.ethereumPath,"package.json"))(
-    "./artifacts/contracts/outpost/LiqAutoConversion.sol/LiqAutoConversion.json");
-  const conversion = new Contract(outpostAddresses.LiqAutoConversion,artifact.abi,provider);
+    "./artifacts/contracts/outpost/EthSwapSettlement.sol/EthSwapSettlement.json");
+  const conversion = new Contract(outpostAddresses.EthSwapSettlement,artifact.abi,provider);
   const conversionAddress = await conversion.getAddress();
   const manager = ct.EthereumSyndicationTool.loadDepositManager(ctx,receiver);
   await wait(manager.deposit({value:500_000_000_000_000_000n}));
