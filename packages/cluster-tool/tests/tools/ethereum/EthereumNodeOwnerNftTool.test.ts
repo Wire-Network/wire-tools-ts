@@ -3,12 +3,37 @@ import Os from "node:os"
 import Path from "node:path"
 import { ethers } from "ethers"
 import { NodeOwnerTier, WireKey, WireKeyType } from "@wireio/opp-typescript-models"
-import { commitNode, loadBar, type BarContract } from "@wireio/cluster-tool/tools/ethereum"
+import {
+  BarEvent,
+  BarNodeCommitStatus,
+  commitNode,
+  loadBar,
+  type BarContract
+} from "@wireio/cluster-tool/tools/ethereum"
 import { BindConfigProvider } from "@wireio/cluster-tool/config"
 import { toURL } from "@wireio/cluster-tool/utils"
+import { BarInterface } from "./outpostContractFixture.js"
 
 /** A syntactically-valid deployed address for the fixture map. */
 const BAR_ADDRESS = "0x00000000000000000000000000000000000000b1"
+
+describe("EthereumNodeOwnerNftTool BAR mirrors", () => {
+  it("BarNodeCommitStatus carries BARV2.CommitStatus's ordinals", () => {
+    expect([
+      BarNodeCommitStatus.Unknown,
+      BarNodeCommitStatus.Pending,
+      BarNodeCommitStatus.Accepted,
+      BarNodeCommitStatus.Rejected,
+      BarNodeCommitStatus.Refunded
+    ]).toEqual([0, 1, 2, 3, 4])
+  })
+
+  it("BarEvent names events the BAR ABI declares", () => {
+    Object.values(BarEvent).forEach(name =>
+      expect(BarInterface.getEvent(name)).not.toBeNull()
+    )
+  })
+})
 
 describe("EthereumNodeOwnerNftTool.loadBar", () => {
   let ethereumPath: string

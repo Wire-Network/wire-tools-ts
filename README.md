@@ -546,7 +546,7 @@ in local mode:
 
 | Phase | What it does |
 |---|---|
-| `EthereumOutpost` | the phase first creates and funds (`anvil_setBalance`) two persisted random wallets — the outpost DEPLOYER and the PANIC account (`EthereumWallet.DeployerWalletName` / `PanicWalletName`) — then the deploy config names `panicAccount` (granted the `panic` role by both the outpost and the liqETH deploy), `maxSyndicationPerTransfer` (1,000 liqETH) and `yieldDeadband` (0.01 liqETH); `verify-syndication-pool` reads them back, with `LIQETH` at 18 decimals and the panic account able to `pause` / `unpause` the pool |
+| `EthereumOutpost` | the phase first creates and funds (`anvil_setBalance`) two persisted random wallets — the outpost DEPLOYER and the PANIC account (`EthereumWallet.DeployerWalletName` / `PanicWalletName`) — then the deploy config names `panicAccount` (granted the `panic` role by both the outpost and the liqETH deploy), `maxSyndicationPerTransfer` (1,000 liqETH) and `yieldDeadband` (0.01 liqETH); `verify-syndication-pool` reads them back, with `LIQETH` at 18 decimals and the panic account able to `pause` / `unpause` the pool, and `enable-tracked-node-commits` turns on commit-correlated node escrow on `BAR` |
 | `SolanaLiqsolSurface` | `set-max-syndication --fresh` right after `init-global-config` (a new outpost's maximum is 0, which refuses every `synd`), then `set_panic` naming the harness panic keypair (`<cluster>/data/sol-panic-keypair.json`), then `verify-emergency-stop` |
 
 ### Common options (every command)

@@ -288,6 +288,59 @@ describe("Steps.ethereumOutpost.runOppBootstrap", () => {
   })
 })
 
+describe("Steps.ethereumOutpost.enableTrackedNodeCommits", () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  /** A context the bootstrapper options resolve from: the roster's operators and the persisted wallets. */
+  function deployedContext(): ClusterBuildContext {
+    const ctx = context()
+    seedBatchOperators(ctx)
+    jest
+      .spyOn(EthereumWallet, "loadKeyPair")
+      .mockReturnValue(ethereumKeyPairFromWallet(ethers.Wallet.createRandom()))
+    return ctx
+  }
+
+  it("builds an input-less step over the named runner", () => {
+    const step = Steps.ethereumOutpost.planEnableTrackedNodeCommits(
+      Report.Actor.EthereumOutpost,
+      "enable-tracked-node-commits",
+      "track node commits",
+      {}
+    )
+    expect(step.actor).toBe(Report.Actor.EthereumOutpost)
+    expect(step.name).toBe("enable-tracked-node-commits")
+    expect(step.input).toBeNull()
+    expect(step.runner).toBe(Steps.ethereumOutpost.runEnableTrackedNodeCommits)
+  })
+
+  it("runs the bootstrapper's enableTrackedNodeCommits once", async () => {
+    const enable = jest
+      .spyOn(EthereumOutpostBootstrapper.prototype, "enableTrackedNodeCommits")
+      .mockResolvedValue(undefined)
+    await Steps.ethereumOutpost.runEnableTrackedNodeCommits(
+      deployedContext(),
+      null,
+      new AbortController().signal
+    )
+    expect(enable).toHaveBeenCalledTimes(1)
+  })
+
+  it("writes nothing once the step is aborted", async () => {
+    const enable = jest
+      .spyOn(EthereumOutpostBootstrapper.prototype, "enableTrackedNodeCommits")
+      .mockResolvedValue(undefined)
+    await expect(
+      Steps.ethereumOutpost.runEnableTrackedNodeCommits(
+        deployedContext(),
+        null,
+        AbortSignal.abort()
+      )
+    ).rejects.toThrow()
+    expect(enable).not.toHaveBeenCalled()
+  })
+})
+
 describe("Steps.ethereumOutpost.oppBootstrap", () => {
   it("builds an input-less installInitialRoster step with a runner", () => {
     const step = Steps.ethereumOutpost.planOppBootstrap(

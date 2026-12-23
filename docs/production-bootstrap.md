@@ -576,7 +576,9 @@ account and its `sysio.andon` permissions.
 The ETH and SOL outposts deploy here (chain-side, not depot actions): anvil starts (instamine), the Ethereum
 outpost contracts deploy (`OPP`, `OPPInbound`, `OutpostManager`, `SyndicationPool`, `BAR`, plus the
 `liqEth` suite) and the tooling verifies the `SyndicationPool` configuration and
-the panic account's pause role, then anvil switches to interval mining; solana-test-validator starts with all
+the panic account's pause role, turns on tracked node commitments (`BAR.enableTrackedNodeCommits()`, called
+through `OutpostManager.execute`; one-way, and only once the depot contracts that handle `NODE_OWNER_REG_V2`
+are deployed **(production: a separate governance call after that depot upgrade)**), then anvil switches to interval mining; solana-test-validator starts with all
 four wire-solana programs at genesis (`liqsol_core` hosts the OPP outpost), the liqsol surface is stood up by
 wire-solana's own `init-*` scripts, and the OPP PDAs are initialized with the native-SOL token binding and
 precision. These deploys produce the artifact files (`outpost-addrs.json`, `liqeth-addrs.json`) the registry
@@ -585,6 +587,10 @@ rows below read their chain-side addresses from; in external-outpost mode the sa
 `--external-outpost-config` values instead. Production registers the canonical
 contract/mint addresses via the same shapes.
 
+29d. **Depot identity** — `sysio.chains::setdepotid({chain_id})` — `[sysio.chains@active]`, before any
+    `sysio.authex::createlink`, whose wallet proofs are bound to it. `chain_id` is computed from the rendered
+    genesis and must equal the node's `get_info` chain id. The contract accepts it only in the epoch-0 window and
+    writes it once.
 30. **Chains** — `sysio.chains::regchain({kind, code, external_chain_id, name, description, outpost})` —
     `[sysio.chains@active]`, one per chain (registered ACTIVE; there is no separate `activchain`). `outpost`
     is left empty here and filled by `setoutpost` in Stage 12:

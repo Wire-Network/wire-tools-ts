@@ -1,11 +1,25 @@
 import Fs from "node:fs"
 import Os from "node:os"
 import Path from "node:path"
+import { ethers } from "ethers"
 import { KeyType, PrivateKey } from "@wireio/sdk-core"
 import { EthereumFundingTool, KeyGenerator, NodeOwnerTier } from "@wireio/cluster-tool"
-import { Steps } from "@wireio/cluster-tool/orchestration"
+import { EthereumWallet } from "@wireio/cluster-tool/clients/ethereum"
+import {
+  OperatorDaemonArtifactsKey,
+  Steps,
+  type ClusterBuildContext
+} from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
+import { ethereumKeyPairFromWallet } from "@wireio/cluster-tool/utils"
 import { fixtureContext } from "../../../config/clusterBuildContextFixture.js"
+import {
+  BarAddress,
+  BarInterface,
+  mineTransactions,
+  nodeCommitTrackedLog,
+  stageOutpostArtifacts
+} from "../../../tools/ethereum/outpostContractFixture.js"
 
 const { commit: CommitSteps, mint: MintSteps, registration: RegistrationSteps } =
   Steps.nodeOwner
@@ -255,5 +269,127 @@ describe("Steps.nodeOwner.mint + commit", () => {
         AbortSignal.abort()
       )
     ).rejects.toThrow()
+  })
+})
+
+describe("Steps.nodeOwner.commit tracked commitments", () => {
+  /** The Wire account a claim names. */
+  const Account = "govd"
+  /** The commitment id BAR assigns the claim. */
+  const CommitId = ethers.id("govd-commitment")
+  const signal = new AbortController().signal,
+    commitInput = {
+      kind: "NodeOwnerCommitSteps.CommitNodeInput",
+      tier: NodeOwnerTier.T1,
+      wireAccountName: Account,
+      wirePublicKey: OwnerKey
+    } as const,
+    refundInput = {
+      kind: "NodeOwnerCommitSteps.RefundTrackedCommitInput",
+      wireAccountName: Account
+    } as const
+  let root: string, ctx: ClusterBuildContext
+
+  beforeEach(() => {
+    root = Fs.mkdtempSync(Path.join(Os.tmpdir(), "node-owner-commit-"))
+    const ethereumPath = Path.join(root, "wire-ethereum"),
+      dataPath = Path.join(root, "data")
+    stageOutpostArtifacts(ethereumPath)
+    EthereumWallet.saveWallet(
+      dataPath,
+      EthereumWallet.DeployerWalletName,
+      ethereumKeyPairFromWallet(ethers.Wallet.createRandom())
+    )
+    ctx = fixtureContext({ ethereumPath, dataPath })
+    ctx.outputs.set(OperatorDaemonArtifactsKey, {
+      ethereumAbiFiles: [],
+      ethereumAddresses: { BAR: BarAddress },
+      solanaProgramId: "",
+      solanaIdlFile: ""
+    })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  /** The `NodeCommitTracked` log of the depositor's claim for `account`, from `address`. */
+  const trackedLog = (account: string, address = BarAddress) =>
+    nodeCommitTrackedLog(
+      CommitId,
+      ctx.ethereum.wallet.address,
+      NodeOwnerTier.T1,
+      account,
+      address
+    )
+
+  it("commitIdKey names each account's commitment separately", () => {
+    expect(CommitSteps.commitIdKey(Account).name).toBe(`bar-commit-${Account}`)
+    expect(CommitSteps.commitIdKey("gove").name).not.toBe(
+      CommitSteps.commitIdKey(Account).name
+    )
+  })
+
+  it("commitNode records the id of the commitment BAR tracked", async () => {
+    const send = mineTransactions([trackedLog(Account)])
+    await CommitSteps.runCommitNode(ctx, commitInput, signal)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(ctx.outputs.assert(CommitSteps.commitIdKey(Account))).toBe(CommitId)
+  })
+
+  it("commitNode fails when BAR tracked no commitment, ignoring another contract's log", async () => {
+    mineTransactions([
+      trackedLog(Account, "0x00000000000000000000000000000000000000c1")
+    ])
+    await expect(
+      CommitSteps.runCommitNode(ctx, commitInput, signal)
+    ).rejects.toThrow(/no NodeCommitTracked event for govd/)
+    expect(ctx.outputs.get(CommitSteps.commitIdKey(Account))).toBeFalsy()
+  })
+
+  it("commitNode refuses a commitment tracked for another account", async () => {
+    mineTransactions([trackedLog("gove")])
+    await expect(
+      CommitSteps.runCommitNode(ctx, commitInput, signal)
+    ).rejects.toThrow()
+    expect(ctx.outputs.get(CommitSteps.commitIdKey(Account))).toBeFalsy()
+  })
+
+  it("refundTrackedCommit carries the refused claim's account", () => {
+    const step = CommitSteps.planRefundTrackedCommit(
+      Report.Actor.User,
+      "refund",
+      "refund govd",
+      {},
+      Account
+    )
+    expect(step.name).toBe("refund")
+    expect(step.input).toEqual(refundInput)
+    expect(step.runner).toBe(CommitSteps.runRefundTrackedCommit)
+  })
+
+  it("refundTrackedCommit sends ONE BAR.refundNodeCommit for the recorded id", async () => {
+    const send = mineTransactions()
+    ctx.outputs.set(CommitSteps.commitIdKey(Account), CommitId)
+    await CommitSteps.runRefundTrackedCommit(ctx, refundInput, signal)
+    expect(send).toHaveBeenCalledTimes(1)
+    const [request] = send.mock.calls[0]
+    expect(String(request.to).toLowerCase()).toBe(BarAddress)
+    expect(request.data).toBe(
+      BarInterface.encodeFunctionData("refundNodeCommit", [CommitId])
+    )
+  })
+
+  it("refundTrackedCommit sends nothing for an unrecorded claim or an aborted step", async () => {
+    const send = mineTransactions()
+    await expect(
+      CommitSteps.runRefundTrackedCommit(ctx, refundInput, signal)
+    ).rejects.toThrow()
+    ctx.outputs.set(CommitSteps.commitIdKey(Account), CommitId)
+    await expect(
+      CommitSteps.runRefundTrackedCommit(ctx, refundInput, AbortSignal.abort())
+    ).rejects.toThrow()
+    expect(send).not.toHaveBeenCalled()
   })
 })

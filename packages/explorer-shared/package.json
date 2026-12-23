@@ -29,7 +29,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/cluster-tool-shared": "workspace:*",
     "@wireio/debugging-shared": "workspace:*",
-    "@wireio/opp-typescript-models": "^1.0.56",
+    "@wireio/opp-typescript-models": "^1.0.65",
     "@wireio/sdk-core": "^1.0.123",
     "@wireio/shared": "^1.0.109",
     "ethers": "^6.14.0",

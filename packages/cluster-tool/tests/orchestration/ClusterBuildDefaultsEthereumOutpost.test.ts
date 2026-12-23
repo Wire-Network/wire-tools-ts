@@ -26,6 +26,7 @@ const CreatePanicStep = "create-ethereum-panic-account"
 const FundPanicStep = "fund-ethereum-panic-account"
 const DeployStep = "deploy-ethereum"
 const VerifyPoolStep = "verify-syndication-pool"
+const EnableTrackedNodeCommitsStep = "enable-tracked-node-commits"
 const IntervalMiningStep = "enable-interval-mining"
 /** The four wallet steps — every one absent in external-outpost mode. */
 const WalletSteps = [
@@ -69,6 +70,7 @@ describe("ClusterBuildDefaults — EthereumOutpost deployer + panic wallets", ()
       FundPanicStep,
       DeployStep,
       VerifyPoolStep,
+      EnableTrackedNodeCommitsStep,
       IntervalMiningStep
     ])
   })
@@ -117,6 +119,18 @@ describe("ClusterBuildDefaults — EthereumOutpost deployer + panic wallets", ()
     )
   })
 
+  it("turns on tracked node commits only after the depot contracts that handle them are deployed", async () => {
+    // The go-live runbook's order: `sysio.roa` and `sysio.msgch` first.
+    const cluster = await ClusterBuildDefaults.create(baseOptions()),
+      phases = collectPhaseNames(cluster.children)
+    ;["Roa", "OPPContracts"].forEach(phase => {
+      expect(phases).toContain(phase)
+      expect(phases.indexOf(phase)).toBeLessThan(
+        phases.indexOf(EthereumOutpostPhase)
+      )
+    })
+  })
+
   it("omits the phase — and with it every wallet step — in external-outpost mode", async () => {
     const cluster = await ClusterBuildDefaults.create({
         ...baseOptions(),
@@ -129,5 +143,6 @@ describe("ClusterBuildDefaults — EthereumOutpost deployer + panic wallets", ()
       EthereumOutpostPhase
     )
     WalletSteps.forEach(name => expect(steps).not.toContain(name))
+    expect(steps).not.toContain(EnableTrackedNodeCommitsStep)
   })
 })

@@ -613,7 +613,10 @@ bonds an envelope's request (`planBondEnvelope`, `planApproveAndClaim`). On the
 outposts, the Ethereum deploy config names the panic account (the persisted
 random wallet `EthereumWallet.PanicWalletName`, created and funded by the
 `EthereumOutpost` phase's `EthereumFundingTool` steps), `maxSyndicationPerTransfer` and
-`yieldDeadband` (`verify-syndication-pool` reads them back), and the Solana surface
+`yieldDeadband` (`verify-syndication-pool` reads them back), and
+`enable-tracked-node-commits` turns on commit-correlated node escrow on `BAR` for every
+local cluster (`planCommitNode` records each commitment's id under
+`Steps.nodeOwner.commit.commitIdKey`); the Solana surface
 runs `set-max-syndication --fresh` and `set_panic` to the harness panic keypair
 (`SolanaFundingTool.PanicKeypairName`). The outpost writes a flow drives —
 syndicating, donating custody, pulling the stop and paying a stored desyndication —

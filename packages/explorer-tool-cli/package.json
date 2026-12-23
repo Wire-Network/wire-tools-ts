@@ -30,7 +30,7 @@
   "dependencies": {
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/explorer-shared": "workspace:*",
-    "@wireio/opp-typescript-models": "^1.0.56",
+    "@wireio/opp-typescript-models": "^1.0.65",
     "@wireio/shared": "^1.0.109",
     "lodash": "^4.17.23",
     "source-map-support": "^0.5.21",
