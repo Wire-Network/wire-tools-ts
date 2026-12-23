@@ -178,7 +178,7 @@ async function runRoutedReturns(ctx, signal) {
   const initialNonce = await eth.getNonce("pending");
   for (const [i,id] of orderIds.entries()) {
     const send = await origin.syndicateEthForSwap(
-      publicKey,id,`0x${terms[i]}`,500_000_000n,
+      publicKey,id,`0x${terms[i]}`,500_000_000n,deadline,
       {value:nativeValues[i]}
     );
     const mined = await send.wait();
