@@ -95,7 +95,7 @@ async function runSolOriginOrders(ctx, signal) {
   await wait(token.approve(other.address,shopApproval));
   const startingLiqEth = await token.balanceOf(receiverAddress);
 
-  const deadline = String(Math.floor(Date.now()/1000)+1200);
+  const deadline = String(Math.floor(Date.now()/1000)+C.OrderLifetimeSec);
   const terms = {
     input:"0.500000000 LIQSOL",
     min_return:"0.200000000 LIQETH",

@@ -2,7 +2,7 @@
 const {createHash} = require("node:crypto");
 const {createReadStream} = require("node:fs");
 const {
-  ClusterBuildPhase, Constants, EthereumFundingTool, FlowCLI, FlowScenario, Report,
+  ClusterBuildPhase, Constants, EthereumFundingTool, FlowCLI, FlowScenario, ProtocolTiming, Report,
   SolanaFundingTool, SolanaLiqSyndicationTool, Steps, SyndicationScenario, SyndicationUserSteps,
   WireState, verifyStep
 } = require("@wireio/cluster-tool");
@@ -69,11 +69,11 @@ class LIQSwapOrdersScenario extends FlowScenario {
     );
     ClusterBuildPhase.create(cluster,"SolToEthOrders","Two Solana-origin swap orders").push(
       verifyStep(Actor.User,"sol-to-eth-orders","Verify signed approvals, stalled-order retry and ETH settlement",
-        runSolOriginOrders,{timeoutMs:600_000})
+        runSolOriginOrders,ProtocolTiming.pollStepOptions(C.ScenarioBudgetMs))
     );
     ClusterBuildPhase.create(cluster,"EthToSolOrders","Two Ethereum-origin swap orders").push(
       verifyStep(Actor.User,"eth-to-sol-orders","Verify signed approvals, actual OPP returns and SOL settlement",
-        runRoutedReturns,{timeoutMs:600_000})
+        runRoutedReturns,ProtocolTiming.pollStepOptions(C.ScenarioBudgetMs))
     );
   }
 }

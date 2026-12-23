@@ -115,7 +115,7 @@ async function runRoutedReturns(ctx, signal) {
   await call("sysio","setacctram","sysio",{account:holder,ram_bytes:8192});
   await call("sysio","setacctram","sysio",{account:keeper,ram_bytes:8192});
   await swapCall("allowswap",holder,{keeper});
-  const deadline = String(Math.floor(Date.now()/1000) + 1200);
+  const deadline = String(Math.floor(Date.now()/1000) + C.OrderLifetimeSec);
   const orderTerms = {
     input:"0.500000000 LIQETH",
     min_return:`0.200000000 ${C.LIQTokenCodename}`,
