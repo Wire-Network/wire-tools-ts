@@ -1,26 +1,145 @@
 import Assert from "node:assert"
+import { Asset, Bytes, contracts, SysioContracts } from "@wireio/sdk-core"
 
 import {
   ClusterBuildPhase,
+  ClusterBuildStep,
   Report,
   BatchOperatorUnderwritingSteps as UnderwritingSteps,
   SolanaLiqSyndicationTool,
   EthereumFundingTool,
   EthereumSyndicationTool,
+  ethereumPublicKeyFromWallet,
+  NodeOwnerTier,
   Constants as HarnessConstants,
+  WireNodeOwnerTool,
   WireSyndicationTool,
+  WireClient,
   Steps,
   SyndicationUserSteps,
   pollUntil,
   verifyStep,
   SyndicationScenario,
   type ClusterBuild,
+  type ClusterBuildContext,
+  type StepInput,
   type ClusterBuildOptions,
   ProtocolTiming
 } from "@wireio/cluster-tool"
 import { SyndicationPluginUnderwritingScenarioConstants as Constants } from "./SyndicationPluginUnderwritingScenarioConstants.js"
 
 const { Actor } = Report
+
+/** Input of each Ethereum payout step — the wallet it proves or pays. */
+interface EthereumPayoutInput extends StepInput {
+  readonly kind: "SyndicationPluginUnderwritingScenario.EthereumPayoutInput"
+  /** Durable handle of the payout wallet. */
+  readonly walletName: string
+}
+
+/**
+ * Verify body — the alias is a Tier 3 node linked to the syndicator's Ethereum
+ * wallet, and that wallet still funds {@link Constants.EthereumUser}. The
+ * registration records a refusal instead of failing, so only this read proves it.
+ *
+ * @param ctx - The build context.
+ */
+export async function verifyEthereumAliasRegistered(
+  ctx: ClusterBuildContext
+): Promise<void> {
+  const node = await WireNodeOwnerTool.readNodeOwner(ctx.wire, Constants.EthereumAlias),
+    authex = new contracts.sysio.authex.AuthexClient({ client: ctx.wire.api }),
+    { address } = EthereumFundingTool.signer(ctx, Constants.EthereumWalletName),
+    links = await authex.getLinksByEthereumAddress(address)
+  Assert.equal(Number(node?.tier), NodeOwnerTier.T3, "the alias must be a registered Tier 3 node")
+  Assert.deepEqual(
+    links.map(({ username }) => username).sort(),
+    [Constants.EthereumAlias, Constants.EthereumUser].sort(),
+    "the wallet must be linked to the funding account and the alias"
+  )
+  Assert.equal(
+    await authex.getEthereumFundingAccount(address),
+    Constants.EthereumUser,
+    "the wallet must still fund the first linked account"
+  )
+}
+
+async function setPayout(
+  ctx: ClusterBuildContext,
+  input: EthereumPayoutInput,
+  signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted()
+  const wallet = EthereumFundingTool.signer(ctx, input.walletName)
+  const { EvmWalletRole, signEvmWalletRole } = contracts.sysio.authex
+  const { chain_id: wireChainId } = await ctx.wire.getInfo()
+  const proof = await signEvmWalletRole({
+    wireChainId,
+    role: EvmWalletRole.Payout,
+    account: Constants.EthereumUser,
+    chainCode: HarnessConstants.ETHEREUM_CHAIN_CODENAME,
+    signer: {
+      pubKey: ethereumPublicKeyFromWallet(wallet),
+      sign: async payload =>
+        Bytes.from((await wallet.signMessage(payload)).slice(2)).array
+    }
+  })
+  await ctx.wire
+    .getSysioContract(SysioContracts.SysioContractName.synd)
+    .actions.setevmpayout.invoke(
+      {
+        holder: proof.account,
+        chain_code: proof.chainCode,
+        address: proof.address,
+        proof: proof.proof,
+        nonce: proof.nonce
+      },
+      { authorization: WireClient.activeAuthorization(proof.account) }
+    )
+}
+
+async function sendPayout(
+  ctx: ClusterBuildContext,
+  input: EthereumPayoutInput
+): Promise<void> {
+  const holder = Constants.EthereumUser
+  const address = EthereumFundingTool.signer(ctx, input.walletName)
+    .address.slice(2)
+    .toLowerCase()
+  const maxFee = await WireSyndicationTool.readDesyndicationFee(
+    ctx,
+    Constants.ReturnQuantity
+  )
+  await ctx.wire
+    .getSysioContract(SysioContracts.SysioContractName.synd)
+    .actions.desyndevm.invoke(
+      {
+        holder,
+        quantity: Constants.ReturnQuantity,
+        max_fee: maxFee,
+        expected_address: address
+      },
+      { authorization: WireClient.activeAuthorization(holder) }
+    )
+}
+
+async function refuseStalePayout(
+  ctx: ClusterBuildContext,
+  input: EthereumPayoutInput,
+  signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted()
+  await Assert.rejects(sendPayout(ctx, input), /payout destination changed/)
+}
+
+async function returnToPayout(
+  ctx: ClusterBuildContext,
+  input: EthereumPayoutInput,
+  signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted()
+  await sendPayout(ctx, input)
+}
 
 /**
  * Prove the batch_operator_plugin's underwriter role, configured properly, underwrites
@@ -233,6 +352,22 @@ export class SyndicationPluginUnderwritingScenario extends SyndicationScenario {
         Constants.EthereumUser,
         Constants.EthereumWalletName
       ),
+      Steps.nodeOwner.registration.planRegisterNodeOwner(
+        Actor.User,
+        "register-ethereum-node-alias",
+        "register a Tier 3 node with the same Ethereum depositor as the funding account",
+        SyndicationScenario.WriteOptions,
+        Constants.EthereumAlias,
+        NodeOwnerTier.T3,
+        Constants.EthereumWalletName,
+        HarnessConstants.DEV_K1_PUBLIC_KEY
+      ),
+      verifyStep(
+        Actor.Sysio,
+        "ethereum-node-alias-registered",
+        "the alias is a Tier 3 node sharing the funding account's Ethereum wallet",
+        verifyEthereumAliasRegistered
+      ),
       verifyStep(
         Actor.Sysio,
         "ethereum-underwriting-funded",
@@ -342,7 +477,8 @@ export class SyndicationPluginUnderwritingScenario extends SyndicationScenario {
           const accounts = UnderwritingSteps.fundedOperatorAccounts(ctx),
             before = ctx.outputs.assert(Constants.EthereumBefore),
             principal =
-              before.holder + ctx.outputs.assert(Constants.EthereumCreditedAmount)
+              before.holder +
+              ctx.outputs.assert(Constants.EthereumCreditedAmount)
           // Waits on the holder's credit, not the envelope row: the operators' housekeeping
           // prunes a released envelope once its approval is acknowledged.
           await pollUntil(
@@ -371,6 +507,15 @@ export class SyndicationPluginUnderwritingScenario extends SyndicationScenario {
             "the holder must hold exactly its LIQETH principal"
           )
           Assert.equal(
+            await WireSyndicationTool.readLiqBalance(
+              ctx,
+              Constants.EthereumAlias,
+              token
+            ),
+            0n,
+            "syndication must not credit the node alias"
+          )
+          Assert.equal(
             balances.reduce((sum, balance) => sum + balance, 0n),
             before.operators,
             "all operator LIQETH underwriting capital must be returned"
@@ -391,6 +536,124 @@ export class SyndicationPluginUnderwritingScenario extends SyndicationScenario {
           Assert.ok(!(await WireSyndicationTool.readCord(ctx))?.pulled)
         },
         SyndicationScenario.VerifyOptions
+      ),
+      EthereumFundingTool.planCreateWallet(
+        Actor.User,
+        "create-payout-wallet",
+        "create a distinct payout wallet",
+        options,
+        Constants.PayoutWalletName,
+        "plugin underwriting — independent Ethereum payout wallet"
+      ),
+      ClusterBuildStep.create<ClusterBuildContext, EthereumPayoutInput>(
+        Actor.User,
+        "set-original-payout",
+        "prove the original wallet as a payout destination",
+        options,
+        {
+          kind: "SyndicationPluginUnderwritingScenario.EthereumPayoutInput",
+          walletName: Constants.EthereumWalletName
+        },
+        setPayout
+      ),
+      ClusterBuildStep.create<ClusterBuildContext, EthereumPayoutInput>(
+        Actor.User,
+        "rotate-payout",
+        "prove and set the distinct Ethereum payout",
+        options,
+        {
+          kind: "SyndicationPluginUnderwritingScenario.EthereumPayoutInput",
+          walletName: Constants.PayoutWalletName
+        },
+        setPayout
+      ),
+      ClusterBuildStep.create<ClusterBuildContext, EthereumPayoutInput>(
+        Actor.User,
+        "refuse-stale-payout",
+        "refuse a return with the previous reviewed destination",
+        options,
+        {
+          kind: "SyndicationPluginUnderwritingScenario.EthereumPayoutInput",
+          walletName: Constants.EthereumWalletName
+        },
+        refuseStalePayout
+      ),
+      ClusterBuildStep.create<ClusterBuildContext, EthereumPayoutInput>(
+        Actor.User,
+        "return-to-rotated-payout",
+        "return a portion of the LIQETH to the new wallet",
+        options,
+        {
+          kind: "SyndicationPluginUnderwritingScenario.EthereumPayoutInput",
+          walletName: Constants.PayoutWalletName
+        },
+        returnToPayout
+      ),
+      verifyStep(
+        Actor.EthereumOutpost,
+        "verify-rotated-payout",
+        "only the new payout address receives the return",
+        async ctx => {
+          const wallet = EthereumFundingTool.signer(ctx, Constants.PayoutWalletName)
+          const { rows, more } = await ctx.wire
+            .getSysioContract(SysioContracts.SysioContractName.synd)
+            .tables.returns.query({ limit: SyndicationScenario.QueryLimit })
+          const payouts = rows.filter(
+            row =>
+              row.holder === Constants.EthereumUser && row.token_code === token
+          )
+          Assert.ok(!more)
+          Assert.equal(payouts.length, 1)
+          const payout = payouts[0]
+          const fee = BigInt(
+            await WireSyndicationTool.readDesyndicationFee(ctx, Constants.ReturnQuantity)
+          )
+          const net = BigInt(Asset.from(Constants.ReturnQuantity).units.toString()) - fee
+          await pollUntil(
+            "the new Ethereum wallet receives LIQETH",
+            async () =>
+              (await EthereumSyndicationTool.readLiqEthBalance(
+                ctx,
+                wallet.address
+              )) > 0n,
+            ProtocolTiming.DoubleHopBudgetMs,
+            SyndicationScenario.PollMs
+          )
+          const payment =
+            await EthereumSyndicationTool.readDesyndicationPayment(
+              ctx,
+              BigInt(payout.request_id)
+            )
+          Assert.equal(
+            payment.recipient.toLowerCase(),
+            wallet.address.toLowerCase()
+          )
+          Assert.equal(payment.depotAmount, net)
+          Assert.equal(
+            payment.nativeAmount,
+            UnderwritingSteps.ethereumNativeAmount(net)
+          )
+          const auth = new contracts.sysio.authex.AuthexClient({
+            client: ctx.wire.api
+          })
+          const original = EthereumFundingTool.signer(
+            ctx,
+            Constants.EthereumWalletName
+          )
+          Assert.equal(
+            await auth.getEthereumFundingAccount(original.address),
+            Constants.EthereumUser
+          )
+          Assert.equal(
+            await auth.getEthereumFundingAccount(wallet.address),
+            null
+          )
+        },
+        {
+          timeoutMs:
+            ProtocolTiming.DoubleHopBudgetMs +
+            ProtocolTiming.PollDeadlineBufferMs
+        }
       )
     )
   }

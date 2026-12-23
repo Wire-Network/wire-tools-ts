@@ -1,7 +1,4 @@
-import {
-  BatchOperatorUnderwritingSteps,
-  outputKey
-} from "@wireio/cluster-tool"
+import { BatchOperatorUnderwritingSteps, outputKey } from "@wireio/cluster-tool"
 
 /** The syndications, pair rules and typed cross-step state of the plugin-underwriting flow. */
 export namespace SyndicationPluginUnderwritingScenarioConstants {
@@ -27,6 +24,12 @@ export namespace SyndicationPluginUnderwritingScenarioConstants {
   export const EthereumWalletName = "plugin-underwriting-ethereum-user"
   /** WIRE destination owned by the independent Ethereum syndicator. */
   export const EthereumUser = "synd.ethuser"
+  /** Tier 3 node account registered from {@link EthereumUser}'s depositor wallet; never credited by a syndication. */
+  export const EthereumAlias = "ethnodealias"
+  /** Durable handle of the distinct wallet the Ethereum return is paid to. */
+  export const PayoutWalletName = "plugin-underwriting-ethereum-payout"
+  /** The part of the Ethereum syndication {@link EthereumUser} returns to the payout wallet. */
+  export const ReturnQuantity = "0.100000000 LIQETH"
   /** The syndicated amount in native liqETH precision (`BatchOperatorUnderwritingSteps.ethereumNativeAmount`). */
   export const EthereumNativeAmount =
     BatchOperatorUnderwritingSteps.ethereumNativeAmount(EthereumPlan.amount)

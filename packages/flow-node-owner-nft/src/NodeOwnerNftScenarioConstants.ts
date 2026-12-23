@@ -47,6 +47,18 @@ export namespace NodeOwnerNftScenarioConstants {
   export const NonEmKeyAccount = "nftf"
   /** Commit-path owner — claimed via `BAR.commitNode` on the outpost, registered through OPP. */
   export const CommitPathAccount = "nftg"
+  /** Second node of the commit path's depositor, tier 3, under {@link OtherWireKey}. */
+  export const SharedDepositorAccount = "sharednode"
+  /** Further tier-3 nodes committed by the same depositor. */
+  export const SharedTierThreeAccounts = ["sharedthird", "sharedlast"] as const
+  /** Tier-2 nodes committed by the same depositor. */
+  export const SharedTierTwoAccounts = ["sharedsecond", "sharedseat"] as const
+  /** Second tier-1 node committed by the same depositor. */
+  export const SharedTierOneAccount = "sharea"
+  /** Existing account a tracked commitment names → rejected on BAR, then refunded. */
+  export const RefundedCommitAccount = ExistingAccount
+  /** Existing account a second tracked commitment names → rejected, its unit left in escrow. */
+  export const UnrefundedCommitAccount = WrongKeyAccount
 
   /** Tier below the depot's [1,3] window → hard abort. */
   export const TierBelowMinimum = 0
@@ -83,6 +95,14 @@ export namespace NodeOwnerNftScenarioConstants {
 
   /** ERC-1155 units minted from MockWireNodes (the contract charges `1 ether` per unit). */
   export const MintAmount = 1
+  /** Tier-3 units the shared depositor mints: one per tier-3 commitment, refused ones included. */
+  export const SharedTierThreeMintAmount = 5
+  /** Tier-2 units the shared depositor mints: one per {@link SharedTierTwoAccounts} entry. */
+  export const SharedTierTwoMintAmount = SharedTierTwoAccounts.length
+  /** Tier-1 units the shared depositor mints for {@link SharedTierOneAccount}. */
+  export const SharedTierOneMintAmount = 1
+  /** Tier-3 units back with the depositor after the refund: every other one stays escrowed. */
+  export const RefundedTierThreeBalance = 1n
   /** Expected `viewTotalSupply` delta after the mint. */
   export const ExpectedSupplyDelta = 1n
   /** Minimum `balanceOf(minter, tier)` after the mint. */
@@ -93,9 +113,14 @@ export namespace NodeOwnerNftScenarioConstants {
 
   /**
    * Outpost-act → depot-verify deadline for the commit-path claim: the
-   * NODE_OWNER_REG attestation rides the next outbound OPP envelope (one hop).
+   * NODE_OWNER_REG_V2 attestation rides the next outbound OPP envelope (one hop).
    */
   export const CommitPathDeadlineMs = ProtocolTiming.SingleHopBudgetMs
+  /**
+   * Outpost-act → depot → outpost deadline for a tracked commitment's result:
+   * the claim's hop to the depot, then the result's hop back to BAR.
+   */
+  export const TrackedOutcomeDeadlineMs = ProtocolTiming.DoubleHopBudgetMs
   /** Poll gap while waiting for the commit-path depot rows. */
   export const CommitPathPollIntervalMs = 5_000
 }
