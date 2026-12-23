@@ -627,8 +627,10 @@ contract/mint addresses via the same shapes.
     `{sym:"9,LIQSOL", chain_code:slug("SOLANA"), token_code:slug("LIQSOL")}`. Syndicated outpost custody is
     minted 1:1 into these symbols.
 35. **Underwriting + syndication rules:**
-    - `sysio.bond::setconfig({hold_bps:1000})` — `[sysio.bond@active]` — the hold bond, in bps of a request's
-      covered amount (the contract default, set explicitly).
+    - `sysio.bond::setconfig({hold_bps:1000, exempt_min_increments:100})` — `[sysio@active]` — the hold bond,
+      in bps of a request's covered amount, and the bond on one `sysio.*` request that exempts its underwriter
+      from subjective billing, in increments of 0.01 token: one whole token (the contract defaults, set
+      explicitly).
     - `sysio.synd::setconfig({...})` — `[sysio.synd@active]`, one per shadow pair (`ETHEREUM/LIQETH`,
       `SOLANA/LIQSOL`). A pair with no row releases no syndication and accepts no desyndication:
 

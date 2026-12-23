@@ -104,6 +104,12 @@ export namespace RegistrySteps {
    */
   export const BondHoldBps = 1000
   /**
+   * Bond on one `sysio.*` request that exempts its underwriter from subjective billing, in
+   * `sysio.bond` increments of 0.01 token: one whole token, the contract's own default, set
+   * explicitly so the bootstrap states it.
+   */
+  export const BondExemptMinimumIncrements = 100
+  /**
    * Fee on each released syndication tranche (bps). The bootstrap charges none: the
    * only fee planned is on desyndication. A flow that exercises the syndication fee
    * path sets its own through `sysio.synd::setconfig` in its scenario and restores this.
@@ -901,9 +907,9 @@ export namespace RegistrySteps {
 
   /**
    * ONE phase configuring underwriting and syndication, after the shadow symbols exist:
-   * `sysio.bond::setconfig` ({@link BondHoldBps}), one `sysio.synd::setconfig` per shadow
-   * pair ({@link syndicationConfigRegistrations}), then the verify Steps of the
-   * syndication preconditions: one that every shadow is at the depot frame's precision,
+   * `sysio.bond::setconfig` ({@link BondHoldBps}, {@link BondExemptMinimumIncrements}), one
+   * `sysio.synd::setconfig` per shadow pair ({@link syndicationConfigRegistrations}), then the
+   * verify Steps of the syndication preconditions: one that every shadow is at the depot frame's precision,
    * and one per shadow that its `(chain, token)` is an active TOKEN_KIND_LIQ token with an
    * active binding (without it `sysio.msgch` drops every `SYNDICATE_LIQ` of the pair). Registry setup a
    * real depot performs too, so the bootstrap composes it unconditionally. Self-registers
@@ -933,9 +939,9 @@ export namespace RegistrySteps {
       BondContractSteps.planSetconfig<C>(
         Report.Actor.Sysio,
         "configure-bond",
-        "set sysio.bond's hold bond",
+        "set sysio.bond's hold bond and billing exemption minimum",
         options,
-        { hold_bps: BondHoldBps }
+        { hold_bps: BondHoldBps, exempt_min_increments: BondExemptMinimumIncrements }
       ),
       ...syndicationConfigRegistrations(outpostEpochDurationSec, windowSec).map(registration =>
         SyndContractSteps.planSetconfig<C>(

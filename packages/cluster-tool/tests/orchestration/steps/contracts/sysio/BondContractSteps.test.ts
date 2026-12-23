@@ -34,7 +34,7 @@ describe("Steps.contracts.sysio.bond", () => {
   afterEach(() => jest.restoreAllMocks())
 
   it("setconfig carries the bond::setconfig data and binds runSetconfig", () => {
-    const data: SysioContracts.SysioBondSetconfigAction = { hold_bps: 1000 }
+    const data: SysioContracts.SysioBondSetconfigAction = { hold_bps: 1000, exempt_min_increments: 100 }
     const step = Steps.contracts.sysio.bond.planSetconfig(
       Report.Actor.Underwriter,
       "bond-setconfig",
@@ -50,7 +50,7 @@ describe("Steps.contracts.sysio.bond", () => {
   it("runSetconfig pushes bond::setconfig as the system account", async () => {
     const { ctx, contract, getSysioContract } = bondContext(),
       invoke = jest.spyOn(contract.actions.setconfig, "invoke").mockResolvedValue(undefined),
-      data: SysioContracts.SysioBondSetconfigAction = { hold_bps: 1000 }
+      data: SysioContracts.SysioBondSetconfigAction = { hold_bps: 1000, exempt_min_increments: 100 }
     await Steps.contracts.sysio.bond.runSetconfig(
       ctx,
       { kind: "BondContractSteps.SetconfigInput", data },
@@ -271,7 +271,7 @@ describe("Steps.contracts.sysio.bond", () => {
     const { ctx, contract } = bondContext(),
       invoke = jest.spyOn(contract.actions.setconfig, "invoke").mockResolvedValue(undefined),
       controller = new AbortController(),
-      data: SysioContracts.SysioBondSetconfigAction = { hold_bps: 1000 }
+      data: SysioContracts.SysioBondSetconfigAction = { hold_bps: 1000, exempt_min_increments: 100 }
     controller.abort()
     await expect(
       Steps.contracts.sysio.bond.runSetconfig(
