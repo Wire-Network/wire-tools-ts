@@ -10,6 +10,7 @@ const {SlugName} = require("@wireio/sdk-core");
 const C = require("./constants.js");
 const {runRoutedReturns} = require("./eth-to-sol.js");
 const {runSolOriginOrders} = require("./sol-to-eth.js");
+const {planFundFastExitPool,planInitializeSolanaFastExitPool} = require("./steps/index.js");
 
 class LIQSwapOrdersScenario extends FlowScenario {
   name = "flow-liq-swap-orders";
@@ -55,6 +56,17 @@ class LIQSwapOrdersScenario extends FlowScenario {
         write,C.UserAccount,C.EthereumWalletName)
     );
     // Real SOL syndications establish recorded outpost principal for the later SOL returns.
+    ClusterBuildPhase.create(cluster,"EthereumFastExitLiquidity","Fund the actual Ethereum fast exit pool").push(
+      EthereumFundingTool.planCreateWallet(Actor.User,"create-fast-exit-provider","Create the pool liquidity provider",
+        write,C.FastExitPoolWalletName),
+      EthereumFundingTool.planSetBalance(Actor.User,"fund-fast-exit-provider","Fund the pool liquidity provider",
+        outpost,C.FastExitPoolWalletName,C.FastExitPoolFundingWei+C.EthereumExecutorGasWei),
+      planFundFastExitPool(Actor.User,"join-fast-exit-pool","Join the actual liqETH fast exit pool",outpost)
+    );
+    ClusterBuildPhase.create(cluster,"SolanaFastExitLiquidity","Fund the actual Solana acquisition pool").push(
+      planInitializeSolanaFastExitPool(Actor.User,"initialize-solana-fast-exit-pool",
+        "Fund the native SOL pool used by on-chain origin route selection",outpost)
+    );
     ClusterBuildPhase.create(cluster,"SolToEthOrders","Two Solana-origin swap orders").push(
       verifyStep(Actor.User,"sol-to-eth-orders","Verify signed approvals, stalled-order retry and ETH settlement",
         runSolOriginOrders,{timeoutMs:600_000})

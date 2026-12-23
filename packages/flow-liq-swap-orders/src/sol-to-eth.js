@@ -15,6 +15,7 @@ const u64 = n => {
 const packed = object => Buffer.from(Serializer.encode({object}).array);
 const packedBytes = hex => Buffer.concat([Buffer.from([hex.length / 2]),Buffer.from(hex,"hex")]);
 const syndForSwap = createHash("sha256").update("global:synd_for_swap").digest().subarray(0,8);
+const {createNativeAcquisitionInstruction} = require("./tools/index.js");
 const SolanaBudget = 1_350_000;
 const wait = submitted => submitted.then(tx => tx.wait());
 const time = [C.CirculationTimeoutMs, C.CirculationPollMs];
@@ -70,9 +71,9 @@ async function runSolOriginOrders(ctx, signal) {
   const ethKey = ct.EthereumFundingTool.compressedPubkey(ctx,walletName);
   const receiverAddress = await receiver.getAddress();
   const provider = ctx.ethereum.provider;
-  const filler = Wallet.createRandom().connect(provider);
+  const executor = Wallet.createRandom().connect(provider);
   const other = Wallet.createRandom().connect(provider);
-  await ctx.ethereum.setBalance(filler.address,3_000_000_000_000_000_000n);
+  await ctx.ethereum.setBalance(executor.address,C.EthereumExecutorGasWei);
   await ctx.ethereum.setBalance(other.address,1_000_000_000_000_000_000n);
   const pool = ct.EthereumSyndicationTool.loadSyndicationPool(ctx,receiver);
   const token = ct.EthereumSyndicationTool.loadLiqEthToken(ctx,receiver);
@@ -81,6 +82,12 @@ async function runSolOriginOrders(ctx, signal) {
     "./artifacts/contracts/outpost/EthSwapSettlement.sol/EthSwapSettlement.json");
   const conversion = new Contract(outpostAddresses.EthSwapSettlement,artifact.abi,provider);
   const conversionAddress = await conversion.getAddress();
+  const liqethAddresses = ct.EthereumSyndicationTool.readDeployAddresses(ctx,"liqeth-addrs.json");
+  const fastExitArtifact = createRequire(join(ctx.config.ethereumPath,"package.json"))(
+    "./artifacts/contracts/swap/LiqETHSplitParityPool.sol/LiqETHSplitParityPool.json");
+  const fastExit = new Contract(liqethAddresses.LiqETHSplitParityPool,fastExitArtifact.abi,provider);
+  assert.equal((await conversion.fastExitPool()).toLowerCase(),(await fastExit.getAddress()).toLowerCase(),
+    "deployment must wire the canonical fast exit pool");
   const manager = ct.EthereumSyndicationTool.loadDepositManager(ctx,receiver);
   await wait(manager.deposit({value:500_000_000_000_000_000n}));
   const shopApproval = 100_000_000_000_000_000n;
@@ -140,7 +147,7 @@ async function runSolOriginOrders(ctx, signal) {
   )[0];
   const instructions = [];
   for (const [i,id] of approvalIds.entries()) {
-    const deposit = (await syndication.depositForLiqsolTransaction(ctx,sourceSigner,deposits[i],910+i)).instructions.at(-1);
+    const acquisition = await createNativeAcquisitionInstruction(ctx,userKey.publicKey,deposits[i],credits[i],910+i);
     const synd = (await syndication.syndTransaction(ctx,sourceSigner,credits[i])).instructions.at(-1);
     const hash = Buffer.from(approvalHashes[i],"hex");
     const approve = new TransactionInstruction({
@@ -152,8 +159,7 @@ async function runSolOriginOrders(ctx, signal) {
       ],
       data:Buffer.concat([syndForSwap,u64(credits[i]),u64(id),hash])
     });
-    assert.ok(deposit.programId.equals(synd.programId));
-    instructions.push([deposit,approve]);
+    instructions.push([acquisition,approve]);
   }
   const alt = await lookupTable(connection,payer,instructions,web3);
   const sources = [];
@@ -169,7 +175,8 @@ async function runSolOriginOrders(ctx, signal) {
       const latest = await connection.getLatestBlockhash("confirmed");
       const message = new TransactionMessage({
         payerKey:userKey.publicKey,recentBlockhash:latest.blockhash,
-        instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:SolanaBudget}),...writes]
+        instructions:[ComputeBudgetProgram.setComputeUnitLimit({units:SolanaBudget}),
+          ComputeBudgetProgram.requestHeapFrame({bytes:C.SolanaAcquisitionHeapBytes}),...writes]
       }).compileToV0Message([alt]);
       assert.equal(message.header.numRequiredSignatures,1);
       const tx = new VersionedTransaction(message);
@@ -295,19 +302,23 @@ async function runSolOriginOrders(ctx, signal) {
   assert.equal(await token.allowance(receiverAddress,other.address),0n);
 
   const nativeBefore = await provider.getBalance(receiverAddress,"pending");
+  const poolNativeBefore = await provider.getBalance(await fastExit.getAddress(),"pending");
+  const customerNonce = await provider.getTransactionCount(receiverAddress,"pending");
+  let totalNativeWei = 0n;
   const fills = [];
   for (const i of [1,0]) {
-    const fill = conversion.connect(filler).fillEthSwapOrder;
-    const value = [300_000_000_000_000_000n,250_000_000_000_000_000n][i];
-    const mined = await wait(fill(keys[i],{value,gasLimit:350_000n}));
-    assert.equal(mined.from.toLowerCase(),filler.address.toLowerCase());
+    const mined = await wait(conversion.connect(executor).settleEthSwapOrder(keys[i],{
+      gasLimit:C.EthereumSettlementGas
+    }));
+    assert.equal(mined.from.toLowerCase(),executor.address.toLowerCase());
     const filled = await conversion.autoConversions(keys[i]);
     assert.equal(filled.filled,true);
     const event = mined.logs.filter(log=>log.address.toLowerCase()===conversionAddress.toLowerCase())
       .map(log=>conversion.interface.parseLog(log)).find(log=>log?.name==="EthSwapFilled");
     assert.ok(event);
-    assert.equal(event.args.ethAmount,value);
-    assert.ok(event.args.ethAmount >= BigInt(terms.destination.min_native)*1_000_000_000n);
+    const value = event.args.ethAmount;
+    assert.ok(value >= delivered[i].minDepotEth*1_000_000_000n);
+    totalNativeWei += value;
     assert.equal(event.args.recipient.toLowerCase(),receiverAddress.toLowerCase());
     fills.push({id:ids[i],requestId:String(returns[i]),transaction:mined.hash,wei:String(value),
       liqEthWei:String(event.args.liqEthAmount)});
@@ -320,13 +331,18 @@ async function runSolOriginOrders(ctx, signal) {
   assert.equal(await balance("LIQSOL"),heldBeforeRevocation);
 
   const nativeAfter = await provider.getBalance(receiverAddress,"pending");
-  assert.equal(nativeAfter-nativeBefore,550_000_000_000_000_000n);
+  assert.equal(nativeAfter-nativeBefore,totalNativeWei);
+  assert.equal(poolNativeBefore-await provider.getBalance(await fastExit.getAddress(),"pending"),totalNativeWei,
+    "the actual fast exit pool supplies every wei of native payout");
+  assert.equal(await provider.getTransactionCount(receiverAddress,"pending"),customerNonce,
+    "Ethereum settlement must not require a customer transaction");
   console.log("SOL_ORIGIN_SWAP_PASS",JSON.stringify({
     ids,returns:returns.map(String),hashes,proposals,sources:sources.slice(0,2),executions,fills,
     credited:credits.slice(0,2).map(String),revocationProbe:{id:revocationProbe,source:sources[2]},
     authorizedLiqEth:delivered.map(row=>String(row.depotInput)),epochs:[...epochs],
     originWallet:userKey.publicKey.toBase58(),recipient:receiverAddress,keeper,keeperKey:keeperKey.toPublic().toString(),
-    filler:filler.address,unrelatedAllowanceTransaction:otherUse.hash,totalNativeWei:String(nativeAfter-nativeBefore)
+    executor:executor.address,fastExitPool:await fastExit.getAddress(),
+    unrelatedAllowanceTransaction:otherUse.hash,totalNativeWei:String(nativeAfter-nativeBefore)
   }));
 }
 module.exports = {runSolOriginOrders};

@@ -9,8 +9,15 @@ both directions.
 The cluster links both wallets and sets up the destination token
 allowances before accepting orders. The customer submits one origin
 transaction for each order. An independent keeper declares and executes
-the WIRE orders and triggers native settlement. The Ethereum filler uses
-its own ETH.
+the WIRE orders and triggers native settlement. Both destination chains use
+their funded fast exit pools. The Ethereum executor pays gas and supplies
+no payout capital; the test checks the pool's ETH debit equals the customer's
+native ETH credit and that settlement needs no customer Ethereum transaction.
+
+Both origins compare their actual fast pool against ordinary native staking
+on-chain. Ethereum executes acquisition and syndication inside `EthSwapOrigin`;
+Solana combines `acquire_native_liq` and the existing `synd_for_swap` in the same
+customer-signed transaction. The signed credit floor still gates the swap.
 
 The scenario checks two concurrent orders in each direction, exact
 terms approval, actual OPP returns, destination balance changes,
