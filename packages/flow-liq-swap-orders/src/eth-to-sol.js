@@ -269,13 +269,17 @@ async function runRoutedReturns(ctx, signal) {
   assert.deepEqual((await Promise.all(terms.map(readConversion))).map(order => BigInt(order.amount.toString())),
     expectedReturns);
   const updatedMin = 9_000_000n;
-  await (await origin.updateSwapOrder(publicKey,`0x${terms[1]}`,SOL/5n,updatedMin,false)).wait();
+  const reduction = 10_000_000n-updatedMin;
+  for (const delta of [reduction/2n,reduction-reduction/2n]) {
+    await (await origin.updateSwapOrder(publicKey,`0x${terms[1]}`,0n,delta,false)).wait();
+  }
   await ct.pollUntil("post-return origin update is recorded on WIRE",async () =>
-    BigInt(orderAt(await readOrders(),terms[1])?.revision ?? 0) === 1n,C.CirculationTimeoutMs,C.CirculationPollMs);
+    BigInt(orderAt(await readOrders(),terms[1])?.revision ?? 0) === 2n,C.CirculationTimeoutMs,C.CirculationPollMs);
   await swapCall("emitconv",keeper,{id:orderIds[1]});
   await ct.pollUntil("Solana receives the revised native floor",async () =>
     BigInt((await readConversion(terms[1]))?.minimum?.toString() ?? 0) === updatedMin,
     C.CirculationTimeoutMs,C.CirculationPollMs);
+  assert.equal(BigInt((await readConversion(terms[1])).revision.toString()),2n);
   assert.equal((await get(connection,normal)).amount,normalBefore-SOL/10n);
   const sell = hash => inst(swap,"settle_auto_conversion",[
     ...rewards(source),rw(order(hash)),ro(conversionAuthority),ro(pool),rw(vault),rw(poolLiq),ro(lp),

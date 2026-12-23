@@ -23,6 +23,8 @@ The scenario checks two concurrent orders in each direction, exact
 terms approval, actual OPP returns, destination balance changes,
 concurrent unrelated delegation, cancellation, expiry, replay,
 insufficient-balance retry, and revocation of a third approved order.
+Each origin also sends two equal positive native-minimum reductions and checks
+that WIRE adds both and delivers revision 2 with the resulting absolute floor.
 The local cluster uses the normal syndication queue with explicit test
 governance for unbonded intake.
 

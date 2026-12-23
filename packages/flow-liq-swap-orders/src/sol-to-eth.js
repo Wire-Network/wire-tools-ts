@@ -275,14 +275,18 @@ async function runSolOriginOrders(ctx, signal) {
     [Buffer.from("outbound_message_buffer")],core);
   const updateDiscriminator = createHash("sha256").update("global:update_origin_conversion").digest().subarray(0,8);
   const updatedMin = 190_000_000n;
-  const update = new TransactionInstruction({programId:core,keys:[
+  const reduction = 200_000_000n-updatedMin;
+  const update = delta => new TransactionInstruction({programId:core,keys:[
     {pubkey:userKey.publicKey,isSigner:true,isWritable:true},
     {pubkey:revisionAccount,isSigner:false,isWritable:true},
     {pubkey:outboundBuffer,isSigner:false,isWritable:true}
-  ],data:Buffer.concat([updateDiscriminator,hash,u64(ids[0]),u64(200_000_000n),u64(updatedMin),Buffer.from([0])])});
-  await web3.sendAndConfirmTransaction(connection,new web3.Transaction().add(update),[userKey]);
+  ],data:Buffer.concat([updateDiscriminator,hash,u64(ids[0]),u64(0n),u64(delta),Buffer.from([0])])});
+  // Two equal positive reductions are independent updates, not duplicate values.
+  for (const delta of [reduction/2n,reduction-reduction/2n]) {
+    await web3.sendAndConfirmTransaction(connection,new web3.Transaction().add(update(delta)),[userKey]);
+  }
   await ct.pollUntil("Solana revision accepted on WIRE",async () =>
-    (await rows()).some(row=>row.destination.terms_id===hashes[0] && BigInt(row.revision)===1n),...time);
+    (await rows()).some(row=>row.destination.terms_id===hashes[0] && BigInt(row.revision)===2n),...time);
   const keys = hashes.map(hash=>`0x${hash}`);
   for (const key of keys) assert.equal((await conversion.autoConversions(key)).recipient, "0x" + "0".repeat(40));
   for (const id of ids) await order("emitconv",keeper,{id});
@@ -291,6 +295,7 @@ async function runSolOriginOrders(ctx, signal) {
       .every(row=>row.recipient.toLowerCase()===receiverAddress.toLowerCase()),...time);
   const delivered = await Promise.all(keys.map(key=>conversion.autoConversions(key)));
   assert.equal(delivered[0].minDepotEth,updatedMin);
+  assert.equal(delivered[0].revision,2n);
   assert.deepEqual(delivered.map(row => row.depotInput),expectedReturns);
   const conversionAllowance = await token.allowance(receiverAddress,conversionAddress);
   for (const row of delivered) {
