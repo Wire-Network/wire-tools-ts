@@ -175,6 +175,50 @@ export namespace EthereumOutpostSteps {
   }
 
   /**
+   * Turn on commit-correlated node escrow on the deployed `BAR`: each
+   * `commitNode` is then settled by its own depot result, and a refused one is
+   * refundable. One write, one step.
+   *
+   * Runs in the `EthereumOutpost` phase, after {@link planDeploy} and long
+   * after the `OPPContracts` and `Roa` phases deployed the depot contracts that
+   * handle the correlated attestation. Input-less — `BAR` comes from the
+   * deploy's address map.
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Per-step tuning.
+   * @returns The definition step.
+   */
+  export function planEnableTrackedNodeCommits<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions
+  ): ClusterBuildStep<C, null> {
+    return ClusterBuildStep.create<C, null>(
+      actor,
+      name,
+      description,
+      options,
+      null,
+      runEnableTrackedNodeCommits
+    )
+  }
+
+  /** Named runner — `EthereumOutpostBootstrapper.enableTrackedNodeCommits` against the run anvil. */
+  export async function runEnableTrackedNodeCommits<
+    C extends ClusterBuildContext
+  >(ctx: C, _input: null, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    await new EthereumOutpostBootstrapper(
+      bootstrapperOptions(ctx, resolveInitialRoster(ctx))
+    ).enableTrackedNodeCommits()
+  }
+
+  /**
    * Seed the Ethereum outpost's batch-operator roster from the depot's REAL
    * schedule via `OPPInbound.installInitialRoster` — the counterpart of
    * `Steps.solanaOutpost.planOppBootstrap` (SOL-376). One write, one step.

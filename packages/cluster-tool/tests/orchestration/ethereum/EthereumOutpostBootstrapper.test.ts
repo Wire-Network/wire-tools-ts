@@ -19,6 +19,14 @@ import {
   ethereumPrivateKeyHex,
   toURL
 } from "@wireio/cluster-tool/utils"
+import {
+  BarAddress,
+  BarInterface,
+  ManagerAddress,
+  ManagerInterface,
+  mineTransactions,
+  stageOutpostArtifacts
+} from "../../tools/ethereum/outpostContractFixture.js"
 
 /** A random EM pair — the shape the Ethereum outpost phase persists for the deployer and the panic account. */
 const randomKeyPair = (): EthereumKeyPair =>
@@ -279,6 +287,100 @@ describe("EthereumOutpostBootstrapper.oppBootstrap", () => {
     await expect(
       bootstrapper(window).oppBootstrap({ window, activeGroupIndex: 3 })
     ).rejects.toThrow(/activeGroupIndex 3 is out of range/)
+  })
+})
+
+describe("EthereumOutpostBootstrapper.enableTrackedNodeCommits", () => {
+  let rpcUrl: string, root: string, deploymentsPath: string, ethereumPath: string
+  const deployer = randomKeyPair()
+
+  beforeAll(async () => {
+    rpcUrl = toURL(
+      await BindConfigProvider.findAvailable(BindConfigProvider.DefaultAnvil)
+    )
+  })
+  beforeEach(() => {
+    root = Fs.mkdtempSync(Path.join(Os.tmpdir(), "eth-tracked-commits-"))
+    deploymentsPath = Path.join(root, "deployments")
+    ethereumPath = Path.join(root, "wire-ethereum")
+    Fs.mkdirSync(deploymentsPath)
+    stageOutpostArtifacts(ethereumPath)
+  })
+  afterEach(() => {
+    jest.restoreAllMocks()
+    Fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  /** A bootstrapper over the staged deploy, signing as {@link deployer}. */
+  function bootstrapper(): EthereumOutpostBootstrapper {
+    return new EthereumOutpostBootstrapper({
+      ethereumPath,
+      rpcUrl,
+      deploymentsPath,
+      initialRoster: {
+        groups: [[RosterMemberA]],
+        epochDurationSec: SeedEpochDurationSec
+      },
+      deployer,
+      panicAccount: randomKeyPair()
+    })
+  }
+
+  /** Write the address map the outpost deploy leaves behind. */
+  function writeOutpostAddresses(): void {
+    Fs.writeFileSync(
+      Path.join(
+        deploymentsPath,
+        EthereumOutpostBootstrapper.OutpostAddressesFile
+      ),
+      JSON.stringify({ BAR: BarAddress, OutpostManager: ManagerAddress })
+    )
+  }
+
+  /** Answer `BAR.trackedNodeCommits()` with `tracked`. */
+  function answerTracked(tracked: boolean) {
+    return jest
+      .spyOn(ethers.JsonRpcProvider.prototype, "call")
+      .mockResolvedValue(
+        BarInterface.encodeFunctionResult("trackedNodeCommits", [tracked])
+      )
+  }
+
+  it("refuses to run before the outpost deploy has written its address map", async () => {
+    await expect(bootstrapper().enableTrackedNodeCommits()).rejects.toThrow(
+      /outpost-addrs\.json is missing — the Ethereum outpost deploy must precede enabling tracked node commits/
+    )
+  })
+
+  it("sends ONE OutpostManager.execute of BAR.enableTrackedNodeCommits as the deployer, then reads the switch back", async () => {
+    writeOutpostAddresses()
+    const send = mineTransactions(),
+      read = answerTracked(true)
+    await bootstrapper().enableTrackedNodeCommits()
+    expect(send).toHaveBeenCalledTimes(1)
+    const [request] = send.mock.calls[0],
+      [target, data] = ManagerInterface.decodeFunctionData(
+        "execute",
+        String(request.data)
+      )
+    expect((send.mock.contexts[0] as ethers.Wallet).address).toBe(
+      deployer.address
+    )
+    expect(String(request.to).toLowerCase()).toBe(ManagerAddress)
+    expect(String(target).toLowerCase()).toBe(BarAddress)
+    expect(data).toBe(
+      BarInterface.encodeFunctionData("enableTrackedNodeCommits")
+    )
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it("fails when BAR does not report tracking after the write", async () => {
+    writeOutpostAddresses()
+    mineTransactions()
+    answerTracked(false)
+    await expect(bootstrapper().enableTrackedNodeCommits()).rejects.toThrow(
+      /BAR does not report tracked node commits/
+    )
   })
 })
 

@@ -6,6 +6,7 @@ import {
   DesyndicateLIQ,
   LIQYield,
   NodeOwnerRegistration,
+  NodeOwnerResult,
   OperatorAction,
   Operators,
   SyndicateLIQ,
@@ -39,9 +40,12 @@ export const AttestationDecoders: Partial<Record<AttestationType, AttestationMes
   [AttestationType.OPERATOR_ACTION]: OperatorAction,
   [AttestationType.OPERATORS]: Operators,
   [AttestationType.BATCH_OPERATOR_GROUPS]: BatchOperatorGroups,
-  // The registration payload (actor, keys, account, tier) — what BAR's
-  // commitNode emits and sysio.msgch's dispatch_node_owner_reg decodes.
+  // Outpost → depot: a node-owner claim (actor, keys, account, tier) from BAR's
+  // commitNode. The V2 claim also carries the commitment's id.
   [AttestationType.NODE_OWNER_REG]: NodeOwnerRegistration,
+  [AttestationType.NODE_OWNER_REG_V2]: NodeOwnerRegistration,
+  // Depot → outpost: a tracked commitment's result.
+  [AttestationType.NODE_OWNER_RESULT]: NodeOwnerResult,
   // Outpost → depot: a syndication into the depot, and the pool's yield report.
   [AttestationType.SYNDICATE_LIQ]: SyndicateLIQ,
   [AttestationType.LIQ_YIELD]: LIQYield,

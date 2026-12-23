@@ -13,11 +13,12 @@
  *     PRODUCTION claim entry point. Draws claims from BAR's canonical
  *     WireNodes contract and escrows the committed unit in BAR (one unit
  *     backs at most one registration; the committer must approve BAR as
- *     an ERC-1155 operator first). Emits the full NODE_OWNER_REG
+ *     an ERC-1155 operator first). Emits the full NODE_OWNER_REG_V2
  *     `NodeOwnerRegistration` attestation via OPP, which the depot
  *     (`sysio.msgch::dispatch_node_owner_reg`) consumes end-to-end.
  *
- *   - sysio.roa::nodeownreg (wire-sysio): one authenticated claim creates a
+ *   - sysio.roa::nodeownreg (wire-sysio; `regnodev2` is the same registration
+ *     for a tracked commitment, whose result returns to BAR): one authenticated claim creates a
  *     new account, registers the owner and records its Ethereum link atomically.
  *     Existing account names soft-reject, regardless of the submitted Wire key.
  *     Direct-drive cases exercise rejection reasons; BAR.commitNode covers OPP.
@@ -45,21 +46,6 @@ export { NodeOwnerTier }
 export enum NodeOwnerRegStatus {
   Confirmed = 0,
   Rejected = 1
-}
-
-/** nodeownerreg.reject_reason values (mirror sysio.roa.hpp); meaningful only when REJECTED. */
-export enum NodeOwnerRejectReason {
-  None = 0,
-  NameInvalid = 1,
-  /** Historical audit value. Fresh claims create the account inside nodeownreg. */
-  OwnerNotAccount = 2,
-  /** Historical audit value. Existing names reject regardless of the submitted key. */
-  AccountKeyMismatch = 3,
-  Duplicate = 4,
-  LinkKeyMismatch = 5,
-  TierCapReached = 6,
-  /** Target existed before the claim; only new accounts may register. */
-  AccountExists = 7
 }
 
 /** Minimal `ethers` surface of `MockWireNodes.sol`. */
@@ -142,8 +128,39 @@ export async function approveNodeEscrow(
   return receipt
 }
 
+/** Where a tracked node commitment stands on BAR — mirrors `BARV2.CommitStatus`, by ordinal. */
+export enum BarNodeCommitStatus {
+  /** BAR holds no commitment under the id. */
+  Unknown = 0,
+  /** Escrowed; the depot has not answered yet. */
+  Pending = 1,
+  /** The depot registered the node; the unit stays in escrow. */
+  Accepted = 2,
+  /** The depot refused the claim; the depositor may refund the unit. */
+  Rejected = 3,
+  /** The refused unit went back to its depositor. */
+  Refunded = 4
+}
+
+/** `BAR.sol` events the node-owner commit path reads, by ABI name. */
+export enum BarEvent {
+  NodeCommitTracked = "NodeCommitTracked"
+}
+
+/** The fields read from one `BAR.nodeCommits` row. */
+export interface BarNodeCommitView {
+  /** The commitment's {@link BarNodeCommitStatus} ordinal. */
+  readonly status: bigint
+}
+
 /** Minimal `ethers` surface of `BAR.sol` for the node-owner commit path. */
 export interface BarContract extends ethers.BaseContract {
+  trackedNodeCommits: () => Promise<boolean>
+  nodeCommits: (id: string) => Promise<BarNodeCommitView>
+  refundNodeCommit: (
+    id: string,
+    overrides?: ethers.Overrides
+  ) => Promise<ethers.ContractTransactionResponse>
   commitNode: (
     tokenId: bigint | number,
     wireAccountName: string,
@@ -183,7 +200,7 @@ export function loadBar(
  * The contract validates every payload class the depot would silently drop
  * (tier from the tokenId, name charset/length, Wire key usability, the
  * depositor key deriving the caller) and queues the full
- * `NodeOwnerRegistration` NODE_OWNER_REG attestation for the next outbound
+ * `NodeOwnerRegistration` NODE_OWNER_REG_V2 attestation for the next outbound
  * OPP envelope.
  *
  * @param contract - The signer-bound BAR surface; the signer must hold ≥ 1 of `tier` and match `depositorPublicKey`.
@@ -237,7 +254,7 @@ export async function pushNewNamedUser(
 }
 
 /**
- * Drive `sysio.roa::nodeownreg` directly, as the depot inline-sends it. The account must not
+ * Drive `sysio.roa::nodeownreg` directly. The account must not
  * already exist. The action creates it and RECORDS the depositor's ETH
  * key (it is not verified against a pre-existing link), so claim-payload problems soft-fail into a
  * `nodeownerreg` audit row (read with `WireNodeOwnerTool.readNodeOwnerReg`) rather than throwing. Depot/system

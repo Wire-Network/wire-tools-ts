@@ -2,10 +2,10 @@ const Assert = require("node:assert/strict")
 const { afterEach, mock, test } = require("node:test")
 
 const { SysioContracts } = require("@wireio/sdk-core")
+const { SysioRoaRejectReason } = SysioContracts
 const {
   ClusterBuild,
   NodeOwnerRegStatus,
-  NodeOwnerRejectReason,
   NodeOwnerTier,
   OutputStore,
   Steps
@@ -35,7 +35,6 @@ test("only the rejection fixtures create accounts before registration", () => {
     fixtures = phases.filter(phase =>
       phase.steps.some(step => step.input?.kind === createKind)
     )
-  Assert.equal(NodeOwnerRejectReason.AccountExists, 7)
   Assert.deepEqual(
     fixtures.map(phase => phase.name),
     ["WrongKey", "ExistingAccount"]
@@ -82,6 +81,29 @@ test("every claim's depositor wallet is persisted in its phase before the claim,
   }
 })
 
+test("the shared depositor mints one unit per commitment and refunds only a refused claim, leaving tracking to the bootstrap", () => {
+  const { steps } = planPhases().find(phase => phase.name === "CommitNodePath"),
+    inputs = kind =>
+      steps.map(step => step.input).filter(input => input?.kind === kind),
+    commits = inputs("NodeOwnerCommitSteps.CommitNodeInput"),
+    mints = inputs("NodeOwnerMintSteps.MintInput")
+  for (const tier of [NodeOwnerTier.T1, NodeOwnerTier.T2, NodeOwnerTier.T3]) {
+    Assert.equal(
+      mints.filter(mint => mint.tier === tier).reduce((sum, mint) => sum + mint.amount, 0),
+      commits.filter(commit => commit.tier === tier).length,
+      `tier ${tier}`
+    )
+  }
+  Assert.equal(new Set(commits.map(commit => commit.wireAccountName)).size, commits.length)
+  Assert.deepEqual(inputs("NodeOwnerCommitSteps.RefundTrackedCommitInput"), [
+    {
+      kind: "NodeOwnerCommitSteps.RefundTrackedCommitInput",
+      wireAccountName: Constants.RefundedCommitAccount
+    }
+  ])
+  Assert.ok(!steps.some(step => step.name.startsWith("enable-tracked")))
+})
+
 // Two valid points with the same X coordinate and opposite Y parity.
 const keyX = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
   originalKey = {
@@ -123,8 +145,8 @@ async function checkRejectionState(readbackEncoding) {
         owner: account,
         status: NodeOwnerRegStatus.Rejected,
         reason: duplicate
-          ? NodeOwnerRejectReason.Duplicate
-          : NodeOwnerRejectReason.AccountExists
+          ? SysioRoaRejectReason[SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_DUPLICATE]
+          : SysioRoaRejectReason[SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_ACCOUNT_EXISTS]
       }
     const verifyState = (links, owners = members) => {
       const contracts = {
@@ -173,6 +195,30 @@ test("rejection checks fail if an Ethereum link or original tier changes", () =>
 
 test("uncompressed AuthEx rows match compressed fixture keys and expose rejected links", () =>
   checkRejectionState("uncompressed"))
+
+test("a refused commitment needs its own tier-3 ACCOUNT_EXISTS audit, not the direct claim's tier-1 row", async () => {
+  const { WireNodeOwnerTool } = require("@wireio/cluster-tool"),
+    { assertRejectedCommitAudit } = require("../lib/NodeOwnerNftScenario.js"),
+    rejected = {
+      owner: Constants.RefundedCommitAccount,
+      status: NodeOwnerRegStatus.Rejected,
+      tier: NodeOwnerTier.T3,
+      reason: SysioRoaRejectReason[SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_ACCOUNT_EXISTS]
+    },
+    verify = audit => {
+      mock.method(WireNodeOwnerTool, "readNodeOwnerReg", async () => audit)
+      return assertRejectedCommitAudit({ wire: {} }, Constants.RefundedCommitAccount)
+    }
+  await verify(rejected)
+  await Assert.rejects(verify({ ...rejected, tier: NodeOwnerTier.T1 }), /commitment's tier 3/)
+  await Assert.rejects(
+    verify({
+      ...rejected,
+      reason: SysioRoaRejectReason[SysioRoaRejectReason.NODE_OWNER_REJECT_REASON_DUPLICATE]
+    }),
+    /audit reason must be/
+  )
+})
 
 test("the commit-path verify waits on the OPP-registered row without pushing traffic: the claim's backlog report drives Ethereum", async () => {
   const { Steps: HarnessSteps, WireNodeOwnerTool } = require("@wireio/cluster-tool"),

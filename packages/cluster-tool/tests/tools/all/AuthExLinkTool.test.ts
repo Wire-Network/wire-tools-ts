@@ -34,10 +34,11 @@ const {
 const SolanaAccount = "batchop.a"
 /** Account whose Ethereum identity the EVM link cases bind. */
 const EthereumAccount = "batchop.b"
+const WireChainId = "ab".repeat(32)
 
 /** The authex `createlink` message the tool signs for an EVM link (its documented format). */
 function evmLinkMessage(publicKey: string, nonce: number): string {
-  return `${publicKey}|${EthereumAccount}|${ChainKind.EVM}|${nonce}|createlink auth`
+  return `${publicKey}|${EthereumAccount}|${ChainKind.EVM}|${nonce}|${WireChainId}|createlink auth v2`
 }
 
 /** The keccak256 digest of an EVM link message — what the signer is handed. */
@@ -80,6 +81,15 @@ describe("AuthExLinkTool", () => {
           .spyOn(contract.actions.createlink, "invoke")
           .mockResolvedValue(null)
       jest.spyOn(wire, "getSysioContract").mockReturnValue(contract)
+      jest.spyOn(wire, "getInfo").mockResolvedValue({
+        chain_id: WireChainId,
+        server_version: "test",
+        head_block_num: 1,
+        last_irreversible_block_num: 1,
+        head_block_time: "2025-01-01T00:00:00.000",
+        head_block_id: "01".repeat(32),
+        head_block_producer: "sysio"
+      })
       return { wire, invoke }
     }
 
@@ -210,6 +220,7 @@ describe("AuthExLinkTool", () => {
           account: SolanaAccount,
           publicKey,
           chainKind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM,
+          wireChainId: WireChainId,
           nonce: Number(data.nonce)
         })
 
@@ -255,6 +266,7 @@ describe("AuthExLinkTool", () => {
           account: SolanaAccount,
           publicKey,
           chainKind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM,
+          wireChainId: WireChainId,
           nonce: Number(data.nonce)
         })
       // The signer was AWAITED over exactly the SDK's signing payload (the

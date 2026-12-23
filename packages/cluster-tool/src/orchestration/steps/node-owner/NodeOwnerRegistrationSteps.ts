@@ -149,7 +149,7 @@ export namespace NodeOwnerRegistrationSteps {
   }
 
   /**
-   * A single `sysio.roa::nodeownreg` write, as the depot inline-sends it.
+   * A single direct `sysio.roa::nodeownreg` write.
    * Claim-payload problems (existing account / invalid name /
    * replay) soft-fail into a `nodeownerreg` audit row — the transaction
    * SUCCEEDS — so intentionally-bad claims are normal write steps too, with a

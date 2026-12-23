@@ -1146,6 +1146,14 @@ export namespace ClusterBuildDefaults {
             "and the panic account may pause and unpause it",
           Steps.ethereumOutpost.assertSyndicationPoolConfigured
         ),
+        // The depot's handlers of the correlated attestation are already
+        // deployed (`Roa`, `OPPContracts`), as the go-live runbook requires.
+        Steps.ethereumOutpost.planEnableTrackedNodeCommits<C>(
+          Actor.EthereumOutpost,
+          "enable-tracked-node-commits",
+          "settle each BAR node commitment by its own depot result",
+          {}
+        ),
         Steps.processes.anvil.planEnableIntervalMining<C>(
           Actor.EthereumOutpost,
           "enable-interval-mining",
@@ -1205,6 +1213,12 @@ export namespace ClusterBuildDefaults {
       "Registry",
       "Seed chains + tokens"
     ).push(
+      Steps.registry.planInitializeDepotIdentity<C>(
+        Actor.Sysio,
+        "initialize-depot-identity",
+        "verify and record the WIRE chain ID",
+        {}
+      ),
       Steps.registry.planSeedRegistry<C>(
         Actor.Sysio,
         "seed-registry",

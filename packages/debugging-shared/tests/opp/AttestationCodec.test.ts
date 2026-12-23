@@ -10,6 +10,9 @@ import {
   BatchOperatorGroups,
   DesyndicateLIQ,
   LIQYield,
+  NodeOwnerRegistration,
+  NodeOwnerRejectReason,
+  NodeOwnerResult,
   SyndicateLIQ,
   type AttestationEntry
 } from "@wireio/opp-typescript-models"
@@ -40,6 +43,14 @@ describe("AttestationDecoders registry", () => {
     [AttestationType.LIQ_YIELD, LIQYield],
     [AttestationType.DESYNDICATE_LIQ, DesyndicateLIQ]
   ])("registers the syndication message for %s", (type, message) => {
+    expect(AttestationDecoders[type]).toBe(message)
+  })
+
+  it.each([
+    [AttestationType.NODE_OWNER_REG, NodeOwnerRegistration],
+    [AttestationType.NODE_OWNER_REG_V2, NodeOwnerRegistration],
+    [AttestationType.NODE_OWNER_RESULT, NodeOwnerResult]
+  ])("registers the node-owner message for %s", (type, message) => {
     expect(AttestationDecoders[type]).toBe(message)
   })
 
@@ -170,6 +181,30 @@ describe("decodeAttestation of a syndication", () => {
       bytes = SyndicateLIQ.toBinary(value),
       result = decodeAttestation({ type: AttestationType.SYNDICATE_LIQ, dataSize: bytes.length, data: bytes })
     expect(result).toEqual({ kind: AttestationDecodeKind.decoded, typeName: SyndicateLIQ.typeName, value })
+  })
+})
+
+describe("decodeAttestation of a tracked node commitment", () => {
+  const commitId = new Uint8Array(32).fill(7)
+
+  it("decodes a NODE_OWNER_REG_V2 claim with its commitment id", () => {
+    const value = NodeOwnerRegistration.create({ tier: 3, tokenId: 3n, tokenAmount: 1n, commitId }),
+      bytes = NodeOwnerRegistration.toBinary(value)
+    expect(
+      decodeAttestation({ type: AttestationType.NODE_OWNER_REG_V2, dataSize: bytes.length, data: bytes })
+    ).toEqual({ kind: AttestationDecodeKind.decoded, typeName: NodeOwnerRegistration.typeName, value })
+  })
+
+  it("decodes the depot's NODE_OWNER_RESULT refusal", () => {
+    const value = NodeOwnerResult.create({
+        commitId,
+        accepted: false,
+        reason: NodeOwnerRejectReason.ACCOUNT_EXISTS
+      }),
+      bytes = NodeOwnerResult.toBinary(value)
+    expect(
+      decodeAttestation({ type: AttestationType.NODE_OWNER_RESULT, dataSize: bytes.length, data: bytes })
+    ).toEqual({ kind: AttestationDecodeKind.decoded, typeName: NodeOwnerResult.typeName, value })
   })
 })
 

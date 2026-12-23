@@ -10,6 +10,7 @@ import { EvmAddressPattern } from "@wireio/cluster-tool-shared"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "../../logging/Logger.js"
 import { StepExtraRecorder } from "../../report/tools/StepExtraRecorder.js"
+import { loadBar } from "../../tools/ethereum/EthereumNodeOwnerNftTool.js"
 import type { EthereumKeyPair } from "../../types/KeyPair.js"
 import {
   LongFileLockOptions,
@@ -301,37 +302,11 @@ export class EthereumOutpostBootstrapper {
   async oppBootstrap(
     seed: EthereumOutpostBootstrapper.OppBootstrapSeed
   ): Promise<void> {
-    const { ethereumPath, deploymentsPath, rpcUrl } = this.config,
+    const { ethereumPath } = this.config,
       initialGroups =
         EthereumOutpostBootstrapper.initialBatchOperatorGroups(seed),
-      outpostAddressesFile = Path.join(
-        deploymentsPath,
-        EthereumOutpostBootstrapper.OutpostAddressesFile
-      )
-    Assert.ok(
-      Fs.existsSync(outpostAddressesFile),
-      `oppBootstrap: ${outpostAddressesFile} is missing — the Ethereum outpost deploy must precede the roster seed`
-    )
-    const outpostAddresses: Record<string, string> = JSON.parse(
-        Fs.readFileSync(outpostAddressesFile, "utf-8")
-      ),
-      provider = new ethers.JsonRpcProvider(rpcUrl),
-      // The deployer is `deployLocal.ts`'s `owner`: the OutpostManager admin
-      // after handoff, and the ONE signer allowed through `manager.execute`.
-      deployer = new ethers.Wallet(
-        ethereumPrivateKeyHex(this.config.deployer),
-        provider
-      ),
-      manager =
-        loadOutpostContract<EthereumOutpostBootstrapper.OutpostManagerExecuteView>(
-          ethereumPath,
-          outpostAddresses,
-          EthereumOutpostBootstrapper.OutpostManagerContractName,
-          [...EthereumOutpostBootstrapper.OutpostArtifactSubpath],
-          deployer,
-          EthereumOutpostBootstrapper.OutpostManagerContractName,
-          EthereumOutpostBootstrapper.OutpostManagerArtifactName
-        ),
+      { outpostAddresses, provider, deployer, manager } =
+        this.connectOutpostManager("the roster seed"),
       oppInbound =
         loadOutpostContract<EthereumOutpostBootstrapper.OppInboundRosterView>(
           ethereumPath,
@@ -375,6 +350,85 @@ export class EthereumOutpostBootstrapper {
       "[ethereum] installInitialRoster: ETH outpost roster seeded on the depot's schedule"
     )
   }
+
+  /**
+   * Turn on commit-correlated node escrow: `BAR.enableTrackedNodeCommits`,
+   * routed through `OutpostManager.execute` as the deployer. From here every
+   * `commitNode` sends the correlated `NODE_OWNER_REG_V2` attestation, whose
+   * depot result settles that one commitment on BAR, so a refused claim's unit
+   * can be refunded.
+   *
+   * The go-live runbook enables tracking once the depot can handle the
+   * correlated attestation: `sysio.msgch` and `sysio.roa` must already be
+   * deployed. The switch is one-way on the contract.
+   */
+  async enableTrackedNodeCommits(): Promise<void> {
+    const { outpostAddresses, provider, deployer, manager } =
+      this.connectOutpostManager("enabling tracked node commits")
+    try {
+      const bar = loadBar(this.config.ethereumPath, outpostAddresses, deployer),
+        transaction = await manager.execute(
+          await bar.getAddress(),
+          bar.interface.encodeFunctionData(
+            EthereumOutpostBootstrapper.EnableTrackedNodeCommitsFunction
+          )
+        )
+      await transaction.wait()
+      Assert.ok(
+        await bar.trackedNodeCommits(),
+        "enableTrackedNodeCommits: BAR does not report tracked node commits after the write"
+      )
+    } finally {
+      provider.destroy()
+    }
+    log.info("[ethereum] enableTrackedNodeCommits: BAR tracks node commits")
+  }
+
+  /**
+   * Connect to the deployed `OutpostManager` as the deployer —
+   * `deployLocal.ts`'s `owner`, the manager's admin after handoff, and the ONE
+   * signer allowed through `manager.execute`. The caller destroys the provider.
+   *
+   * @param operation - What needs the deploy first, for the missing-deploy error.
+   * @returns The outpost address map and the signer-bound manager.
+   * @throws If the outpost deploy has not written its address map.
+   */
+  private connectOutpostManager(
+    operation: string
+  ): EthereumOutpostBootstrapper.OutpostManagerConnection {
+    const { ethereumPath, deploymentsPath, rpcUrl } = this.config,
+      outpostAddressesFile = Path.join(
+        deploymentsPath,
+        EthereumOutpostBootstrapper.OutpostAddressesFile
+      )
+    Assert.ok(
+      Fs.existsSync(outpostAddressesFile),
+      `EthereumOutpostBootstrapper: ${outpostAddressesFile} is missing — the Ethereum outpost deploy must precede ${operation}`
+    )
+    const outpostAddresses: Record<string, string> = JSON.parse(
+        Fs.readFileSync(outpostAddressesFile, "utf-8")
+      ),
+      provider = new ethers.JsonRpcProvider(rpcUrl),
+      deployer = new ethers.Wallet(
+        ethereumPrivateKeyHex(this.config.deployer),
+        provider
+      )
+    return {
+      outpostAddresses,
+      provider,
+      deployer,
+      manager:
+        loadOutpostContract<EthereumOutpostBootstrapper.OutpostManagerExecuteView>(
+          ethereumPath,
+          outpostAddresses,
+          EthereumOutpostBootstrapper.OutpostManagerContractName,
+          [...EthereumOutpostBootstrapper.OutpostArtifactSubpath],
+          deployer,
+          EthereumOutpostBootstrapper.OutpostManagerContractName,
+          EthereumOutpostBootstrapper.OutpostManagerArtifactName
+        )
+    }
+  }
 }
 
 export namespace EthereumOutpostBootstrapper {
@@ -409,12 +463,24 @@ export namespace EthereumOutpostBootstrapper {
     epochDurationSec: number
   }
 
-  /** The `OutpostManager` surface the seed drives — the post-handoff admin path. */
+  /** The `OutpostManager` surface the admin writes drive — the post-handoff admin path. */
   export interface OutpostManagerExecuteView {
     execute(
       target: string,
       data: string
     ): Promise<ethers.ContractTransactionResponse>
+  }
+
+  /** A deployer's connection to the deployed `OutpostManager`. */
+  export interface OutpostManagerConnection {
+    /** The `outpost-addrs.json` address map. */
+    outpostAddresses: Record<string, string>
+    /** The provider the deployer signs through. */
+    provider: ethers.JsonRpcProvider
+    /** The manager's admin. */
+    deployer: ethers.Wallet
+    /** The manager, bound to {@link deployer}. */
+    manager: OutpostManagerExecuteView
   }
 
   /** The `OPPInbound` surface the seed reads back through. */
@@ -434,6 +500,8 @@ export namespace EthereumOutpostBootstrapper {
   export const OppInboundContractName = "OPPInbound"
   /** The roster seed entry point on `OPPInbound`. */
   export const InstallInitialRosterFunction = "installInitialRoster"
+  /** The one-way switch on `BAR` that turns on commit-correlated node escrow. */
+  export const EnableTrackedNodeCommitsFunction = "enableTrackedNodeCommits"
   /**
    * `epochIndex` the seeded window is anchored at: the active slot serves
    * epoch `0 + 1`, the first inbound epoch. The contract pins the anchor
