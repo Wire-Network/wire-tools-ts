@@ -250,7 +250,8 @@ describe("WireSyndicationTool — sysio.synd reads", () => {
         token_code: Liqsol,
         queue_epoch: 4,
         underwriting_epoch: 4,
-        retained_from_epoch: 0
+        retained_from_epoch: 0,
+        unsettled_invalid: 0
       }
     ])
     serve(clients.synd.tables.syndconfig, [
