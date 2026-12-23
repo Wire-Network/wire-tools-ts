@@ -111,6 +111,12 @@ two of the three:
 `{ duration: "5m" }` is the next five minutes (`follow` is set); `{ from: "18:35", to:
 "18:45" }` is a past window.
 
+`TimeWindow.parseInstant(text, now, TimeWindow.Zone.utc)` reads one instant in UTC instead:
+a wall-clock time is today in UTC, and an absolute spelling must match
+`TimeWindow.UtcDateTimePattern` — an ISO 8601 date, then optionally a time (`T` or a space,
+a one- or two-digit hour) and `Z` or an offset; without a zone it is UTC. Any other absolute
+spelling is refused, so nothing is read in the host's zone.
+
 ### Rendering
 
 `ExplorerRenderer.transaction(format, transaction, options)` and
@@ -363,6 +369,36 @@ network profile rather than a cluster directory.
   earned; `oracle` carries the winning report's change only where it differs, read from
   V3's `YieldRevealed` or V2's `yieldReveal` call (`readReveal`). `ExplorerRenderer.rounds`
   prints a rounds table and each listed round's earnings.
+- **One oracle round.** `StakingInspector.submittal({ at })` returns a `StakingSubmittal`
+  (`LiqEthSubmittal`), read at the pinned block without the beacon chain (its source is a
+  `StakingChainSource`). `LiqEthSubmittal.play` rebuilds the oracle's rounds from its events in
+  chain order: a first `YieldSubmitted` or a `WindowReopened` opens one, `Finalized`, the next
+  round's `WindowReopened` or V3's `YieldRoundExpired` ends it; the round number restarts at 1
+  after a finalized round and counts on through a reopen or an expiry, so a round is found by
+  time, never by number (`LiqEthSubmittal.select`: the last round whose first report landed
+  before `at`). The events may begin after the oracle's first round, so the first round they
+  hold takes the number the first event naming it gives — a reopen, an expiry, `YieldApplied`,
+  `YieldRoundResumed` or a disprove's `BondSlashed`, else `curMeta` while it is the only round
+  and open — and the events are played with it. A reopen keeps its round's target, which
+  YieldOracleV1's `WindowReopened` does not name, so the round takes the target of the one it
+  closed. An open round no resolve can finalize (no valid report after the reveal window, or
+  more than one after the resolution window) carries its `reopenReason` and `reopenableFrom`
+  instead of `resolvableFrom`; a round whose last valid report was disproved is reopenable from
+  that disproof. An open YieldOracleV1 round (`LiqEthSubmittal.FirstOracleVersion`) follows that
+  version's own rules: no reveal window, a lone report finalized even when disproved, and never
+  a `reopenableFrom`, since it takes no report after the challenge window. Each report follows
+  its `BondLocked`, `YieldRevealed`, `YieldDisproved` and the `BondSlashed` / `BondUnlocked` that
+  settled its bond; a transaction that settles bonds and is no submit, disprove, reopen or
+  expiry is a resolve call, and so is the one that emits YieldOracleV1's `WindowReopened`, which
+  settles none. That version has no slash pot: its finalize pays the winner the other submitters'
+  bonds (`BondUnlocked` with a `winner` who is not the `loser`), so such a bond is `awarded`, with
+  its `recipient`, rather than `returned`, and the round has no `reward` (V1's `winnerReward` is
+  the sum of the bonds it unlocked, the winner's own included). `LiqEthSubmittal.read` adds the
+  blocks' times, each submit, disprove and resolve transaction's sender and call
+  (`ChainInspectorEVM.sentCall`: V3's gain and loss sums or V2's yield, the disproved
+  validator and V3's claimed balance), the window lengths and bond, and for the open round
+  YieldOracleV3's `windowEnds`, `pausedAt`, `ROUND_EXPIRY_GRACE` and each report's
+  `revealRequired`. `ExplorerRenderer.submittal` prints every time in UTC.
 - **Yield.** `StakingInspector.yield()` returns `StakingYield` (`LiqEthYield`): the
   validators' yield over every finalized round and its average a round, the holders'
   index, DepositManager's configured subsidy rate (or why it was not read), and one

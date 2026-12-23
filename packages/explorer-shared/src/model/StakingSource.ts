@@ -1,7 +1,7 @@
 import type { ChainKind } from "@wireio/opp-typescript-models"
 
-/** Where a staking view was read: the network, the block every contract read used, and the beacon read beside it. */
-export interface StakingSource {
+/** Where a staking view that reads only the execution chain was read: the network and the block every contract read used. */
+export interface StakingChainSource {
   /** The chain. */
   chain: ChainKind
   /** The network profile's name. */
@@ -10,6 +10,10 @@ export interface StakingSource {
   block: number
   /** That block's time. */
   time: Date
+}
+
+/** Where a staking view was read: the network, the block every contract read used, and the beacon read beside it. */
+export interface StakingSource extends StakingChainSource {
   /** The consensus-layer read (Ethereum's beacon chain). */
   beacon: StakingSource.BeaconRead
 }

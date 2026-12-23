@@ -26,6 +26,23 @@ describe("TimeWindow", () => {
     })
   })
 
+  describe("formatDuration", () => {
+    it("spells each unit a duration holds, largest first, as parseDuration reads it", () => {
+      expect(TimeWindow.formatDuration(20 * 60_000)).toBe("20m")
+      expect(TimeWindow.formatDuration(90 * 60_000)).toBe("1h30m")
+      expect(TimeWindow.formatDuration(26 * 3_600_000 + 5_000)).toBe("1d2h5s")
+      expect(TimeWindow.parseDuration(TimeWindow.formatDuration(5_405_000))).toBe(5_405_000)
+      expect(TimeWindow.FormatUnits).toEqual([TimeWindow.DurationUnit.d, TimeWindow.DurationUnit.h, TimeWindow.DurationUnit.m, TimeWindow.DurationUnit.s])
+    })
+
+    it("drops the fraction of a second, and spells less than a second or a negative duration as 0s", () => {
+      expect(TimeWindow.formatDuration(61_999)).toBe("1m1s")
+      expect(TimeWindow.formatDuration(999)).toBe("0s")
+      expect(TimeWindow.formatDuration(0)).toBe("0s")
+      expect(TimeWindow.formatDuration(-5_000)).toBe("0s")
+    })
+  })
+
   describe("parseInstant", () => {
     it("reads now", () => {
       expect(TimeWindow.parseInstant(" NOW ", Now)).toEqual(Now)
@@ -63,6 +80,67 @@ describe("TimeWindow", () => {
 
     it("refuses an unreadable instant", () => {
       expect(() => TimeWindow.parseInstant("yesterday", Now)).toThrow(/is not an instant/)
+    })
+
+    it("reads a date-time that names no zone as local time by default", () => {
+      expect(TimeWindow.parseInstant("2026-12-04T06:30:00", Now)).toEqual(new Date(2026, 11, 4, 6, 30))
+      expect(TimeWindow.parseInstant("2026-12-04T06:30:00", Now, TimeWindow.Zone.local)).toEqual(new Date(2026, 11, 4, 6, 30))
+    })
+  })
+
+  describe("parseInstant in UTC", () => {
+    const Utc = TimeWindow.Zone.utc,
+      /** 2026-12-04 18:40:00 UTC. */
+      UtcNow = new Date(Date.UTC(2026, 11, 4, 18, 40))
+
+    it("reads a date-time that names no zone as UTC, with a space or a T, to the millisecond", () => {
+      expect(TimeWindow.parseInstant("2026-12-13 06:30", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30)))
+      expect(TimeWindow.parseInstant("2026-12-13T06:30:15", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30, 15)))
+      expect(TimeWindow.parseInstant(" 2026-12-13 06:30:15.5 ", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30, 15, 500)))
+      expect(TimeWindow.parseInstant("2026-12-13", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13)))
+    })
+
+    it("reads a wall-clock time as today in UTC", () => {
+      expect(TimeWindow.parseInstant("06:30", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 4, 6, 30)))
+      expect(TimeWindow.parseInstant("6:30pm", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 4, 18, 30)))
+    })
+
+    it("keeps a named zone, a relative instant and now as they are", () => {
+      expect(TimeWindow.parseInstant("2026-12-13T06:30:00+02:00", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 4, 30)))
+      expect(TimeWindow.parseInstant("2026-12-13T06:30:00Z", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30)))
+      expect(TimeWindow.parseInstant("-2h", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 4, 16, 40)))
+      expect(TimeWindow.parseInstant("now", UtcNow, Utc)).toEqual(UtcNow)
+    })
+
+    it("reads a one-digit hour, a lower-case t or z, and a fraction beyond the millisecond as UTC", () => {
+      expect(TimeWindow.parseInstant("2026-12-13 6:30", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30)))
+      expect(TimeWindow.parseInstant("2026-12-13t06:30", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30)))
+      expect(TimeWindow.parseInstant("2026-12-13T06:30:00.1239", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30, 0, 123)))
+      expect(TimeWindow.parseInstant("2026-12-13t06:30z", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 6, 30)))
+    })
+
+    it("reads each offset spelling, east and west of UTC", () => {
+      expect(TimeWindow.parseInstant("2026-12-13T06:30-05:00", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 11, 30)))
+      expect(TimeWindow.parseInstant("2026-12-13T06:30+0530", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 1, 0)))
+      expect(TimeWindow.parseInstant("2026-12-13T06:30+02", UtcNow, Utc)).toEqual(new Date(Date.UTC(2026, 11, 13, 4, 30)))
+      expect(TimeWindow.UtcDesignator).toBe("z")
+      expect(TimeWindow.WestOffsetSign).toBe("-")
+    })
+
+    it("refuses an absolute spelling it cannot place in UTC, rather than read it in the host's zone", () => {
+      ;["2026/12/13 06:30", "Dec 13 2026 06:30", "13 December 2026", "2026-12-13T0630", "2026-12-13T06:30+24:00", "2026-12-13T06:30+05:60"].forEach(text =>
+        expect(() => TimeWindow.parseInstant(text, UtcNow, Utc)).toThrow(/is not an instant in UTC .*ISO 8601 with Z or an offset/)
+      )
+    })
+
+    it("refuses a zoneless date or time that does not exist", () => {
+      expect(() => TimeWindow.parseInstant("2026-02-30 06:30", UtcNow, Utc)).toThrow(/is not an instant/)
+      expect(() => TimeWindow.parseInstant("2026-12-13 24:30", UtcNow, Utc)).toThrow(/is not an instant/)
+      expect(() => TimeWindow.parseInstant("2026-12-13 06:61", UtcNow, Utc)).toThrow(/is not an instant/)
+    })
+
+    it("names its zones by identity", () => {
+      expect(Object.values(TimeWindow.Zone)).toEqual(["local", "utc"])
     })
   })
 

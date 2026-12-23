@@ -6,6 +6,7 @@ import type {
   StakingBalanceRecord,
   StakingFlows,
   StakingRound,
+  StakingSubmittal,
   StakingOperator,
   StakingSummary,
   StakingValidator,
@@ -120,6 +121,14 @@ export interface ExplorerRendererBackend {
    * @returns The text.
    */
   rounds(list: StakingRound.List, config: RenderConfig): string
+  /**
+   * Render one round of a pool's yield oracle.
+   *
+   * @param submittal - The round, its reports and resolves, and where it was read.
+   * @param config - Resolved options.
+   * @returns The text.
+   */
+  submittal(submittal: StakingSubmittal, config: RenderConfig): string
   /**
    * Render a pool's yield.
    *

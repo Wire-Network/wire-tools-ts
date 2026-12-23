@@ -12,7 +12,11 @@ import {
   StakingBalanceRecordReason,
   StakingEarningsBasis,
   StakingExitKind,
+  StakingBondState,
+  StakingReopenReason,
   StakingRoundState,
+  StakingSubmittalState,
+  StakingSubmittalWindow,
   StakingTopUpState,
   StakingYieldWindow,
   StakingWithdrawalState,
@@ -29,6 +33,7 @@ import {
   type StakingBalanceRecord,
   type StakingFlows,
   type StakingRound,
+  type StakingSubmittal,
   type StakingSummary,
   type StakingValidatorDetail,
   type StakingYield,
@@ -1005,6 +1010,211 @@ describe("ExplorerRenderer", () => {
           chain: "EVM",
           finalized: 13,
           rounds: [{ slot: "4353088", state: "finalized", earnings: [{ validator: { index: "1657045" }, basis: "recorded" }, {}, {}] }, { state: "open" }]
+        })
+      })
+    })
+
+    describe("submittal", () => {
+      const Amount = (wei: bigint) => ({ value: wei, symbol: "ETH", decimals: 18 }),
+        Utc = (hours: number, minutes: number, seconds = 0) => new Date(Date.UTC(2026, 11, 13, hours, minutes, seconds)),
+        Transaction = (digit: string) => `0x${digit.repeat(64)}`,
+        { beacon: _beacon, ...ChainSource } = Source,
+        Finalized: StakingSubmittal = {
+          ...ChainSource,
+          time: Utc(7, 0),
+          at: Utc(6, 30),
+          oracle: { address: "0x00000000000000000000000000000000000000A1", label: "YieldOracle" },
+          windowSeconds: {
+            [StakingSubmittalWindow.challenge]: 1_200,
+            [StakingSubmittalWindow.reveal]: 600,
+            [StakingSubmittalWindow.resolution]: 600
+          },
+          bond: Amount(Ether),
+          rounds: 37,
+          round: {
+            number: 1n,
+            target: Utc(6, 0),
+            slot: 4_550_000n,
+            state: StakingSubmittalState.finalized,
+            start: Utc(6, 4, 12),
+            startTransaction: Transaction("1"),
+            end: Utc(6, 44, 13),
+            endTransaction: Transaction("f"),
+            pausedSeconds: 0,
+            windows: [
+              { window: StakingSubmittalWindow.challenge, from: Utc(6, 4, 12), to: Utc(6, 24, 12) },
+              { window: StakingSubmittalWindow.reveal, from: Utc(6, 24, 13), to: Utc(6, 34, 12) },
+              { window: StakingSubmittalWindow.resolution, from: Utc(6, 34, 13), to: Utc(6, 44, 12) }
+            ],
+            contested: true,
+            reports: [
+              {
+                submitter: { address: Deployer, label: "deployer" },
+                time: Utc(6, 4, 12),
+                transaction: Transaction("1"),
+                root: `0x${"ab".repeat(32)}`,
+                gain: Amount(12_345_000_000_000_000n),
+                loss: Amount(Ether / 1_000n),
+                activations: 2n,
+                revealOwed: true,
+                reveal: { time: Utc(6, 25), transaction: Transaction("3") },
+                bond: { state: StakingBondState.returned, amount: Amount(Ether), settled: { time: Utc(6, 44, 13), transaction: Transaction("f") } }
+              },
+              {
+                submitter: { address: X },
+                time: Utc(6, 10),
+                transaction: Transaction("2"),
+                yield: Amount(99n * Ether / 1_000n),
+                revealOwed: true,
+                disproof: {
+                  time: Utc(6, 40),
+                  transaction: Transaction("5"),
+                  challenger: { address: Deployer, label: "deployer" },
+                  validator: 1_657_045n,
+                  claimed: Amount(32_100_000_000n * 10n ** 9n)
+                },
+                bond: { state: StakingBondState.slashed, amount: Amount(Ether), settled: { time: Utc(6, 40), transaction: Transaction("5") } }
+              }
+            ],
+            resolves: [
+              { time: Utc(6, 44, 13), transaction: Transaction("f"), sender: { address: Deployer, label: "deployer" }, finalized: true, returned: 1, slashed: 0, awarded: 0 }
+            ],
+            winner: { address: Deployer, label: "deployer" },
+            reward: Amount(Ether),
+            yield: Amount(11_345_000_000_000_000n)
+          }
+        },
+        Open: StakingSubmittal = {
+          ...Finalized,
+          round: {
+            ...Finalized.round,
+            state: StakingSubmittalState.open,
+            end: undefined,
+            endTransaction: undefined,
+            winner: undefined,
+            reward: undefined,
+            yield: undefined,
+            resolves: [],
+            reports: [],
+            window: StakingSubmittalWindow.reveal,
+            resolvableFrom: Utc(6, 44, 13),
+            expirableFrom: Utc(9, 0),
+            pausedSince: Utc(6, 50),
+            pausedSeconds: 300
+          }
+        }
+
+      it("prints the round's facts, windows, reports and resolve calls, every time in UTC", () => {
+        expect(ExplorerRenderer.submittal(OutputFormat.text, Finalized).split("\n")).toEqual([
+          "hoodi-bdj5  block 4173675  2026-12-13 07:00:00 UTC",
+          "  oracle         YieldOracle 0x00000000000000000000000000000000000000A1 · bond 1.0000 ETH · windows challenge 20m, reveal 10m, resolution 10m",
+          "  rounds played  37 · showing the round at 2026-12-13 06:30:00 UTC",
+          "  round          1 · target 2026-12-13 06:00:00 UTC (slot 4550000)",
+          "  state          finalized",
+          "  started        2026-12-13 06:04:12 UTC  0x1111111111…1111",
+          "  ended          2026-12-13 06:44:13 UTC  0xffffffffff…ffff",
+          "  contested      yes",
+          `  winner         deployer ${Deployer} · slash pot taken 1.000000 ETH · yield 0.011345 ETH`,
+          "  windows",
+          "    WINDOW      FROM                     TO                       LENGTH",
+          "    challenge   2026-12-13 06:04:12 UTC  2026-12-13 06:24:12 UTC     20m",
+          "    reveal      2026-12-13 06:24:13 UTC  2026-12-13 06:34:12 UTC     10m",
+          "    resolution  2026-12-13 06:34:13 UTC  2026-12-13 06:44:12 UTC     10m",
+          "  reports",
+          `    report 1 · deployer ${Deployer}`,
+          "      submitted  2026-12-13 06:04:12 UTC  0x1111111111…1111",
+          "      root       0xababababab…abab",
+          "      sums       gain 0.012345 ETH · loss 0.001000 ETH · 2 activated",
+          "      reveal     owed · revealed 2026-12-13 06:25:00 UTC  0x3333333333…3333",
+          "      bond       returned · 1.0000 ETH · 2026-12-13 06:44:13 UTC  0xffffffffff…ffff",
+          `    report 2 · ${X}`,
+          "      submitted  2026-12-13 06:10:00 UTC  0x2222222222…2222",
+          "      sums       yield 0.099000 ETH",
+          "      reveal     owed · not revealed",
+          "      disproved  2026-12-13 06:40:00 UTC  0x5555555555…5555 · by deployer · validator 1657045 · claimed 32.100000000 ETH",
+          "      bond       slashed · 1.0000 ETH · 2026-12-13 06:40:00 UTC  0x5555555555…5555",
+          "  resolve calls",
+          "    TIME                     SENDER    FINALIZED  BONDS RETURNED  BONDS SLASHED  TRANSACTION",
+          "    2026-12-13 06:44:13 UTC  deployer  yes                     1              0  0xffffffffff…ffff"
+        ])
+      })
+
+      it("prints an open round's window, when it can be resolved and expired, its pause, and no reports or resolve calls yet", () => {
+        const lines = ExplorerRenderer.submittal(OutputFormat.text, Open).split("\n")
+        expect(lines).toContain(
+          "  state          open · in its reveal window · a resolve can finalize it from 2026-12-13 06:44:13 UTC · anyone may expire it from 2026-12-13 09:00:00 UTC · the oracle is paused since 2026-12-13 06:50:00 UTC"
+        )
+        expect(lines).toContain("  ended          not yet")
+        expect(lines).toContain("  paused for     5m")
+        expect(lines.slice(-4)).toEqual(["  reports", "    none", "  resolve calls", "    none"])
+        expect(lines.some(line => line.startsWith("  winner"))).toBe(false)
+        const over = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: { ...Open.round, window: undefined, pausedSince: undefined, expirableFrom: undefined } })
+        expect(over).toContain("  state          open · its resolution window is over · a resolve can finalize it from 2026-12-13 06:44:13 UTC\n")
+        const deadRound = {
+            ...Open.round,
+            window: undefined,
+            resolvableFrom: undefined,
+            reopenReason: StakingReopenReason.noValidReport,
+            pausedSince: undefined,
+            expirableFrom: undefined
+          },
+          dead = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: { ...deadRound, reopenableFrom: Utc(6, 34, 13) } }),
+          stuck = ExplorerRenderer.submittal(OutputFormat.text, { ...Open, round: deadRound })
+        expect(stuck).toContain(
+          "  state          open · its resolution window is over · no resolve can finalize it: no report was revealed and left undisproved\n"
+        )
+        expect(dead).toContain(
+          "  state          open · its resolution window is over · no resolve can finalize it: no report was revealed and left undisproved · a new report for its target can reopen it from 2026-12-13 06:34:13 UTC\n"
+        )
+      })
+
+      it("says why a round was reopened, that an expired one expired, and when the oracle had no round", () => {
+        const reopened = { ...Finalized, round: { ...Finalized.round, state: StakingSubmittalState.reopened, reopenReason: StakingReopenReason.noValidReport, winner: undefined } },
+          expired = { ...Finalized, round: { ...Finalized.round, state: StakingSubmittalState.expired, winner: undefined } }
+        expect(ExplorerRenderer.submittal(OutputFormat.text, reopened)).toContain(
+          "  state          reopened · no report was revealed and left undisproved\n"
+        )
+        expect(ExplorerRenderer.submittal(OutputFormat.text, expired)).toContain("  state          expired\n")
+        expect(ExplorerRenderer.submittal(OutputFormat.text, { ...Finalized, round: undefined }).split("\n").slice(-1)).toEqual(["  the oracle had no round by then"])
+      })
+
+      it("says who was paid a bond that its submitter lost to the winner, and counts those a resolve call paid, only when one did", () => {
+        const [won, lost] = Finalized.round.reports,
+          [resolve] = Finalized.round.resolves,
+          paidTo = (recipient: StakingSubmittal.Bond["recipient"]) =>
+            ExplorerRenderer.submittal(OutputFormat.text, {
+              ...Finalized,
+              round: {
+                ...Finalized.round,
+                reward: undefined,
+                reports: [won, { ...lost, bond: { ...lost.bond, state: StakingBondState.awarded, recipient } }],
+                resolves: [{ ...resolve, awarded: 1 }]
+              }
+            }).split("\n"),
+          lines = paidTo({ address: Deployer, label: "deployer" })
+        expect(lines).toContain(`  winner         deployer ${Deployer} · yield 0.011345 ETH`)
+        expect(lines).toContain("      bond       paid to the winner deployer · 1.0000 ETH · 2026-12-13 06:40:00 UTC  0x5555555555…5555")
+        expect(lines.slice(-2)).toEqual([
+          "    TIME                     SENDER    FINALIZED  BONDS RETURNED  BONDS SLASHED  BONDS TO WINNER  TRANSACTION",
+          "    2026-12-13 06:44:13 UTC  deployer  yes                     1              0                1  0xffffffffff…ffff"
+        ])
+        expect(paidTo({ address: Deployer })).toContain(
+          `      bond       paid to the winner ${Deployer} · 1.0000 ETH · 2026-12-13 06:40:00 UTC  0x5555555555…5555`
+        )
+      })
+
+      it("prints full hashes when asked, and colours the states on a terminal", () => {
+        expect(ExplorerRenderer.submittal(OutputFormat.text, Finalized, { fullValues: true })).toContain(`2026-12-13 06:04:12 UTC  ${Transaction("1")}`)
+        const text = ExplorerRenderer.submittal(OutputFormat.text, Finalized, { color: true })
+        expect(text).not.toBe(stripVTControlCharacters(text))
+      })
+
+      it("prints the round as JSON, numbers as strings and times in ISO 8601", () => {
+        expect(JSON.parse(ExplorerRenderer.submittal(OutputFormat.json, Finalized))).toMatchObject({
+          chain: "EVM",
+          at: "2026-12-13T06:30:00.000Z",
+          rounds: 37,
+          round: { number: "1", slot: "4550000", state: "finalized", reports: [{ bond: { state: "returned" } }, { disproof: { validator: "1657045" } }] }
         })
       })
     })
