@@ -167,14 +167,18 @@ async function runRoutedReturns(ctx, signal) {
   const eth = ct.EthereumFundingTool.signer(ctx,wallet);
   const publicKey = ct.EthereumFundingTool.compressedPubkey(ctx,wallet);
   const poolContract = ct.EthereumSyndicationTool.loadSyndicationPool(ctx,eth);
-  const depositManager = ct.EthereumSyndicationTool.loadDepositManager(ctx,eth);
+  const ethRequire = createRequire(join(ctx.config.ethereumPath,"package.json"));
+  const {Contract} = ethRequire("ethers");
+  const originArtifact = ethRequire("./artifacts/contracts/outpost/EthSwapOrigin.sol/EthSwapOrigin.json");
+  const addresses = ct.EthereumSyndicationTool.readDeployAddresses(ctx,"outpost-addrs.json");
+  const origin = new Contract(addresses.EthSwapOrigin,originArtifact.abi,eth);
   const sourceTransactions = [];
   const credits = [];
   const nativeValues = [600_000_000_000_000_000n,700_000_000_000_000_000n];
   const initialNonce = await eth.getNonce("pending");
   for (const [i,id] of orderIds.entries()) {
-    const send = await poolContract.syndicateEthForSwap(
-      await depositManager.getAddress(),publicKey,id,`0x${terms[i]}`,500_000_000n,
+    const send = await origin.syndicateEthForSwap(
+      publicKey,id,`0x${terms[i]}`,500_000_000n,
       {value:nativeValues[i]}
     );
     const mined = await send.wait();
@@ -185,6 +189,11 @@ async function runRoutedReturns(ctx, signal) {
       .map(log => poolContract.interface.parseLog(log)).filter(event => event?.name === "Syndicated");
     assert.equal(events.length,1);
     const credited = BigInt(events[0].args.depotAmount);
+    const initiated = mined.logs.filter(log => log.address.toLowerCase() === String(origin.target).toLowerCase())
+      .map(log => origin.interface.parseLog(log)).filter(event => event?.name === "EthSwapInitiated");
+    assert.equal(initiated.length,1);
+    assert.equal(initiated[0].args.user.toLowerCase(),(await eth.getAddress()).toLowerCase());
+    assert.equal(BigInt(initiated[0].args.credited),credited);
     assert.ok(credited >= 500_000_000n);
     credits.push(credited);
     sourceTransactions.push(mined.hash);
@@ -260,7 +269,7 @@ async function runRoutedReturns(ctx, signal) {
   assert.deepEqual((await Promise.all(terms.map(readConversion))).map(order => BigInt(order.amount.toString())),
     expectedReturns);
   const updatedMin = 9_000_000n;
-  await (await poolContract.updateSwapOrder(publicKey,`0x${terms[1]}`,SOL/5n,updatedMin,false)).wait();
+  await (await origin.updateSwapOrder(publicKey,`0x${terms[1]}`,SOL/5n,updatedMin,false)).wait();
   await ct.pollUntil("post-return origin update is recorded on WIRE",async () =>
     BigInt(orderAt(await readOrders(),terms[1])?.revision ?? 0) === 1n,C.CirculationTimeoutMs,C.CirculationPollMs);
   await swapCall("emitconv",keeper,{id:orderIds[1]});
