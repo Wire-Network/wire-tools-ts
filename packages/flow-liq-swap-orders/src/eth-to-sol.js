@@ -87,7 +87,7 @@ async function runRoutedReturns(ctx, signal) {
     spl.createInitializeAccount3Instruction(source,mint,user.publicKey,t22),
     inst(core,"register_user",[rw(user.publicKey,true),ro(source),rw(record(source)),
       rw(distrib),ro(bucketAuth),rw(bucket),ro(sys)]),
-    inst(core,"set_payout_destination",[rw(user.publicKey,true),ro(mint),ro(source),rw(preference),ro(t22),ro(sys)]),
+    inst(core,"set_payout_destination",[rw(user.publicKey,true),ro(mint),ro(source),ro(record(source)),rw(preference),ro(t22),ro(sys)]),
     spl.createApproveCheckedInstruction(source,mint,delegate,user.publicKey,3n*SOL,9,[],t22),
     spl.createApproveCheckedInstruction(normal,mint,other.publicKey,user.publicKey,SOL,9,[],t22)
   ],user);
@@ -268,18 +268,30 @@ async function runRoutedReturns(ctx, signal) {
     (await Promise.all(terms.map(readConversion))).every(Boolean),C.CirculationTimeoutMs,C.CirculationPollMs);
   assert.deepEqual((await Promise.all(terms.map(readConversion))).map(order => BigInt(order.amount.toString())),
     expectedReturns);
-  const updatedMin = 9_000_000n;
-  const reduction = 10_000_000n-updatedMin;
+  const originMinimum = 9_000_000n;
+  const wireReduction = 333n;
+  const destinationReduction = 444n;
+  const updatedMin = originMinimum-wireReduction-destinationReduction;
+  const reduction = 10_000_000n-originMinimum;
+  // WIRE edits consume snapshot revisions, independently of the origin replay counter.
+  for (const delta of [111n,wireReduction-111n]) {
+    await swapCall("updateorder",holder,{id:orderIds[1],min_return_delta:"0",min_native_delta:String(delta)});
+  }
+  const amend = (hash, delta, cancelled = false) => inst(core,"update_auto_conversion",
+    [ro(user.publicKey,true),rw(order(hash))],u64(delta),Buffer.from([Number(cancelled)]));
+  await tx([amend(terms[1],destinationReduction)],user);
   for (const delta of [reduction/2n,reduction-reduction/2n]) {
     await (await origin.updateSwapOrder(publicKey,`0x${terms[1]}`,0n,delta,false)).wait();
   }
   await ct.pollUntil("post-return origin update is recorded on WIRE",async () =>
-    BigInt(orderAt(await readOrders(),terms[1])?.revision ?? 0) === 2n,C.CirculationTimeoutMs,C.CirculationPollMs);
+    BigInt(orderAt(await readOrders(),terms[1])?.revision ?? 0) === 4n,C.CirculationTimeoutMs,C.CirculationPollMs);
+  assert.equal(BigInt(orderAt(await readOrders(),terms[1]).source_revision),2n);
   await swapCall("emitconv",keeper,{id:orderIds[1]});
   await ct.pollUntil("Solana receives the revised native floor",async () =>
     BigInt((await readConversion(terms[1]))?.minimum?.toString() ?? 0) === updatedMin,
     C.CirculationTimeoutMs,C.CirculationPollMs);
-  assert.equal(BigInt((await readConversion(terms[1])).revision.toString()),2n);
+  assert.equal(BigInt((await readConversion(terms[1])).revision.toString()),4n);
+  assert.equal(BigInt((await readConversion(terms[1])).wire_minimum.toString()),originMinimum-wireReduction);
   assert.equal((await get(connection,normal)).amount,normalBefore-SOL/10n);
   const sell = hash => inst(swap,"settle_auto_conversion",[
     ...rewards(source),rw(order(hash)),ro(conversionAuthority),ro(pool),rw(vault),rw(poolLiq),ro(lp),

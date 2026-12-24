@@ -23,8 +23,13 @@ The scenario checks two concurrent orders in each direction, exact
 terms approval, actual OPP returns, destination balance changes,
 concurrent unrelated delegation, cancellation, expiry, replay,
 insufficient-balance retry, and revocation of a third approved order.
-Each origin also sends two equal positive native-minimum reductions and checks
-that WIRE adds both and delivers revision 2 with the resulting absolute floor.
+Each origin also sends two equal positive native-minimum reductions after two
+WIRE-holder reductions. Each destination wallet independently lowers its pending
+conversion minimum. The checks require source revision 2, WIRE snapshot revision 4,
+and the sum of all reductions at settlement, preserving the one-transaction
+initial swap. Destination cancellation and stale-cancellation precedence also
+have companion contract/program tests; cancellation does not reverse an executed
+trade or an ordinary desyndication.
 The local cluster uses the normal syndication queue with explicit test
 governance for unbonded intake.
 

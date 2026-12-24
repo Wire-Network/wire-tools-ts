@@ -266,16 +266,29 @@ async function runSolOriginOrders(ctx, signal) {
     assert.equal(matches[0].args.depotAmount,expectedReturns[index]);
   }
   assert.ok(await token.balanceOf(receiverAddress) > startingLiqEth,"normal custody returned liqETH");
-  // The optional origin amendment is a separate Solana transaction. Its
-  // revision must become the first snapshot emitted for this conversion.
+  // Open the independent conversion, then interleave destination, WIRE and origin edits.
+  const keys = hashes.map(hash=>`0x${hash}`);
+  for (const key of keys) assert.equal((await conversion.autoConversions(key)).recipient, "0x" + "0".repeat(40));
+  for (const id of ids) await order("emitconv",keeper,{id});
+  await ct.pollUntil("the initial Ethereum conversion requests arrived",async () =>
+    (await Promise.all(keys.map(key=>conversion.autoConversions(key))))
+      .every(row=>row.recipient.toLowerCase()===receiverAddress.toLowerCase()),...time);
+  const wireReduction = 333n;
+  const destinationReduction = 444n;
+  await wait(conversion.connect(receiver).updateEthSwapOrder(keys[0],destinationReduction,false));
+  for (const delta of [111n,wireReduction-111n]) {
+    await order("updateorder",holder,{id:ids[0],min_return_delta:"0",min_native_delta:String(delta)});
+  }
+  // Optional amendments are separate transactions; the initial swap still needed only one.
   const core = instructions[0][1].programId;
   const hash = Buffer.from(hashes[0],"hex");
   const revisionAccount = originRevisionAddress(core,hash);
   const [outboundBuffer] = web3.PublicKey.findProgramAddressSync(
     [Buffer.from("outbound_message_buffer")],core);
   const updateDiscriminator = createHash("sha256").update("global:update_origin_conversion").digest().subarray(0,8);
-  const updatedMin = 190_000_000n;
-  const reduction = 200_000_000n-updatedMin;
+  const originMinimum = 190_000_000n;
+  const updatedMin = originMinimum-wireReduction-destinationReduction;
+  const reduction = 200_000_000n-originMinimum;
   const update = delta => new TransactionInstruction({programId:core,keys:[
     {pubkey:userKey.publicKey,isSigner:true,isWritable:true},
     {pubkey:revisionAccount,isSigner:false,isWritable:true},
@@ -286,16 +299,15 @@ async function runSolOriginOrders(ctx, signal) {
     await web3.sendAndConfirmTransaction(connection,new web3.Transaction().add(update(delta)),[userKey]);
   }
   await ct.pollUntil("Solana revision accepted on WIRE",async () =>
-    (await rows()).some(row=>row.destination.terms_id===hashes[0] && BigInt(row.revision)===2n),...time);
-  const keys = hashes.map(hash=>`0x${hash}`);
-  for (const key of keys) assert.equal((await conversion.autoConversions(key)).recipient, "0x" + "0".repeat(40));
-  for (const id of ids) await order("emitconv",keeper,{id});
-  await ct.pollUntil("the independent Ethereum conversion requests arrived",async () =>
-    (await Promise.all(keys.map(key=>conversion.autoConversions(key))))
-      .every(row=>row.recipient.toLowerCase()===receiverAddress.toLowerCase()),...time);
+    (await rows()).some(row=>row.destination.terms_id===hashes[0] && BigInt(row.revision)===4n),...time);
+  assert.equal(BigInt((await rows()).find(row=>row.destination.terms_id===hashes[0]).source_revision),2n);
+  await order("emitconv",keeper,{id:ids[0]});
+  await ct.pollUntil("the WIRE snapshot adds to the Ethereum wallet's reduction",async () =>
+    (await conversion.autoConversions(keys[0])).minDepotEth===updatedMin,...time);
   const delivered = await Promise.all(keys.map(key=>conversion.autoConversions(key)));
   assert.equal(delivered[0].minDepotEth,updatedMin);
-  assert.equal(delivered[0].revision,2n);
+  assert.equal(delivered[0].revision,4n);
+  assert.equal(delivered[0].wireMinDepotEth,originMinimum-wireReduction);
   assert.deepEqual(delivered.map(row => row.depotInput),expectedReturns);
   const conversionAllowance = await token.allowance(receiverAddress,conversionAddress);
   for (const row of delivered) {
