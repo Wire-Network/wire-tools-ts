@@ -1211,7 +1211,7 @@ export namespace ClusterBuildDefaults {
     ClusterBuildPhase.create<C>(
       prerequisites,
       "Registry",
-      "Seed chains + tokens"
+      "Initialize the depot identity and seed chains and tokens"
     ).push(
       Steps.registry.planInitializeDepotIdentity<C>(
         Actor.Sysio,
