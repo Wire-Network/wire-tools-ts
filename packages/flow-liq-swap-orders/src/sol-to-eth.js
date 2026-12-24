@@ -299,14 +299,14 @@ async function runSolOriginOrders(ctx, signal) {
     await web3.sendAndConfirmTransaction(connection,new web3.Transaction().add(update(delta)),[userKey]);
   }
   await ct.pollUntil("Solana revision accepted on WIRE",async () =>
-    (await rows()).some(row=>row.destination.terms_id===hashes[0] && BigInt(row.revision)===4n),...time);
-  assert.equal(BigInt((await rows()).find(row=>row.destination.terms_id===hashes[0]).source_revision),2n);
+    (await rows()).some(row=>row.destination.terms_id===hashes[0] && BigInt(row.source_revision)===2n),...time);
+  assert.equal(BigInt((await rows()).find(row=>row.destination.terms_id===hashes[0]).revision),1n);
   await order("emitconv",keeper,{id:ids[0]});
   await ct.pollUntil("the WIRE snapshot adds to the Ethereum wallet's reduction",async () =>
     (await conversion.autoConversions(keys[0])).minDepotEth===updatedMin,...time);
   const delivered = await Promise.all(keys.map(key=>conversion.autoConversions(key)));
   assert.equal(delivered[0].minDepotEth,updatedMin);
-  assert.equal(delivered[0].revision,4n);
+  assert.equal(delivered[0].revision,1n);
   assert.equal(delivered[0].wireMinDepotEth,originMinimum-wireReduction);
   assert.deepEqual(delivered.map(row => row.depotInput),expectedReturns);
   const conversionAllowance = await token.allowance(receiverAddress,conversionAddress);

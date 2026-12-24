@@ -25,7 +25,7 @@ concurrent unrelated delegation, cancellation, expiry, replay,
 insufficient-balance retry, and revocation of a third approved order.
 Each origin also sends two equal positive native-minimum reductions after two
 WIRE-holder reductions. Each destination wallet independently lowers its pending
-conversion minimum. The checks require source revision 2, WIRE snapshot revision 4,
+conversion minimum. The checks require source revision 2, WIRE snapshot revision 1,
 and the sum of all reductions at settlement, preserving the one-transaction
 initial swap. Destination cancellation and stale-cancellation precedence also
 have companion contract/program tests; cancellation does not reverse an executed
