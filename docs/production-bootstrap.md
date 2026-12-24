@@ -736,7 +736,9 @@ capital requirements, deployed-node recovery, and verification.
       (`WireOperatorProvisioningTool.planEthereumFunding`, one Step per operator) under every provider.
 39. **Operator chain links** — `sysio.authex::createlink({chain_kind, account:<operator>, sig, pub_key,
     nonce})` — `[<operator>@active]` — per operator, one EVM link + one SVM link (signed by the operator's own
-    active authority over a nonce'd message; **not** `recordlink`). The depot write is signed by kiod — or,
+    active authority over a nonce'd message; **not** `recordlink`). `sig` is the linked key's signature of two
+    lines, `WIRE message` and that message's digest as 64 lowercase hex characters; an EM key signs them as an
+    EIP-191 message, an ED key as plain bytes. The depot write is signed by kiod — or,
     when the operator's K1 lives in KMS, by the `SignerProvider` registered with `WireClient.addSigner`
     (`ECDSA_SHA_256` as `MessageType=DIGEST` over the 32-byte signing digest, low-S normalised, the recovery
     id found against the pinned key), through sdk-core with the same irreversibility wait. The cluster OIDC
