@@ -12,6 +12,7 @@ const {
   OutputStore,
   ProtocolTiming,
   Steps,
+  WireCollateralTool,
   WireEconomicClockTool
 } = require("@wireio/cluster-tool")
 
@@ -404,6 +405,40 @@ test("every miss rail runs at the loosest value the contract accepts", () => {
   )
 })
 
+test("the dispute operators meet a positive WIRE collateral requirement", () => {
+  const { scenario } = plannedBuild()
+  Assert.ok(Constants.MinimumBond > 0n)
+  Assert.ok(Constants.BondAmount >= Constants.MinimumBond)
+  Assert.deepEqual(scenario.defaults.requiredBatchOperatorCollateral, [
+    WireCollateralTool.createWireRequirement(Constants.MinimumBond)
+  ])
+})
+
+test("all dispute collateral is funded before the guarded activation deposits", () => {
+  const { build } = plannedBuild(),
+    setup = child(build, "SetupDispute"),
+    fundingPhase = child(setup, "FundDisputeOperators"),
+    activationPhase = child(setup, "ReshapeSchedule"),
+    funding = fundingPhase.steps,
+    deposits = activationPhase.steps.slice(1, 1 + Constants.DisputeOperators.length),
+    collateral = WireCollateralTool.createWireCollateral(Constants.BondAmount)
+  Assert.ok(
+    setup.children.indexOf(child(setup, "ProvisionDisputeOperators")) < setup.children.indexOf(fundingPhase)
+  )
+  Assert.ok(setup.children.indexOf(fundingPhase) < setup.children.indexOf(activationPhase))
+  Assert.deepEqual(funding.map(step => step.input.operatorLabel), Constants.DisputeOperators)
+  Assert.deepEqual(deposits.map(step => step.input.operatorLabel), Constants.DisputeOperators)
+  funding.forEach(step => {
+    Assert.equal(step.runner, WireCollateralTool.runFunding)
+    Assert.deepEqual(step.input.collateral, collateral)
+  })
+  deposits.forEach(step => {
+    Assert.equal(step.runner, WireCollateralTool.runDeposit)
+    Assert.deepEqual(step.input.collateral, collateral)
+  })
+  Assert.deepEqual(allSteps(build).filter(step => step.runner === DisputeSteps.runProcessbatch), [])
+})
+
 test("the ACTIVE flips start with headroom before the chain is due, then the next advance is awaited", () => {
   const { build } = plannedBuild(),
     steps = child(child(build, "SetupDispute"), "ReshapeSchedule").steps,
@@ -413,7 +448,7 @@ test("the ACTIVE flips start with headroom before the chain is due, then the nex
     steps.map(step => step.name),
     [
       "activation-headroom",
-      ...Constants.DisputeOperators.map(operator => `force-eligible-${operator}`),
+      ...Constants.DisputeOperators.map(operator => `deposit-${operator}`),
       ...Constants.DisputeOperators.map(operator => `${operator}-active`),
       "sole-active-group"
     ]

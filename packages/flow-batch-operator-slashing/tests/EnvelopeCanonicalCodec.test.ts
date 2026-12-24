@@ -138,6 +138,15 @@ describe("EnvelopeCanonicalCodec", () => {
       expect(env.messages[0].payload.version).toBe(1)
     })
 
+    it.each([...SlashingScenarioConstants.EnvelopeTags, ""])("uses a supported inbound type for tag %s", tag => {
+      const env = encode({ tag }),
+        attestations = env.messages[0].payload.attestations
+      expect(attestations).toHaveLength(1)
+      expect(attestations[0].type).toBe(AttestationType.SYNDICATE_LIQ)
+      expect(attestations[0].data).toEqual(utf8(tag))
+      expect(attestations[0].dataSize).toBe(utf8(tag).length)
+    })
+
     it("carries previous_envelope_hash from the inbound envelope tip", () => {
       // Regression guard for the [P1] fix: the envelope chain was previously left empty, so
       // apply_consensus dropped the envelope before header validation once bootstrap set a tip.
@@ -156,7 +165,7 @@ describe("EnvelopeCanonicalCodec", () => {
       const derived = deriveSemanticHeader({
         version: baseInput.payloadVersion,
         attestations: [
-          { type: AttestationType.UNSPECIFIED, data: utf8("canonical") }
+          { type: AttestationType.SYNDICATE_LIQ, data: utf8("canonical") }
         ],
         timestampMs: GOLDEN_TS_MS,
         previousMessageId

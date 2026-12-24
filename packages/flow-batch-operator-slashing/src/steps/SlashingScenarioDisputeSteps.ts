@@ -505,14 +505,10 @@ export namespace SlashingScenarioDisputeSteps {
   }
 
   /**
-   * `sysio.opreg::processbatch` — force a dispute operator ACTIVE. Normally an
-   * operator flips UNKNOWN→ACTIVE via `reevaluate_eligibility`, which only
-   * fires on a deposit event; the dispute operators post no collateral, so
-   * nothing would ever evaluate them. `planProcessbatch(label, was_eligible=false,
-   * is_eligible=true)` IS the eligibility callback and flips status directly;
-   * it only needs `sysio.opreg` auth (= `sysio@active` = the kiod dev key
-   * in-cluster). They carry no bond, which is fine — the flow asserts the
-   * SLASHED status flip, not a bond amount.
+   * `sysio.opreg::processbatch` reevaluates the operator's live eligibility.
+   * The contract recomputes collateral requirements and ignores the supplied
+   * eligibility hints. A non-bootstrapped operator needs a configured positive
+   * requirement and sufficient deposited collateral to become ACTIVE.
    *
    * @param actor - The narrative subject.
    * @param name - Step name.
