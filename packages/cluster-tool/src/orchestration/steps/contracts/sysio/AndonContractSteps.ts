@@ -132,4 +132,132 @@ export namespace AndonContractSteps {
         ]
       })
   }
+
+  /** Input for {@link planPullacct} — the generated `sysio.andon::pullacct` data. */
+  export interface PullacctInput extends StepInput {
+    readonly kind: "AndonContractSteps.PullacctInput"
+    readonly data: SysioContracts.SysioAndonPullacctAction
+  }
+
+  /**
+   * `sysio.andon::pullacct` — pull the account-creation cord: `sysio.roa::newuser`
+   * is refused until it is cleared. Authorized by the delegated pull permission
+   * the action is linked to ({@link AccountCreationActionPermission}).
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param data - The pull's reason.
+   * @returns The definition step.
+   */
+  export function planPullacct<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    data: SysioContracts.SysioAndonPullacctAction
+  ): ClusterBuildStep<C, PullacctInput> {
+    return ClusterBuildStep.create<C, PullacctInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "AndonContractSteps.PullacctInput", data },
+      runPullacct
+    )
+  }
+
+  /**
+   * Named runner — `sysio.andon::pullacct`, declaring the pull permission it is
+   * linked to.
+   *
+   * @param ctx - The build context.
+   * @param input - The pull's reason.
+   * @param signal - The step's cancellation.
+   */
+  export async function runPullacct<C extends ClusterBuildContext>(
+    ctx: C,
+    input: PullacctInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    await ctx.wire
+      .getSysioContract(SysioContractName.andon)
+      .actions.pullacct.invoke(input.data, {
+        authorization: [
+          {
+            actor: SysioContractAccount[SysioContractName.andon],
+            permission:
+              AccountCreationActionPermission[AccountCreationAction.pullacct]
+          }
+        ]
+      })
+  }
+
+  /** Input for {@link planClearacct} — the generated `sysio.andon::clearacct` data. */
+  export interface ClearacctInput extends StepInput {
+    readonly kind: "AndonContractSteps.ClearacctInput"
+    readonly data: SysioContracts.SysioAndonClearacctAction
+  }
+
+  /**
+   * `sysio.andon::clearacct` — clear the account-creation cord, restarting
+   * `sysio.roa`'s rate window. Authorized by the delegated clear permission the
+   * action is linked to ({@link AccountCreationActionPermission}).
+   *
+   * @param actor - The narrative subject.
+   * @param name - Step name (report row).
+   * @param description - One-line description.
+   * @param options - Step option overrides.
+   * @param data - The clear's note.
+   * @returns The definition step.
+   */
+  export function planClearacct<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    data: SysioContracts.SysioAndonClearacctAction
+  ): ClusterBuildStep<C, ClearacctInput> {
+    return ClusterBuildStep.create<C, ClearacctInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "AndonContractSteps.ClearacctInput", data },
+      runClearacct
+    )
+  }
+
+  /**
+   * Named runner — `sysio.andon::clearacct`, declaring the clear permission it
+   * is linked to.
+   *
+   * @param ctx - The build context.
+   * @param input - The clear's note.
+   * @param signal - The step's cancellation.
+   */
+  export async function runClearacct<C extends ClusterBuildContext>(
+    ctx: C,
+    input: ClearacctInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted()
+    await ctx.wire
+      .getSysioContract(SysioContractName.andon)
+      .actions.clearacct.invoke(input.data, {
+        authorization: [
+          {
+            actor: SysioContractAccount[SysioContractName.andon],
+            permission:
+              AccountCreationActionPermission[AccountCreationAction.clearacct]
+          }
+        ]
+      })
+  }
 }
