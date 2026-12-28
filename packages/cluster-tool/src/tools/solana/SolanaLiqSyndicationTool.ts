@@ -1603,14 +1603,15 @@ export namespace SolanaLiqSyndicationTool {
    * @returns The remaining accounts, in order.
    */
   export function payPendingDesyndicationManifest(
-    pdas: UserPdas
+    pdas: UserPdas,
+    preferred?: PublicKey
   ): AccountMeta[] {
     const meta = (pubkey: PublicKey, isWritable: boolean): AccountMeta => ({
       pubkey,
       isWritable,
       isSigner: false
     })
-    return [
+    const manifest = [
       meta(pdas.globalState, true),
       meta(pdas.distributionState, true),
       meta(pdas.poolAuthority, false),
@@ -1624,8 +1625,25 @@ export namespace SolanaLiqSyndicationTool {
       meta(TOKEN_2022_PROGRAM_ID, false),
       meta(pdas.extraAccountMetaList, false),
       meta(pdas.transferHookProgram, false),
-      meta(pdas.liqsolCoreProgram, false)
+      meta(pdas.liqsolCoreProgram, false),
+      meta(payoutDestinationAddress(pdas), false)
     ]
+    if (preferred && !preferred.equals(pdas.userAta)) {
+      manifest.push(
+        meta(preferred, true),
+        meta(SolanaOutpostProgramTool.derivePda(
+          pdas.liqsolCoreProgram, Buffer.from(PdaSeed.UserRecord), preferred.toBuffer()
+        ), true)
+      )
+    }
+    return manifest
+  }
+
+  function payoutDestinationAddress(pdas: UserPdas): PublicKey {
+    return SolanaOutpostProgramTool.derivePda(
+      pdas.liqsolCoreProgram, Buffer.from(PdaSeed.PayoutDestination),
+      pdas.user.toBuffer(), pdas.liqsolMint.toBuffer()
+    )
   }
 
   // ── Step: SOL → liqSOL deposit (`liqsol_core::sol_to_liqsol`) ────────────
@@ -2642,6 +2660,12 @@ export namespace SolanaLiqSyndicationTool {
       pdas = deriveBasePdas(target.solanaPath, target.programId),
       holder = deriveUserPdas(target.solanaPath, record.user, target.programId),
       program = loadLiqsolProgram(target, caller),
+      destination = await target.connection.getAccountInfo(payoutDestinationAddress(holder)),
+      preferred =
+        destination?.owner.equals(holder.liqsolCoreProgram) &&
+        destination.data.length > 0
+          ? (program.coder.accounts.decode("payoutDestination", destination.data).tokenAccount as PublicKey)
+          : undefined,
       transaction = await program.methods
         .payPendingDesyndication(new anchor.BN(input.requestId.toString()))
         .accountsStrict(
@@ -2652,7 +2676,7 @@ export namespace SolanaLiqSyndicationTool {
             record.rentPayer
           )
         )
-        .remainingAccounts(payPendingDesyndicationManifest(holder))
+        .remainingAccounts(payPendingDesyndicationManifest(holder, preferred))
         .preInstructions([
           ComputeBudgetProgram.requestHeapFrame({
             bytes: DispatchHeapFrameBytes

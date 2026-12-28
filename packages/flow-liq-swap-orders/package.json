@@ -1,0 +1,15 @@
+{
+  "name": "@wireio/test-flow-liq-swap-orders",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Exercise two live SOL and ETH swap orders in each direction",
+  "scripts": {
+    "build": "tsc -b tsconfig.json",
+    "test": "node lib/index.js"
+  },
+  "dependencies": {
+    "@wireio/cluster-tool": "workspace:*",
+    "@wireio/sdk-core": "^1.0.119"
+  },
+  "type": "commonjs"
+}

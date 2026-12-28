@@ -121,6 +121,7 @@ export class FlowCLI<C extends ClusterBuildContext = ClusterBuildContext> {
     // Name the report before launch — the renderers title with it
     // ("flow-…: SUCCESS|FAILED") and launch writes the files.
     cluster.report.name = this.scenario.name
+    cluster.context.trackBootstrapProgress = true
     const report = await ClusterManager.launch(cluster)
     log.info(
       `[${this.scenario.name}] ${report.succeeded ? "SUCCEEDED" : "FAILED"}`

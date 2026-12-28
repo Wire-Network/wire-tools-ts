@@ -1295,10 +1295,18 @@ describe("Steps.externalClusterConfig (create-external-config pipeline)", () => 
     Fs.writeFileSync(Path.join(localDir, "logs", "cluster.log"), "x")
     Fs.mkdirSync(Path.join(localDir, "reports"), { recursive: true })
     Fs.writeFileSync(Path.join(localDir, "data", "nodeop.pid"), "123")
+    const progressFiles = ["bootstrap-progress.json", "bootstrap-progress.json.tmp"]
+    for (const filename of progressFiles) {
+      Fs.writeFileSync(Path.join(localDir, filename), "{}")
+    }
     await External.runClone(runContext(), null, signal)
     expect(Fs.existsSync(Path.join(externalDir, "logs"))).toBe(false)
     expect(Fs.existsSync(Path.join(externalDir, "reports"))).toBe(false)
     expect(findFiles(externalDir, "nodeop.pid")).toHaveLength(0)
+    for (const filename of progressFiles) {
+      expect(Fs.existsSync(Path.join(localDir, filename))).toBe(true)
+      expect(findFiles(externalDir, filename)).toHaveLength(0)
+    }
   })
 
   it("skips stale unix sockets in the clone instead of throwing", async () => {

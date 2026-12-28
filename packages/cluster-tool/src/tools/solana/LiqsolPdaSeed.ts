@@ -68,6 +68,8 @@ export namespace LiqsolPdaSeed {
    * dispatch manifest. A rename here is a rename in both.
    */
   export const PendingDesyndication = "pending_desyndication"
+  /** Optional holder-selected token account for ordinary returns of this mint. */
+  export const PayoutDestination = "liq_payout_destination"
 }
 
 /** Byte width of the `request_id` seed leg (`u64::to_le_bytes`). */

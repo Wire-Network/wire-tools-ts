@@ -64,7 +64,7 @@
  *     after the later of its `current_epoch_start` and the first beat that saw
  *     it in that epoch (on the head clock); suppressed by `--expect-epoch-freeze`
  *   - bootstrap never completes — a chain's epoch still null/0 past the deadline since first
- *     liveness (the deadline scales with that chain's duration); the genesis advance
+ *     liveness or the last completed bootstrap phase, whichever is later (the deadline scales with that chain's duration); the genesis advance
  *     needs no traffic
  *   - epoch stall — a chain at the same epoch as the previous beat whose `due_at` is set
  *     and lies about 2 x its own minimum duration behind the head, AND still at that
@@ -1207,6 +1207,24 @@ export function bootstrapDeadlineSeconds(identityCount, durationSeconds) {
   )
 }
 
+/** Last completed phase, written atomically by the local flow process. */
+export function readBootstrapProgress(clusterPath) {
+  try {
+    const { completedPhases, completedAt } = fs.readJsonSync(path.join(clusterPath, "bootstrap-progress.json"))
+    if (!Number.isSafeInteger(completedPhases) || completedPhases < 1 ||
+        !Number.isSafeInteger(completedAt) || completedAt < 1 || completedAt > Date.now()) return null
+    return completedAt
+  } catch {
+    return null
+  }
+}
+
+/** Retain the existing first-liveness deadline for runs with no phase progress. */
+export function bootstrapClockStart(firstLivenessTimestamp, lastCompletedPhaseTimestamp) {
+  return firstLivenessTimestamp == null ? null :
+    Math.max(firstLivenessTimestamp, lastCompletedPhaseTimestamp ?? 0)
+}
+
 /**
  * The bootstrap-never-completed bail reason: the first watched chain whose epoch
  * is still null/0 past its own deadline ({@link bootstrapDeadlineSeconds}), or —
@@ -2024,15 +2042,22 @@ async function main() {
     }
     previousHeadBlockNumber = headBlockNumber ?? null
     previousBeatTimestamp = now
+    // Each completed local bootstrap phase proves forward progress. A stale or
+    // absent signal cannot renew the same deadline, and post-bootstrap probes
+    // still use the chains' own epoch state and deadlines.
+    // A phase may have finished while the chain probes were in flight.
+    const bootstrapProgress = readBootstrapProgress(clusterPath)
+    const bootstrapNow = Date.now()
+    const bootstrapStart = bootstrapClockStart(firstLivenessTimestamp, bootstrapProgress)
     // Bootstrap fallback: chain answering but a chain's epoch still null/0 past
     // its deadline. Every other bail is gated on every chain at epoch >= 1 —
     // without this fallback a monitor against a dead-during-bootstrap chain
     // would print forever.
-    if (firstLivenessTimestamp != null) {
+    if (bootstrapStart != null) {
       const bootstrapBail = bootstrapBailReason(
         chains,
         epochIndices,
-        Math.round((now - firstLivenessTimestamp) / 1000),
+        Math.round((bootstrapNow - bootstrapStart) / 1000),
         clusterConfig.identityCount,
         monitoredDuration,
         epochDurationOverrideSeconds ?? clusterConfig.defaultEpochDurationSeconds

@@ -184,7 +184,7 @@ describe("SolanaOutpostProgramTool multi-program artifacts", () => {
     Fs.rmSync(solanaPath, { recursive: true, force: true })
   })
 
-  it("names all four genesis programs, defaulting to the OPP outpost host", () => {
+  it("names the genesis programs, defaulting to the OPP outpost host", () => {
     expect(SolanaOutpostProgramTool.AnchorProgram.liqsolCore).toBe(
       SolanaOutpostProgramTool.ProgramName
     )
@@ -192,7 +192,8 @@ describe("SolanaOutpostProgramTool multi-program artifacts", () => {
       "liqsol_core",
       "liqsol_token",
       "transfer_hook",
-      "validator_leaderboard"
+      "validator_leaderboard",
+      "liq_swap"
     ])
   })
 
