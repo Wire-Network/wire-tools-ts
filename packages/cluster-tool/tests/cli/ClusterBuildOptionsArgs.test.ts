@@ -1339,27 +1339,17 @@ describe("--cluster-build-options-file", () => {
     })
   })
 
-  it("accepts either a standalone mock seed or the same object in build options", () => {
-    const flag = "mock-liq-pool-seed-file",
-      argv = { [flag]: writeDocument(mockLiqPoolSeed) }
-    expect(register().get(flag)).toMatchObject({
-      type: "string",
-      requiresArg: true
-    })
-    expect(toClusterBuildOptions(argv).mockLiqPoolSeed).toEqual(mockLiqPoolSeed)
+  it("preserves local mock amounts alongside the caller's other build options", () => {
     const defaults = loadClusterBuildOptionsFile(
-      writeDocument({ mockLiqPoolSeed })
+      writeDocument({ mockLiqPoolSeed, batchOperatorCount: 5 })
     )
-    expect(toClusterBuildOptions({}, defaults).mockLiqPoolSeed).toEqual(
-      mockLiqPoolSeed
-    )
-    expect(() => toClusterBuildOptions(argv, defaults)).toThrow(
-      /either mockLiqPoolSeed/
-    )
-    expect(() => toClusterBuildOptions({ [flag]: "" })).toThrow(
-      /requires one file/
-    )
-    expect(() => toClusterBuildOptions({ [flag]: writeDocument({}) })).toThrow()
+    expect(register(defaults).get("batch-operator-count").default).toBe(5)
+    expect(
+      toClusterBuildOptions({ "batch-operator-count": 7 }, defaults)
+    ).toMatchObject({
+      mockLiqPoolSeed,
+      batchOperatorCount: 7
+    })
     expect(() =>
       loadClusterBuildOptionsFile(writeDocument({ mockLiqPoolSeed: {} }))
     ).toThrow()

@@ -83,9 +83,6 @@ export const SignatureProviderKMSFlag = "signature-provider-kms"
  */
 export const ClusterBuildOptionsFileFlag = "cluster-build-options-file"
 
-/** A complete seed document, decoded before the cluster path can be replaced. */
-const MockLiqPoolSeedFileFlag = "mock-liq-pool-seed-file"
-
 /** The dedicated `--aws-cluster-node-config` flag: a path to an `AWSClusterNodeConfig` JSON file. */
 export const AWSClusterNodeConfigFlag = "aws-cluster-node-config"
 
@@ -857,16 +854,11 @@ export function applyClusterBuildOptionsArgs(
       ),
     yargs
   )
-  // The document flags live OUTSIDE the option shape: each payload is a
+  // The four document flags live OUTSIDE the option shape: each payload is a
   // JSON document (object / file path), not a scalar leaf. Registering them
   // here keeps `.strict()` accepting them and `--help` listing them on every
   // command that shares this surface.
-  return applyCustodyDocumentArgs(withShape).option(MockLiqPoolSeedFileFlag, {
-    type: "string",
-    requiresArg: true,
-    describe:
-      "Path to a local mock LIQ pool seed JSON file (both pairs, integer depot atoms)"
-  })
+  return applyCustodyDocumentArgs(withShape)
 }
 
 /**
@@ -1108,20 +1100,6 @@ export function toClusterBuildOptions(
     }
   )
   NonFlagOptionKeys.forEach(key => carryNonFlagOption(options, defaults, key))
-  const seedFile = readArg(argv, MockLiqPoolSeedFileFlag)
-  if (seedFile != null) {
-    Assert.ok(
-      isString(seedFile) && seedFile.trim().length > 0,
-      `--${MockLiqPoolSeedFileFlag} requires one file`
-    )
-    Assert.ok(
-      options.mockLiqPoolSeed == null,
-      `Choose either mockLiqPoolSeed or --${MockLiqPoolSeedFileFlag}`
-    )
-    options.mockLiqPoolSeed = MockLiqPoolSeedConfigSchemaCodec.deserialize(
-      Fs.readFileSync(Path.resolve(seedFile), "utf8")
-    )
-  }
   return absolutePaths(options)
 }
 
@@ -1134,7 +1112,7 @@ const BatchOperatorUnderwritingKey = "batchOperatorUnderwriting" as const
 /** The non-flag member that is an `LcoImportOptions` object, not an array. */
 const LcoImportKey = "lcoImport" as const
 
-/** Nested seed document, decoded as a whole in the options file as well. */
+/** Local mock amounts, decoded as one object in the build options. */
 const MockLiqPoolSeedKey = "mockLiqPoolSeed" as const
 
 /**

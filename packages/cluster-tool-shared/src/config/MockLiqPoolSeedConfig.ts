@@ -42,6 +42,6 @@ export const MockLiqPoolSeedConfigSchema = z.strictObject({
 /** The validated local fixture persisted alongside the mock pool switch. */
 export type MockLiqPoolSeedConfig = z.infer<typeof MockLiqPoolSeedConfigSchema>
 
-/** The same decoder for the fixture file and the build-options document. */
+/** The nested mockLiqPoolSeed member of the build-options document. */
 export const MockLiqPoolSeedConfigSchemaCodec =
   SchemaCodec.create<MockLiqPoolSeedConfig>(MockLiqPoolSeedConfigSchema)

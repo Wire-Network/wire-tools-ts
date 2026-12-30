@@ -78,8 +78,7 @@ export namespace MockShadowBackingSteps {
     parent: ClusterBuildParent<C>,
     plannedOutstanding?: bigint
   ): ClusterBuildPhase<C> {
-    if (plannedOutstanding != null)
-      solanaFundingFloor(plannedOutstanding, SolanaInitialFeeRate)
+    if (plannedOutstanding != null) solanaFundingFloor(plannedOutstanding)
     const options = { timeoutMs: ProtocolTiming.OutpostWriteBudgetMs }
     return ClusterBuildPhase.create<C>(
       parent,
@@ -341,8 +340,18 @@ export namespace MockShadowBackingSteps {
     )
   }
 
-  /** liqsol-core deposit_handler::deposit_fee rounds up before adding the fee to the principal. */
-  function solanaFundingFloor(shortfall: bigint, rate: bigint): bigint {
+  /**
+   * liqsol-core deposit_handler::deposit_fee rounds up before adding the fee.
+   *
+   * @param shortfall - LIQSOL custody deficit in depot atoms.
+   * @param rate - Observed fee in parts per trillion, or the initial rate for planning.
+   * @returns Lamports covering principal, fee and the separate rent allowance.
+   */
+  export function solanaFundingFloor(
+    shortfall: bigint,
+    rate = SolanaInitialFeeRate
+  ): bigint {
+    if (shortfall === 0n) return 0n
     const principal = depositAmount(shortfall, SolanaMinimumLamports),
       fee = ceilDiv(principal * rate, SolanaFeeScale),
       floor = principal + fee + SolanaFundingMargin

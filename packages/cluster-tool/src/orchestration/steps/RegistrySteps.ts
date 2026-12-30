@@ -10,6 +10,7 @@ import type {
   OutpostEpochDurations
 } from "@wireio/cluster-tool-shared"
 import {
+  Asset,
   KeyType,
   PrivateKey,
   PublicKey,
@@ -17,7 +18,9 @@ import {
   SysioContracts
 } from "@wireio/sdk-core"
 import { KeyGenerator } from "../../clients/wire/KeyGenerator.js"
-import type { WireClient } from "../../clients/wire/WireClient.js"
+import { WireClient } from "../../clients/wire/WireClient.js"
+import { formatWireAsset } from "../../tools/wire/WireUserTool.js"
+import { isCode } from "../../utils/slugUtils.js"
 import { keyPairFromPrivate, solanaKeypair } from "../../utils/keyPairUtils.js"
 import type { StepInput } from "../StepRunner.js"
 import {
@@ -26,7 +29,7 @@ import {
 } from "../outputs/MockSyndicationBonderOutput.js"
 import { KeySteps } from "./KeySteps.js"
 import { eachSeries } from "../../utils/asyncUtils.js"
-import { ceilDiv } from "../../utils/bigintUtils.js"
+import { ceilDiv, isqrt } from "../../utils/bigintUtils.js"
 import { AnvilProcess } from "../../cluster/processes/AnvilProcess.js"
 import { NodeopProcess } from "../../cluster/processes/NodeopProcess.js"
 import { Report } from "../../report/Report.js"
@@ -1063,9 +1066,8 @@ export namespace RegistrySteps {
   /**
    * ONE phase of per-pool `sysio.liq::regliqpool` steps — the mock shadow-liq
    * yield pools on `sysio.swap`, gated behind `--enable-mock-liq-pools` (default
-   * off, so a real / external depot never mints unbacked shadow). The contract
-   * gates `regliqpool` to the bootstrap window (epoch 0), so this phase only
-   * ever runs pre-EpochBootstrap and can never be reached from a flow phase.
+   * off, refused on external outposts). Run before EpochBootstrap because
+   * `regliqpool` mints the initial shadow only in the bootstrap window.
    * Runs after {@link planShadowLiqTokens}. Self-registers on `parent`.
    *
    * @param parent - The build root or enclosing PhaseGroup.
@@ -1095,6 +1097,149 @@ export namespace RegistrySteps {
       )
     )
     return ClusterBuildPhase.create<C>(parent, name, description, steps)
+  }
+
+  /**
+   * Inputs to the local pool checkpoint. Both registrations are required to
+   * reconcile the WIRE balance shared by the two pairs.
+   */
+  export interface VerifyMockLiqPoolsInput extends StepInput {
+    readonly kind: "RegistrySteps.VerifyMockLiqPoolsInput"
+    readonly registrations: readonly SysioContracts.SysioLiqRegliqpoolAction[]
+  }
+
+  /** Check the submitted registration rows before kickers or swaps can change balances. */
+  export function planVerifyMockLiqPools<
+    C extends ClusterBuildContext = ClusterBuildContext
+  >(
+    actor: Report.Actor,
+    name: string,
+    description: string,
+    options: ClusterBuildStepOptions,
+    registrations: VerifyMockLiqPoolsInput["registrations"]
+  ): ClusterBuildStep<C, VerifyMockLiqPoolsInput> {
+    return ClusterBuildStep.create<C, VerifyMockLiqPoolsInput>(
+      actor,
+      name,
+      description,
+      options,
+      { kind: "RegistrySteps.VerifyMockLiqPoolsInput", registrations },
+      runVerifyMockLiqPools
+    )
+  }
+
+  /** Compare epoch-zero shadow identity, reserves, yield settings and actual holdings. */
+  export async function runVerifyMockLiqPools<C extends ClusterBuildContext>(
+    ctx: C,
+    input: VerifyMockLiqPoolsInput,
+    signal: AbortSignal
+  ): Promise<void> {
+    const swap = SysioContractAccount[SysioContractName.swap],
+      liq = SysioContractAccount[SysioContractName.liq]
+    await eachSeries(input.registrations, async registration => {
+      signal.throwIfAborted()
+      const { token_code: token, pair_symbol: symbol } = registration,
+        pair = Constants.liqPoolPairCode(token),
+        shadow = await WireSyndicationTool.readShadowStat(ctx, token),
+        shadowSymbol = Constants.liqSymbol(token),
+        shadowUnits = BigInt(registration.initial_chain_amount),
+        wireUnits = BigInt(registration.initial_wire_amount),
+        quantity = Asset.fromUnits(
+          shadowUnits.toString(),
+          shadowSymbol
+        ).toString()
+      Assert.ok(
+        shadow.pair_symbol === pair &&
+          isCode(shadow.token_code, token) &&
+          isCode(shadow.chain_code, registration.chain_code),
+        `Missing ${token} registration for ${pair}`
+      )
+      Assert.strictEqual(
+        shadow.supply,
+        quantity,
+        `${pair} initial shadow supply`
+      )
+      const { rows, more } = await ctx.wire
+        .getSysioContract(SysioContractName.swap)
+        .tables.stat.query(
+          WireClient.symbolCodeKeyRange(
+            WireSyndicationTool.SymbolKeyField,
+            pair
+          )
+        )
+      Assert.ok(
+        !more && rows.length === 1,
+        `Expected one complete sysio.swap::stat row for ${pair}`
+      )
+      const [pool] = rows
+      Assert.deepStrictEqual(
+        pool.pool1,
+        { contract: liq, quantity },
+        `${pair} shadow reserve`
+      )
+      Assert.deepStrictEqual(
+        pool.pool2,
+        {
+          contract: SysioContractAccount[SysioContractName.token],
+          quantity: formatWireAsset(wireUnits)
+        },
+        `${pair} WIRE reserve`
+      )
+      Assert.strictEqual(pool.issuer, swap, `${pair} issuer`)
+      Assert.strictEqual(
+        pool.supply,
+        Asset.fromUnits(
+          isqrt(shadowUnits * wireUnits).toString(),
+          symbol
+        ).toString(),
+        `${pair} initial shares`
+      )
+      Assert.strictEqual(
+        pool.locked_shares,
+        Asset.fromUnits(
+          registration.locked_shares.toString(),
+          symbol
+        ).toString(),
+        `${pair} locked shares`
+      )
+      Assert.deepStrictEqual(
+        pool.yield_leg,
+        { contract: liq, sym: shadowSymbol },
+        `${pair} yield leg`
+      )
+      Assert.strictEqual(pool.fee, registration.fee, `${pair} fee`)
+      Assert.strictEqual(
+        pool.fee_authority,
+        SysioContractAccount[SysioContractName.system],
+        `${pair} fee authority`
+      )
+      Assert.strictEqual(
+        pool.depth_cap_bps,
+        registration.depth_cap_bps,
+        `${pair} depth cap`
+      )
+      Assert.strictEqual(
+        pool.conversion_horizon_sec,
+        registration.conversion_horizon_sec,
+        `${pair} horizon`
+      )
+      Assert.strictEqual(
+        BigInt(pool.clip_floor),
+        BigInt(registration.clip_floor),
+        `${pair} clip floor`
+      )
+      const account = await WireSyndicationTool.readLiqAccount(ctx, swap, token)
+      Assert.strictEqual(account?.balance, quantity, `${pair} swap holding`)
+    })
+    signal.throwIfAborted()
+    Assert.strictEqual(
+      await ctx.wire.getWireBalance(swap),
+      input.registrations.reduce(
+        (sum, row) => sum + BigInt(row.initial_wire_amount),
+        0n
+      ),
+      "sysio.swap WIRE holding"
+    )
   }
 
   /**

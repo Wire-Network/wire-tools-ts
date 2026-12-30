@@ -96,7 +96,6 @@ the path flags.
 | `--terminate-max-consecutive-misses` / `--terminate-max-percent-misses24h` / `--terminate-minimum-percent-samples` / `--terminate-window-ms` | | — | termination tuning |
 | `--bind-all` | | `false` | bind every daemon to `0.0.0.0` instead of loopback |
 | `--enable-mock-liq-pools` | | `false`; forced on by a local `create` | seed the 2 mock shadow-liq yield pools (LIQETH, LIQSOL) on `sysio.swap` during epoch zero and fund outpost custody to back all outstanding shadow |
-| `--mock-liq-pool-seed-file` | | omitted | JSON file with [local mock pool amounts](#local-mock-pool-amounts) for both pairs |
 | `--enable-mock-syndication-import` | | `false`; forced on by a local `create` | import the mock bonder's LIQSOL and LIQETH syndication positions during epoch zero, seal the import, and back all mock shadow in outpost custody |
 | `--enable-batch-operator-underwriting` | | `false`; forced on by a local `create` | run the underwriter role on every batch operator and grant bond-row RAM. Default caps: `10.000000000 LIQSOL` and `10.000000000 LIQETH`. Requires liquid shadow inventory; the flag alone does not fund it. With `--enable-mock-syndication-import`, import 100 of each shadow per funded operator using its linked ED/EM keys and back the full minted supply on both outposts before the first epoch. `batchOperatorUnderwriting` configures funded count and caps — and, for a pre-funded launch, the flag-less `stake` / `reserve` lists (`TokenAmount[]`, one per outpost native token `ETH` / `SOL`, in depot units at 9 decimals) that `fund-batch-operators` stakes and requires each operator to keep; both default (1 ETH + 10 SOL staked; 0.05 ETH + 0.1 SOL kept) and a set list must name each native token exactly once. See [underwriting operations](../../docs/syndication-underwriting-operations.md). |
 | `--api-count` | | `0` | API nodes — non-producing nodeops meshed with bios + producers, serving `/v1/chain/*` and the query engine's `POST /v1/query/execute`; never `producer_api_plugin` |
@@ -152,35 +151,53 @@ these options in their scenario defaults instead.
 
 #### Local mock pool amounts
 
-By default each local mock pool starts with 10 shadow tokens and 10 WIRE.
-To change the amounts, pass `--mock-liq-pool-seed-file pools.json` to local
-`create`, or place the same object under `mockLiqPoolSeed` in the build options.
-Choose one source. A flow must enable mock pools in its scenario. Tools rejects
-an explicit seed with external outposts or a launch-data import.
+**Sandbox only.** Use this setting to exercise epoch-zero registration and
+backing at different depths. A launch rehearsal uses [frozen exports](#launch-data-import)
+to derive pool quantities from real positions and custody. Tools rejects manual
+amounts with external outposts or a launch-data import.
+
+For a local `create`, add `mockLiqPoolSeed` to the existing
+`--cluster-build-options-file` JSON. Keep any other options. Omit this member
+for 10 LIQ and 10 WIRE per pair. Flows must enable mock pools in their scenario.
 
 ```json
 {
-  "version": 1,
-  "pools": [
-    { "chainCode": "ETHEREUM", "initialChainAmount": "3000000000", "initialWireAmount": "13000000000" },
-    { "chainCode": "SOLANA", "initialChainAmount": "75000000000", "initialWireAmount": "11000000000" }
-  ]
+  "mockLiqPoolSeed": {
+    "version": 1,
+    "pools": [
+      { "chainCode": "ETHEREUM", "initialChainAmount": "3000000000", "initialWireAmount": "13000000000" },
+      { "chainCode": "SOLANA", "initialChainAmount": "75000000000", "initialWireAmount": "11000000000" }
+    ]
+  }
 }
 ```
 
-If the positive shortfall between depot obligations and outpost custody
-falls below 0.01 ETH or 0.5 SOL, the backer deposits the native minimum,
-donates only the shortfall and keeps any surplus LIQ. Solana funding includes
-the deposit fee rounded up to lamports plus a separate 1 SOL rent and
-transaction allowance. This local bootstrap requires a uniform initial
-pay-rate history and a safely representable faucet amount.
-
 Supply each chain once. Both legs use positive integer strings in depot atoms
 (nine decimals, no leading zeros, below `1000000000000000` per leg).
-`initialChainAmount` is LIQETH or LIQSOL. Tools saves the amounts in
-`cluster-config.json`, earmarks the sum of both WIRE legs from T5 and includes
-all imported credits when checking outpost custody. The 5% fee, 500 bps depth
-cap, 30-second horizon and 1,000-atom clip floor stay fixed.
+`initialChainAmount` is LIQETH or LIQSOL. During epoch zero, `regliqpool`
+mints the shadow and uses the WIRE earmarked from T5. After bootstrap it
+requires existing shadow and available treasury WIRE. For manual seeds,
+`verify-mock-liq-pools` checks both registrations, shares, reserves, tuning
+and the actual swap balances. Custody checks include all imported credits.
+
+**Funding.** Below 0.01 ETH or 0.5 SOL, the backer deposits the native
+minimum, donates only the positive shortfall and keeps excess LIQ. Solana
+adds the deposit fee rounded up to lamports and 1 SOL for rent and transactions.
+Before replacing a cluster, `create` checks the fresh [Agave 4.2.0 faucet](https://github.com/anza-xyz/agave/blob/v4.2.0/validator/src/cli.rs)
+budget of 1,000,000 SOL. It reserves 200 SOL for initialization, 1 for panic,
+100 per operator and up to three 100 SOL deployer transfers in case confirmations
+fail. An additional 1 SOL covers the faucet account and at most 32
+[single-signature transfers](https://github.com/anza-xyz/agave/blob/v4.2.0/faucet/src/faucet.rs)
+at the [standard fee](https://solana.com/docs/core/fees) of 5,000 lamports each.
+These conservative bounds assume the default validator and a uniform initial
+pay rate. Custom faucets, rate limits and later flow funding are outside this check.
+
+**Yield tests.** The 5% fee, 500 bps depth cap, 30-second horizon and
+1,000-atom clip floor stay fixed. At 19,999 shadow atoms the cap allows 999
+atoms. With at least 1,000 queued, [`tickyield`](https://github.com/Wire-Network/wire-sysio/blob/2b98a3347902ad3600d9735609b2682d7f74f268/contracts/sysio.swap/sysio.swap.cpp#L852-L890)
+cannot sell even after a full horizon. At 20,000 atoms the cap permits 1,000,
+but elapsed time, previous depth and minimum WIRE output can still block a sale.
+A valid seed does not guarantee `flow-liq-yield` will finish.
 
 #### Launch-data import
 

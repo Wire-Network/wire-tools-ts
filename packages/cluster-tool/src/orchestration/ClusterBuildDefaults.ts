@@ -38,6 +38,7 @@ import { ClusterBuildContext } from "./ClusterBuildContext.js"
 import { ClusterBuildPhase } from "./ClusterBuildPhase.js"
 import type { ClusterBuildParent } from "./ClusterBuildPhaseBase.js"
 import { ClusterBuildPhaseGroup } from "./ClusterBuildPhaseGroup.js"
+import { SolanaOutpostBootstrapper } from "./solana/SolanaOutpostBootstrapper.js"
 import type { ClusterBuildStep } from "./ClusterBuildStep.js"
 import { Steps } from "./steps/index.js"
 import { ContractSteps } from "./steps/ContractSteps.js"
@@ -125,6 +126,11 @@ const DefaultTerminateWindowMs = 24 * 60 * 60 * 1000
  * SOL-outpost consensus). Matches the old launcher's 100-SOL seed.
  */
 const BatchOperatorAirdropLamports = 100n * BigInt(LAMPORTS_PER_SOL)
+
+/** Agave 4.2.0 validator/src/cli.rs, default faucet_sol on a fresh ledger. */
+const FaucetBalanceLamports = 1_000_000n * BigInt(LAMPORTS_PER_SOL)
+/** Leave one SOL for the faucet's own signed transfers and rent exemption. */
+const FaucetReserveLamports = BigInt(LAMPORTS_PER_SOL)
 
 /** Wei per ether — the ETH counterpart of `LAMPORTS_PER_SOL`. */
 const WeiPerEther = 10n ** 18n
@@ -275,6 +281,52 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
+   * Check an explicit sandbox seed before a local create may replace any files.
+   * The caller supplies the effective options after applying CLI overrides.
+   *
+   * @param options - Local create options before automatic underwriting.
+   * @throws For incompatible options or an unfundable fresh-validator plan.
+   */
+  export function assertCreateMockLiqPoolSeed(options: ClusterBuildOptions): void {
+    if (options.mockLiqPoolSeed === undefined) return
+    const local = mergeAutomaticUnderwriting(options, true),
+      seed = ClusterConfigProvider.assertMockLiqPoolSeed(local),
+      funding = ClusterConfigProvider.resolveMockFunding(local),
+      obligations = mockShadowObligations(
+        funding,
+        null,
+        Steps.registry.resolveMockLiqPoolRegistrations(seed)
+      )
+    assertSolanaFaucetBudget(funding.batchOperatorCount, obligations)
+  }
+
+  /** Reserve even a deployer retry whose previous transfer landed before its confirmation failed. */
+  function assertSolanaFaucetBudget(
+    batchOperatorCount: number,
+    obligations: PerOutpostChain<bigint>
+  ): void {
+    const deployerRetries =
+        BigInt(SolanaOutpostBootstrapper.DefaultAirdropSol) *
+        BigInt(SolanaOutpostBootstrapper.AirdropRetryAttempts) *
+        BigInt(LAMPORTS_PER_SOL),
+      backing = Steps.mockShadowBacking.solanaFundingFloor(
+        obligations[Constants.SOLANA_CHAIN_CODENAME]
+      ),
+      required =
+        Steps.solanaLiqsolSurface.DeployerFloorLamports +
+        Steps.solanaLiqsolSurface.PanicFloorLamports +
+        deployerRetries +
+        BigInt(batchOperatorCount) * BatchOperatorAirdropLamports +
+        backing +
+        FaucetReserveLamports
+    Assert.ok(
+      required <= FaucetBalanceLamports,
+      `Solana mock bootstrap needs ${required} lamports including ${backing} for backing. ` +
+        `The local faucet has ${FaucetBalanceLamports}. Reduce SOLANA.initialChainAmount.`
+    )
+  }
+
+  /**
    * Compose every bootstrap phase onto `cluster` (order = the top-level sequence).
    *
    * @param cluster - The build to compose onto.
@@ -334,6 +386,8 @@ export namespace ClusterBuildDefaults {
           : 0n),
       // Local outposts were deployed empty, so the imported shadow is backed like mock shadow.
       backLcoImport = lcoImportPlan != null && !isExternalOutpost
+    if (config.mockLiqPoolSeed != null)
+      assertSolanaFaucetBudget(config.batchOperatorCount, obligations)
     // Before anything runs: `verify-lco-funding` later checks what the treasury holds, but
     // only after the bootstrap has already issued WIRE and deployed the contracts.
     assertWireBudget(
@@ -1307,18 +1361,26 @@ export namespace ClusterBuildDefaults {
         !config.enableMockSyndicationImport
       )
     }
-    // Mock shadow-liq yield pools — on for a local `create` (automatic underwriting)
-    // or a flow that opts in; refused for external outposts, so a real depot never
-    // mints unbacked shadow. Seeded HERE, pre-EpochBootstrap, because the contract
-    // gates `regliqpool` to the epoch-0 bootstrap window, exactly like `regreserve`.
+    // Only local create and opted-in flows use mock pools. Register before
+    // EpochBootstrap so regliqpool mints the shadow and uses the T5 earmark.
     if (config.enableMockLiqPools && mockLiqPools.length > 0) {
-      Steps.registry.planMockLiqPools<C>(
+      const phase = Steps.registry.planMockLiqPools<C>(
         prerequisites,
         "MockLiqPools",
         `Seed the ${mockLiqPools.length} mock shadow-liq yield pools on sysio.swap`,
         {},
         mockLiqPools
       )
+      if (config.mockLiqPoolSeed != null)
+        phase.push(
+          Steps.registry.planVerifyMockLiqPools<C>(
+            Actor.Sysio,
+            "verify-mock-liq-pools",
+            "verify both epoch-zero pools and the swap account's actual balances",
+            {},
+            mockLiqPools
+          )
+        )
     }
     // The LIQ kicker, in the order `docs/platform-bootstrap-config.md` gives a
     // deployment: deployed privileged and configured after the emission config
@@ -1615,6 +1677,11 @@ export namespace ClusterBuildDefaults {
     planStartScripts<C>(postContractDeployment, config)
   }
 
+  /** The same custody inputs are available before path replacement and after full resolution. */
+  type MockFundingConfig = ReturnType<
+    typeof ClusterConfigProvider.resolveMockFunding
+  >
+
   /**
    * Whether the epoch-zero mock import also funds the batch operators, which moves it after
    * their provisioning: both the import and batch-operator underwriting are on.
@@ -1622,7 +1689,7 @@ export namespace ClusterBuildDefaults {
    * @param config - The resolved cluster config.
    * @return Whether the import funds the operators.
    */
-  function isUnderwritingImport(config: ClusterConfig): boolean {
+  function isUnderwritingImport(config: MockFundingConfig): boolean {
     return (
       config.enableMockSyndicationImport &&
       config.batchOperatorUnderwriting != null
@@ -1640,7 +1707,7 @@ export namespace ClusterBuildDefaults {
    * @returns Each planned shadow obligation in depot units.
    */
   function mockShadowObligations(
-    config: ClusterConfig,
+    config: MockFundingConfig,
     lcoImportPlan: WireLcoImportTool.Plan,
     mockLiqPools: readonly SysioContracts.SysioLiqRegliqpoolAction[]
   ): PerOutpostChain<bigint> {

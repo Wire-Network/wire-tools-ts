@@ -95,8 +95,8 @@ export interface ClusterBuildOptions {
    * Seed the 2 mock shadow-liq yield pools (LIQETH, LIQSOL) on `sysio.swap` at
    * bootstrap (`--enable-mock-liq-pools`). Default `false` at every layer. Flows
    * opt in through scenario defaults; a local `wire-cluster-tool create` forces
-   * it on; external outposts refuse it. The depot contract gates `regliqpool`
-   * to the bootstrap window (epoch 0), so this only ever seeds pre-EpochBootstrap.
+   * it on and external outposts refuse it. Only the epoch-zero branch of
+   * `regliqpool` mints the seed, so Tools registers before EpochBootstrap.
    */
   enableMockLiqPools?: boolean
   /** Optional integer LIQ and WIRE amounts for each local mock pool. Requires enabled mock pools. */

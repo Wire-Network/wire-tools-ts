@@ -601,6 +601,25 @@ export namespace ClusterConfigProvider {
   }
 
   /**
+   * Resolve the funding inputs before binding ports or replacing a local cluster.
+   *
+   * @param options - Effective options including the caller's underwriting policy.
+   * @returns The roster, funded subset and mock switches used in the custody plan.
+   */
+  export function resolveMockFunding(options: ClusterBuildOptions) {
+    const batchOperatorCount = assertBatchOperatorSchedule(options)
+    return {
+      batchOperatorCount,
+      enableMockLiqPools: options.enableMockLiqPools ?? false,
+      enableMockSyndicationImport: options.enableMockSyndicationImport ?? false,
+      batchOperatorUnderwriting: resolveBatchOperatorUnderwriting(
+        options,
+        batchOperatorCount
+      )
+    } satisfies Partial<ClusterConfig>
+  }
+
+  /**
    * Resolve defaults → validate → return a ready config (the only forward
    * construction path; reload uses {@link ClusterConfigProvider.load}).
    *
@@ -634,7 +653,7 @@ export namespace ClusterConfigProvider {
         signatureProvider
       ),
       lcoImport = resolveLcoImport(options),
-      batchOperatorCount = assertBatchOperatorSchedule(options),
+      funding = resolveMockFunding(options),
       apiCount = assertApiCount(options),
       economicStartTime = resolveEconomicStartTime(options),
       syndicationChallengeWindowSec = assertSyndicationChallengeWindowSec(options),
@@ -663,7 +682,7 @@ export namespace ClusterConfigProvider {
       walletPath: Path.join(clusterPath, WalletSubpath),
       producerCount: options.producerCount ?? DefaultProducerCount,
       nodeCount: options.nodeCount ?? DefaultNodeCount,
-      batchOperatorCount,
+      ...funding,
       underwriterCount: options.underwriterCount ?? DefaultUnderwriterCount,
       apiCount,
       epochDurationSec,
@@ -710,13 +729,7 @@ export namespace ClusterConfigProvider {
       judgePublicKey,
       panicPublicKey,
       debuggingServerEnabled: true,
-      enableMockLiqPools: options.enableMockLiqPools ?? false,
       ...(mockLiqPoolSeed == null ? {} : { mockLiqPoolSeed }),
-      enableMockSyndicationImport: options.enableMockSyndicationImport ?? false,
-      batchOperatorUnderwriting: resolveBatchOperatorUnderwriting(
-        options,
-        batchOperatorCount
-      ),
       lcoImport,
       // `resolve` is the CREATE path, so the tree it describes is always local;
       // `create-external-config`'s Rebind re-stamps its merged config `external`.
