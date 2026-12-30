@@ -27,7 +27,9 @@ const {
     SysioContracts
   }: typeof SDK = require("@wireio/sdk-core"),
   {
-    prepareCreateLink
+    prepareCreateLink,
+    SOLANA_DIGEST_PRINTABLE_MIN,
+    SOLANA_DIGEST_PRINTABLE_RANGE
   }: typeof Authex = require("@wireio/sdk-core/contracts/sysio/authex/index")
 
 /** Account whose Solana identity is linked by the bootstrap regression. */
@@ -36,35 +38,64 @@ const SolanaAccount = "batchop.a"
 const EthereumAccount = "batchop.b"
 const WireChainId = "ab".repeat(32)
 
-/** The authex `createlink` message the tool signs for an EVM link (its documented format). */
-function evmLinkMessage(publicKey: string, nonce: number): string {
-  return `${publicKey}|${EthereumAccount}|${ChainKind.EVM}|${nonce}|${WireChainId}|createlink auth v2`
+/** The UTF-8 bytes of an authex `createlink` message (its documented format). */
+function linkMessage(
+  publicKey: string,
+  account: string,
+  chainKind: ChainKind,
+  nonce: number
+): Uint8Array {
+  return ethers.toUtf8Bytes(
+    `${publicKey}|${account}|${chainKind}|${nonce}|${WireChainId}|createlink auth v2`
+  )
 }
 
-/** The keccak256 digest of an EVM link message — what the signer is handed. */
-function evmLinkDigest(publicKey: string, nonce: number): Uint8Array {
-  return ethers.getBytes(
-    ethers.keccak256(ethers.toUtf8Bytes(evmLinkMessage(publicKey, nonce)))
+/** The text a link key is asked to sign: the `WIRE message` line, then the `0x`-hex digest without its prefix. */
+function linkText(digest: string): string {
+  return `WIRE message\n${digest.slice(2)}`
+}
+
+/** The text an EVM link signs — over the keccak256 of its message. */
+function evmLinkText(publicKey: string, nonce: number): string {
+  return linkText(
+    ethers.keccak256(
+      linkMessage(publicKey, EthereumAccount, ChainKind.EVM, nonce)
+    )
+  )
+}
+
+/** The text an SVM link signs — over the sha256 of its message, each byte mapped to printable ASCII. */
+function svmLinkText(publicKey: string, nonce: number): string {
+  const hash = ethers.getBytes(
+    ethers.sha256(linkMessage(publicKey, SolanaAccount, ChainKind.SVM, nonce))
+  )
+  return linkText(
+    ethers.hexlify(
+      hash.map(
+        byte =>
+          SOLANA_DIGEST_PRINTABLE_MIN + (byte % SOLANA_DIGEST_PRINTABLE_RANGE)
+      )
+    )
   )
 }
 
 /**
- * An ASYNC signer double of the KMS signer's shape — records every digest it is
+ * An ASYNC signer double of the KMS signer's shape — records every payload it is
  * handed and the hex signature it returned, delegating the signing to `wallet`.
  * Only `signMessage` exists on it, which is all the link ever calls.
  */
 function recordingSigner(wallet: ethers.HDNodeWallet) {
-  const digests: Uint8Array[] = [],
+  const payloads: Uint8Array[] = [],
     signatures: string[] = [],
     signer = {
       signMessage: async (message: Uint8Array): Promise<string> => {
-        digests.push(message)
+        payloads.push(message)
         const signature = await wallet.signMessage(message)
         signatures.push(signature)
         return signature
       }
     } as unknown as ethers.Signer
-  return { signer, digests, signatures }
+  return { signer, payloads, signatures }
 }
 
 describe("AuthExLinkTool", () => {
@@ -93,11 +124,11 @@ describe("AuthExLinkTool", () => {
       return { wire, invoke }
     }
 
-    it("signs the EVM link with the supplied (async) signer over the keccak digest, taking the public key from the params", async () => {
+    it("signs the EVM link with the supplied (async) signer over the `WIRE message` text of the keccak digest, taking the public key from the params", async () => {
       const { wire, invoke } = capturedAuthex(),
         wallet = ethers.Wallet.createRandom(),
         pair = ethereumKeyPairFromWallet(wallet),
-        { signer, digests, signatures } = recordingSigner(wallet)
+        { signer, payloads, signatures } = recordingSigner(wallet)
 
       await AuthExLinkTool.createLink(wire, {
         chainKind: ChainKind.EVM,
@@ -108,19 +139,19 @@ describe("AuthExLinkTool", () => {
 
       expect(invoke).toHaveBeenCalledTimes(1)
       const [data, options] = invoke.mock.calls[0],
-        nonce = Number(data.nonce)
+        text = evmLinkText(pair.publicKey, Number(data.nonce))
       expect(data).toMatchObject({
         account: EthereumAccount,
         chain_kind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_EVM,
         pub_key: pair.publicKey
       })
-      // The signer was AWAITED over exactly the message digest…
-      expect(digests).toEqual([evmLinkDigest(pair.publicKey, nonce)])
+      // The signer was AWAITED over exactly the link text…
+      expect(payloads.map(payload => ethers.toUtf8String(payload))).toEqual([text])
       // …its signature is what was submitted, re-encoded as a WIRE EM signature…
       expect(data.sig).toBe(Signature.fromHex(signatures[0], KeyType.EM).toString())
       expect(Signature.from(data.sig).type).toBe(KeyType.EM)
       // …and it recovers to the signer's own address.
-      expect(ethers.verifyMessage(digests[0], signatures[0])).toBe(wallet.address)
+      expect(ethers.verifyMessage(text, signatures[0])).toBe(wallet.address)
       expect(options).toEqual({
         authorization: [{ actor: EthereumAccount, permission: "active" }]
       })
@@ -138,7 +169,7 @@ describe("AuthExLinkTool", () => {
       })
       const [data] = invoke.mock.calls[0],
         expected = await wallet.signMessage(
-          evmLinkDigest(pair.publicKey, Number(data.nonce))
+          evmLinkText(pair.publicKey, Number(data.nonce))
         )
       expect(data.sig).toBe(Signature.fromHex(expected, KeyType.EM).toString())
     })
@@ -249,7 +280,7 @@ describe("AuthExLinkTool", () => {
       })
     })
 
-    it("signs the SVM link with an ASYNC KMS-shaped signer over the mapped-digest hex payload, yielding the same bytes as the local key", async () => {
+    it("signs the SVM link with an ASYNC KMS-shaped signer over the `WIRE message` text of the mapped digest, yielding the same bytes as the local key", async () => {
       const { wire, invoke } = capturedAuthex(),
         { privateKey, keypair, publicKey } = solanaIdentity(),
         { signer, payloads } = recordingSolanaSigner(keypair)
@@ -262,20 +293,13 @@ describe("AuthExLinkTool", () => {
       })
 
       const [data] = invoke.mock.calls[0],
-        prepared = prepareCreateLink({
-          account: SolanaAccount,
-          publicKey,
-          chainKind: SysioContracts.SysioAuthexChainkind.CHAIN_KIND_SVM,
-          wireChainId: WireChainId,
-          nonce: Number(data.nonce)
-        })
-      // The signer was AWAITED over exactly the SDK's signing payload (the
-      // lowercase hex of the mapped digest, as UTF-8)…
-      expect(payloads).toEqual([Bytes.from(prepared.signingPayload).array])
+        text = svmLinkText(publicKey.toString(), Number(data.nonce))
+      // The signer was AWAITED over exactly the link text…
+      expect(payloads.map(payload => ethers.toUtf8String(payload))).toEqual([text])
       // …and its 64-byte signature rides the 96-byte Wire ED signature the
       // local key would have produced.
       expect(data.sig).toBe(
-        privateKey.signMessage(Bytes.from(prepared.signingPayload)).toString()
+        privateKey.signMessage(Bytes.from(text, "utf8")).toString()
       )
     })
 

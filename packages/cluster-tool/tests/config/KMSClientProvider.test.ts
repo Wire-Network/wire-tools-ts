@@ -10,7 +10,7 @@ import {
   VersionedTransaction
 } from "@solana/web3.js"
 import nacl from "tweetnacl"
-import { KeyType, PrivateKey, Signature } from "@wireio/sdk-core"
+import { KeyType, PrivateKey, Signature, SigningPurpose } from "@wireio/sdk-core"
 import {
   ConsoleAppender,
   Level,
@@ -1617,7 +1617,9 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
 
   describe("secp256k1SignatureFromDer (the DER `SEQUENCE { INTEGER r, INTEGER s }` KMS's Sign returns)", () => {
     it("parses r and s out of the DER of a real K1 signature, each 32 bytes", () => {
-      const { r, s } = signatureParts(randomWireKey().signDigest(randomDigest()))
+      const { r, s } = signatureParts(
+        randomWireKey().signDigest(randomDigest(), SigningPurpose.transaction)
+      )
       expect(KMSClientProvider.secp256k1SignatureFromDer(derSignature(r, s))).toEqual({
         r,
         s
@@ -1634,7 +1636,9 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     })
 
     it("rejects anything that is not SEQUENCE { INTEGER, INTEGER } — wrong tag, wrong length, a missing INTEGER tag, trailing bytes, an empty buffer", () => {
-      const { r, s } = signatureParts(randomWireKey().signDigest(randomDigest())),
+      const { r, s } = signatureParts(
+          randomWireKey().signDigest(randomDigest(), SigningPurpose.transaction)
+        ),
         der = derSignature(r, s),
         parse = (bytes: Uint8Array) => () =>
           KMSClientProvider.secp256k1SignatureFromDer(bytes)
@@ -1654,7 +1658,9 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     })
 
     it("rejects a zero scalar, one longer than 32 bytes and one not below the group order", () => {
-      const { s } = signatureParts(randomWireKey().signDigest(randomDigest())),
+      const { s } = signatureParts(
+          randomWireKey().signDigest(randomDigest(), SigningPurpose.transaction)
+        ),
         parse = (bytes: Uint8Array) => () =>
           KMSClientProvider.secp256k1SignatureFromDer(bytes)
       expect(parse(derSignature(new Uint8Array(32), s))).toThrow(
@@ -1693,7 +1699,10 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       )
       mockSend.mockImplementation(async (command: SentCommand) => {
         const { r, s } = signatureParts(
-          privateKey.signDigest(command.input.Message as Uint8Array)
+          privateKey.signDigest(
+            command.input.Message as Uint8Array,
+            SigningPurpose.transaction
+          )
         )
         return { Signature: derSignature(r, s) }
       })
@@ -1708,10 +1717,12 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       expect(raw).toHaveLength(KMSClientProvider.K1RawSignatureLength)
       // sdk-core's own K1 signature is deterministic and canonical (low-S), so
       // the KMS-derived raw form is byte-identical to it — recid included.
-      expect(raw).toEqual(signatureParts(privateKey.signDigest(digest)).raw)
+      expect(raw).toEqual(
+        signatureParts(privateKey.signDigest(digest, SigningPurpose.transaction)).raw
+      )
       expect(
         Signature.fromRaw(raw, KeyType.K1)
-          .recoverDigest(digest)
+          .recoverDigest(digest, SigningPurpose.transaction)
           .equals(privateKey.toPublic())
       ).toBe(true)
       expect(sentCommands()).toEqual([
@@ -1731,7 +1742,7 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
       const { signer, privateKey } = await signerFor(),
         digest = randomDigest()
       expect(await signer.sign(ethers.hexlify(digest).slice(2))).toEqual(
-        signatureParts(privateKey.signDigest(digest)).raw
+        signatureParts(privateKey.signDigest(digest, SigningPurpose.transaction)).raw
       )
       expect(sentCommands()[0].input.Message).toEqual(digest)
     })
@@ -1739,10 +1750,15 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
     it("normalises a HIGH-S signature to the low-S form and finds the flipped recovery id — the same output as the low-S case", async () => {
       const { signer, privateKey } = await signerFor(),
         digest = randomDigest(),
-        expected = signatureParts(privateKey.signDigest(digest))
+        expected = signatureParts(
+          privateKey.signDigest(digest, SigningPurpose.transaction)
+        )
       mockSend.mockImplementationOnce(async (command: SentCommand) => {
         const { r, s } = signatureParts(
-          privateKey.signDigest(command.input.Message as Uint8Array)
+          privateKey.signDigest(
+            command.input.Message as Uint8Array,
+            SigningPurpose.transaction
+          )
         )
         return { Signature: derSignature(r, highS(s)) }
       })
@@ -1758,7 +1774,10 @@ describe("KMSClientProvider (jest module mock — no live AWS)", () => {
         other = randomWireKey()
       mockSend.mockImplementation(async (command: SentCommand) => {
         const { r, s } = signatureParts(
-          other.signDigest(command.input.Message as Uint8Array)
+          other.signDigest(
+            command.input.Message as Uint8Array,
+            SigningPurpose.transaction
+          )
         )
         return { Signature: derSignature(r, s) }
       })

@@ -2,7 +2,14 @@ import { randomBytes } from "node:crypto"
 import { ethers } from "ethers"
 import { Keypair, SystemProgram, Transaction } from "@solana/web3.js"
 import nacl from "tweetnacl"
-import { Base58, KeyType, PrivateKey, PublicKey, Signature } from "@wireio/sdk-core"
+import {
+  Base58,
+  KeyType,
+  PrivateKey,
+  PublicKey,
+  Signature,
+  SigningPurpose
+} from "@wireio/sdk-core"
 import { WireKeyType } from "@wireio/opp-typescript-models"
 import {
   chainStringFromPublicKey,
@@ -388,12 +395,16 @@ describe("keyPairUtils", () => {
       expect(raw).toHaveLength(KMSClientProvider.K1RawSignatureLength)
       expect(
         Signature.fromRaw(raw, KeyType.K1)
-          .recoverDigest(digest)
+          .recoverDigest(digest, SigningPurpose.transaction)
           .equals(PublicKey.from(fixture.publicKey))
       ).toBe(true)
       // Byte-identical to signing with the key directly — the same deterministic signer.
       expect(raw).toEqual(
-        ethers.getBytes(PrivateKey.from(fixture.privateKey).signDigest(digest).toHex())
+        ethers.getBytes(
+          PrivateKey.from(fixture.privateKey)
+            .signDigest(digest, SigningPurpose.transaction)
+            .toHex()
+        )
       )
     })
 

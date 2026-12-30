@@ -3,7 +3,7 @@ const Fs = require("node:fs")
 const Os = require("node:os")
 const Path = require("node:path")
 const { test, after, afterEach, mock } = require("node:test")
-const { PublicKey } = require("@wireio/sdk-core")
+const { API, KeyType, PrivateKey, PublicKey, SigningPurpose } = require("@wireio/sdk-core")
 const {
   ClusterBuild,
   ClusterConfigProvider,
@@ -271,6 +271,86 @@ test("refusal checks read a dry-run exec and never push", async () => {
   await Scenario.assertExecutable(ctx, "probe", false)
   Assert.deepEqual(isExecutable.mock.calls[0].arguments[1], Scenario.execData("probe"))
   await Assert.rejects(Scenario.assertExecutable(ctx, "probe", true), /must be executable now/)
+})
+
+/** The chain the bootstrap-key probe is signed for. */
+const ProbeChainId = "ab".repeat(32)
+/** `sysio.token::transfer` as the probe encodes it. */
+const TokenAbi = {
+  version: "sysio::abi/1.2",
+  structs: [
+    {
+      name: "transfer",
+      base: "",
+      fields: [
+        { name: "from", type: "name" },
+        { name: "to", type: "name" },
+        { name: "quantity", type: "asset" },
+        { name: "memo", type: "string" }
+      ]
+    }
+  ],
+  actions: [{ name: "transfer", type: "transfer", ricardian_contract: "" }]
+}
+
+/** A context whose bootstrap identity holds `privateKey` and whose node answers a push with `pushTransaction`. */
+function bootstrapKeyContext(privateKey, pushTransaction) {
+  return {
+    keyStore: { assertOperator: () => ({ wire: { privateKey: String(privateKey) } }) },
+    wire: {
+      api: {
+        v1: {
+          chain: {
+            get_abi: async () => ({ abi: TokenAbi }),
+            get_info: async () =>
+              API.v1.GetInfoResponse.from({
+                server_version: "test",
+                chain_id: ProbeChainId,
+                head_block_num: 2,
+                last_irreversible_block_num: 1,
+                last_irreversible_block_id: "01".repeat(32),
+                head_block_id: "02".repeat(32),
+                head_block_time: "2026-01-01T00:00:00.000",
+                head_block_producer: "sysio",
+                virtual_block_cpu_limit: 1,
+                virtual_block_net_limit: 1,
+                block_cpu_limit: 1,
+                block_net_limit: 1
+              }),
+            push_transaction: pushTransaction
+          }
+        }
+      }
+    }
+  }
+}
+
+test("the bootstrap-key probe carries that key's signature alone, and only the chain's authority refusal passes", async () => {
+  const privateKey = PrivateKey.generate(KeyType.K1),
+    pushed = [],
+    refusing = message => async transaction => {
+      pushed.push(transaction)
+      throw new Error(message)
+    }
+  await Scenario.assertBootstrapKeyRefused(
+    bootstrapKeyContext(privateKey, refusing("unsatisfied_authorization"))
+  )
+  const [transaction] = pushed,
+    { msgDigest } = transaction.signingDigest(ProbeChainId)
+  Assert.deepEqual(
+    transaction.signatures.map(signature =>
+      String(signature.recoverDigest(msgDigest, SigningPurpose.transaction))
+    ),
+    [String(privateKey.toPublic())]
+  )
+  // Any other refusal, or an accepted push, fails the probe.
+  await Assert.rejects(
+    Scenario.assertBootstrapKeyRefused(bootstrapKeyContext(privateKey, refusing("expired")))
+  )
+  await Assert.rejects(
+    Scenario.assertBootstrapKeyRefused(bootstrapKeyContext(privateKey, async () => ({}))),
+    /Missing expected rejection/
+  )
 })
 
 test("the late owner's re-sync must make the roster every flow owner and keep the threshold", async () => {

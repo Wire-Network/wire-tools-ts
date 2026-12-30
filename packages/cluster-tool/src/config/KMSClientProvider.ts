@@ -15,7 +15,8 @@ import {
   PublicKey as WirePublicKey,
   Signature,
   type SignatureParts,
-  type SignerProvider
+  type SignerProvider,
+  SigningPurpose
 } from "@wireio/sdk-core"
 import { Deferred, getLogger, NestedError } from "@wireio/shared"
 import {
@@ -114,7 +115,7 @@ export namespace KMSClientProvider {
   /**
    * The largest message KMS signs with `MessageType.RAW` (bytes). A Solana
    * transaction message is at most 1232, so the limit is never reached by a
-   * transaction; an authex link payload is 64.
+   * transaction; an authex link payload is 77.
    */
   export const MaxRawMessageLength = 4096
 
@@ -1478,7 +1479,7 @@ export namespace KMSClientProvider {
           { r, s } = await signEcdsaDigest(kms, client, region, keyId, digest),
           recoveryId = RecoveryIds.find(candidate =>
             Signature.fromRaw(k1RawSignature(r, s, candidate), KeyType.K1)
-              .recoverDigest(digest)
+              .recoverDigest(digest, SigningPurpose.transaction)
               .equals(publicKey)
           )
         Assert.ok(
