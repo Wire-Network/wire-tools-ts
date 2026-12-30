@@ -1,6 +1,7 @@
 import Assert from "node:assert"
 import { execFileSync } from "node:child_process"
 import Fs from "node:fs"
+import Os from "node:os"
 import Path from "node:path"
 
 import { isEmpty, range } from "lodash"
@@ -369,7 +370,7 @@ export class SolanaValidatorProcess extends ManagedProcess {
    * exact socket of an `AddrInUse`) to `<ledger>/validator.log`, NOT to the
    * captured stdio — the console shows only `Initializing...` before an
    * instant exit. Also names whoever currently holds one of this validator's
-   * assigned ports (`ss -tuapn`), since a bind conflict's root cause is the
+   * assigned ports (`ss` or `lsof`), since a bind conflict's root cause is the
    * HOLDER, which is gone from every log by teardown time.
    */
   protected async startupFailureDetail(): Promise<string> {
@@ -394,17 +395,21 @@ export class SolanaValidatorProcess extends ManagedProcess {
     }, null)
   }
 
-  /** Live sockets on this validator's assigned ports per `ss -tuapn` (null when `ss` is unavailable). */
+  /** Live sockets on assigned ports, or null when ownership cannot be inspected. */
   private assignedPortHolders(): string {
     return getValue(() => {
-      const sockets = filterSocketLinesByLocalPort(
-        execFileSync("ss", ["-tuapn"], {
-          encoding: "utf8",
-          timeout: SolanaValidatorProcess.SocketSnapshotTimeoutMs
-        }),
-        this.assignedPorts
-      )
-      return `sockets live on assigned ports (ss -tuapn):\n${
+      const darwin = Os.platform() === "darwin",
+        command = darwin ? "/usr/sbin/lsof" : "ss",
+        args = darwin ? ["-nP", "-i"] : ["-tuapn"],
+        sockets = filterSocketLinesByLocalPort(
+          execFileSync(command, args, {
+            stdio: ["ignore", "pipe", "ignore"],
+            encoding: "utf8",
+            timeout: SolanaValidatorProcess.SocketSnapshotTimeoutMs
+          }),
+          this.assignedPorts
+        )
+      return `sockets live on assigned ports (${[command, ...args].join(" ")}):\n${
         sockets.length > 0 ? sockets.join("\n") : "(none visible)"
       }`
     }, null)

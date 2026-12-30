@@ -8,7 +8,7 @@ describe("ConfinedDirectory", () => {
   let rootPath: string, path: string, directory: ConfinedDirectory
 
   beforeEach(() => {
-    rootPath = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-confined-"))
+    rootPath = Fs.realpathSync(Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-confined-")))
     path = Path.join(rootPath, "out")
     Fs.mkdirSync(path)
     directory = new ConfinedDirectory(path)

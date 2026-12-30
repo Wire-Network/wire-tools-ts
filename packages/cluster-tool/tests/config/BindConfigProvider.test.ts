@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals"
-import { spawn, spawnSync } from "node:child_process"
+import ChildProcess, { spawn, spawnSync } from "node:child_process"
 import Crypto from "node:crypto"
 import Fs from "node:fs"
 import Os from "node:os"
@@ -23,6 +23,7 @@ import {
   toURL
 } from "@wireio/cluster-tool/utils"
 import { NetworkInterfaceFixture } from "../fixtures/NetworkInterfaceFixture.js"
+import { ExecutableFixture } from "../fixtures/ExecutableFixture.js"
 
 /**
  * Options the fake `get-port` honors — the subset {@link BindConfigProvider}
@@ -1554,13 +1555,21 @@ describe("BindConfigProvider", () => {
   })
 
   describe("pickPort", () => {
-    it("probes IPv4 using the wildcard rather than enumerating interfaces", async () => {
-      const getPort = await import("get-port")
-      await BindConfigProvider.findAvailable(BindConfigProvider.DefaultKiod)
-      expect(getPort.default).toHaveBeenLastCalledWith(
-        expect.objectContaining({ host: ListenAllAddress })
-      )
-    })
+    it.each(["darwin", "linux"] as const)(
+      "uses the host-specific TCP probe on %s",
+      async platform => {
+        const getPort = await import("get-port"),
+          system = jest.spyOn(Os, "platform").mockReturnValue(platform)
+        try {
+          await BindConfigProvider.findAvailable(BindConfigProvider.DefaultKiod)
+          const [options] = jest.mocked(getPort.default).mock.lastCall
+          if (platform === "darwin") expect(options).not.toHaveProperty("host")
+          else expect(options.host).toBe(ListenAllAddress)
+        } finally {
+          system.mockRestore()
+        }
+      }
+    )
 
     it("rejects a pinned IPv6-only occupied port", async () => {
       const port = BindConfigProvider.DefaultKiod
@@ -1741,6 +1750,64 @@ describe("BindConfigProvider", () => {
       ).toEqual([])
     })
 
+    it("keeps a Darwin fallback until a different executable is confirmed", () => {
+      const port = BindConfigProvider.DefaultAnvil,
+        file = seedRegistration(registrant.pid, configClaiming(port), "node")
+      jest.spyOn(Os, "platform").mockReturnValue("darwin")
+      jest
+        .spyOn(ChildProcess, "execFileSync")
+        .mockReturnValueOnce("S    (node)")
+        .mockReturnValueOnce("S    /bin/other")
+      expect(BindConfigProvider.readRegistryPortExclusions().has(port)).toBe(
+        true
+      )
+      expect(Fs.existsSync(file)).toBe(true)
+      expect(BindConfigProvider.readRegistryPortExclusions().has(port)).toBe(
+        false
+      )
+      expect(Fs.existsSync(file)).toBe(false)
+    })
+
+    it("shares one Darwin timeout across the scan and keeps every slow owner's ports", () => {
+      let elapsedMs = 0
+      const registrations = Array.from({ length: 16 }, (_, index) => {
+        const port = BindConfigProvider.DefaultAnvil + index * 10,
+          file = seedRegistration(
+            process.pid + index + 1,
+            configClaiming(port),
+            "node"
+          )
+        return { file, port }
+      })
+      jest.spyOn(process, "kill").mockReturnValue(true)
+      jest.spyOn(Os, "platform").mockReturnValue("darwin")
+      jest.spyOn(performance, "now").mockImplementation(() => elapsedMs)
+      const query = jest
+        .spyOn(ChildProcess, "execFileSync")
+        .mockImplementation(() => {
+          elapsedMs += 1_500
+          throw new Error("slow ps")
+        })
+      const exclusions = BindConfigProvider.readRegistryPortExclusions()
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(query).toHaveBeenNthCalledWith(
+        1,
+        "/bin/ps",
+        expect.any(Array),
+        expect.objectContaining({ timeout: 2_000 })
+      )
+      expect(query).toHaveBeenNthCalledWith(
+        2,
+        "/bin/ps",
+        expect.any(Array),
+        expect.objectContaining({ timeout: 500 })
+      )
+      registrations.forEach(({ file, port }) => {
+        expect(exclusions.has(port)).toBe(true)
+        expect(Fs.existsSync(file)).toBe(true)
+      })
+    })
+
     it("reaps a LIVE pid's registration whose recorded executable is not what the pid runs", () => {
       const file = seedRegistration(
         registrant.pid,
@@ -1808,7 +1875,7 @@ describe("BindConfigProvider", () => {
     )
 
     it("reaps a dead writer's leftover temp file and keeps a live writer's", () => {
-      const dead = spawnSync("/bin/true"),
+      const dead = spawnSync(ExecutableFixture.Success),
         temporarySuffix = `${BindConfigProvider.RegistryFileSuffix}${BindConfigProvider.RegistryTemporaryFileSuffix}`,
         deadFile = Path.join(
           BindConfigProvider.registryPath(),
@@ -2010,18 +2077,21 @@ describe("BindConfigProvider", () => {
     })
 
     it("keeps a LIVE pid's registration whose recorded executable is empty, honoring its ports", () => {
+      jest.spyOn(Os, "platform").mockReturnValue("darwin")
+      const query = jest.spyOn(ChildProcess, "execFileSync")
       const file = seedRegistration(
         registrant.pid,
         configClaiming(BindConfigProvider.DefaultAnvil - 3),
         ""
       )
       const exclusions = BindConfigProvider.readRegistryPortExclusions()
+      expect(query).not.toHaveBeenCalled()
       expect(exclusions.has(BindConfigProvider.DefaultAnvil)).toBe(true)
       expect(Fs.existsSync(file)).toBe(true)
     })
 
     describe("a LIVE python3 owner whose registration cannot be read", () => {
-      /** Interpreter of the owner; its basename is what /proc reports for it. */
+      /** Darwin reports the Python framework binary, Linux the invocation name. */
       const PythonExecutable = "python3"
       /** How long to wait between checks that the owner has exec'd python3. */
       const ExecPollMs = 20
@@ -2030,7 +2100,7 @@ describe("BindConfigProvider", () => {
 
       /**
        * Wait until `pid` runs `executable` — right after spawn the child can
-       * still show the parent's argv in /proc until its exec completes.
+       * still show the parent's executable until its exec completes.
        *
        * @param pid - The owner's pid.
        * @param executable - The basename to wait for.
@@ -2041,7 +2111,13 @@ describe("BindConfigProvider", () => {
         executable: string,
         attemptsLeft = ExecPollAttempts
       ): Promise<void> {
-        if (processCommandBasename(pid) === executable) return
+        const observed = processCommandBasename(pid)
+        if (
+          Os.platform() === "darwin"
+            ? /^python(?:3(?:\.\d+)?)?$/i.test(observed)
+            : observed === executable
+        )
+          return
         expect(attemptsLeft).toBeGreaterThan(0)
         await sleep(ExecPollMs)
         return awaitExecutable(pid, executable, attemptsLeft - 1)
@@ -2143,7 +2219,7 @@ describe("BindConfigProvider", () => {
     })
 
     it("reaps a DEAD pid's registration instead of honoring it", async () => {
-      const dead = spawnSync("/bin/true")
+      const dead = spawnSync(ExecutableFixture.Success)
       expect(dead.pid).toBeGreaterThan(0)
       const file = seedRegistration(
         dead.pid,

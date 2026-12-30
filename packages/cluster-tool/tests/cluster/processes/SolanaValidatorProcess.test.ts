@@ -8,6 +8,7 @@ import {
 import { BindConfigProvider } from "@wireio/cluster-tool/config"
 import { BindConfigPortProtocol } from "@wireio/cluster-tool-shared"
 import { Localhost } from "@wireio/cluster-tool/utils"
+import { ExecutableFixture } from "../../fixtures/ExecutableFixture.js"
 
 describe("SolanaValidatorProcess", () => {
   let dir: string
@@ -26,7 +27,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("builds the validator argv + loopback URLs, and NEVER passes --quiet", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true"
+      binary: ExecutableFixture.Success
     })
     expect(validator.args).toEqual(
       expect.arrayContaining(["--rpc-port", "--faucet-port", "--gossip-port"])
@@ -45,7 +46,7 @@ describe("SolanaValidatorProcess", () => {
       BindConfigPortProtocol.udp
     )
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       gossipPort
     })
     expect(validator.args).toEqual(
@@ -65,7 +66,7 @@ describe("SolanaValidatorProcess", () => {
       "boot line\nPANIC-MARKER: gossip_addr bind: Address already in use\n"
     )
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/false",
+      binary: ExecutableFixture.Failure,
       ledgerPath,
       dynamicPortRange: await BindConfigProvider.findAvailableRange()
     })
@@ -76,7 +77,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("deploys programs via --bpf-program", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       programs: [{ name: "opp", programId: "PID", soFile: "/tmp/opp.so" }]
     })
     expect(validator.args).toEqual(
@@ -86,7 +87,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("deploys upgradeable via --upgradeable-program when an upgradeAuthority is set", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       programs: [
         {
           name: "opp",
@@ -145,7 +146,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("wires resolveEnv into the live process env getter", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true"
+      binary: ExecutableFixture.Success
     })
     expect(validator.env).toEqual(
       SolanaValidatorProcess.resolveEnv(
@@ -156,7 +157,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("passes an explicit --dynamic-port-range window verbatim", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       dynamicPortRange: { first: 13_100, last: 13_163 }
     })
     expect(validator.args).toEqual(
@@ -166,7 +167,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("defaults --dynamic-port-range to a resolved full-width window", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true"
+      binary: ExecutableFixture.Success
     })
     const index = validator.args.indexOf("--dynamic-port-range")
     expect(index).toBeGreaterThanOrEqual(0)
@@ -176,7 +177,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("defaults --limit-ledger-size to the full-run retention (agave's 10k-shred default prunes to ~90s)", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true"
+      binary: ExecutableFixture.Success
     })
     expect(validator.args).toEqual(
       expect.arrayContaining([
@@ -188,7 +189,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("passes an explicit --limit-ledger-size verbatim", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       limitLedgerSizeShreds: 250_000
     })
     expect(validator.args).toEqual(
@@ -198,7 +199,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("defaults --slots-per-epoch to a schedule that leaves Solana epoch 0 (the liqsol init underflows there)", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true"
+      binary: ExecutableFixture.Success
     })
     expect(validator.args).toEqual(
       expect.arrayContaining([
@@ -212,7 +213,7 @@ describe("SolanaValidatorProcess", () => {
 
   it("passes an explicit --slots-per-epoch verbatim", async () => {
     const validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       slotsPerEpoch: 64
     })
     expect(validator.args).toEqual(

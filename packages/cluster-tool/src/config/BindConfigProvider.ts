@@ -38,7 +38,11 @@ import {
   Localhost
 } from "../utils/netUtils.js"
 import { mkdirs, withFileLock } from "../utils/fsUtils.js"
-import { isPidAlive, processCommandBasename } from "../utils/processUtils.js"
+import {
+  isPidAlive,
+  processCommandBasename,
+  ProcessQueryTimeoutMs
+} from "../utils/processUtils.js"
 import { readAutomaticPortRanges } from "../utils/portRangeUtils.js"
 
 const log = getLogger(__filename)
@@ -53,7 +57,7 @@ let importGetPortModuleDeferred: Deferred<GetPortModuleType> = null
  * With `module: nodenext` TypeScript PRESERVES this dynamic `import()` (it is NOT
  * down-leveled to `require()`), so the ESM module loads at runtime and under
  * ts-jest. The default export is cached after first load. `get-port` probes the
- * IPv4 wildcard and LOCKS each returned port in-process for a short window, so
+ * host and LOCKS each returned port in-process for a short window, so
  * consecutive calls never return the same port — the parallel-run collision
  * safety this module exists to guarantee. It is the single primitive behind EVERY
  * port-finding path here (`findAvailable` / `pickPort` / `isPortAvailable`).
@@ -70,15 +74,17 @@ function importGetPortModule(): Promise<GetPortModuleType> {
 }
 
 /**
- * Select an IPv4 candidate; callers also check the IPv6 wildcard before accepting
- * it. Wildcard listeners conflict with listeners on specific local interfaces.
- * Enumerating every NIC adds redundant binds, each paying the host syscall
- * mediation cost. Both families remain checked;
- * the registry, exclusions, in-process locks and UDP checks remain authoritative.
+ * Darwin can bind a wildcard even when a specific address already listens.
+ * Omit host there so get-port checks every local interface for each candidate.
+ * Linux retains the cheaper wildcard probe. Callers still check IPv6 and UDP.
  */
 async function getPort(options: GetPortOptions): Promise<number> {
   const mod = await importGetPortModule()
-  return mod.default({ ...options, host: ListenAllAddress })
+  return mod.default(
+    Os.platform() === "darwin"
+      ? options
+      : { ...options, host: ListenAllAddress }
+  )
 }
 
 /**
@@ -709,7 +715,9 @@ export namespace BindConfigProvider {
    * @returns The union of the reserved band and every live registration's ports.
    */
   export function readRegistryPortExclusions(): Set<number> {
-    const dir = registryPath()
+    // Synchronous Darwin queries block the lock heartbeat. Bound the entire scan.
+    const deadlineMs = performance.now() + ProcessQueryTimeoutMs,
+      dir = registryPath()
     mkdirs(dir)
     const exclusions = new Set<number>(
         range(ReservedAgavePortBand.first, ReservedAgavePortBand.last + 1)
@@ -766,13 +774,11 @@ export namespace BindConfigProvider {
             // another user's process) keeps the file on liveness alone.
             // A reader never reaps its own registration: its pid cannot have
             // been recycled while it runs.
-            const observed = processCommandBasename(pid)
-            if (
-              pid !== process.pid &&
-              observed !== "" &&
-              registration.executable !== "" &&
-              observed !== registration.executable
-            ) {
+            const observed =
+              pid === process.pid || !registration.executable
+                ? ""
+                : processCommandBasename(pid, deadlineMs)
+            if (observed && observed !== registration.executable) {
               reapRegistration(
                 filePath,
                 `pid recycled to ${observed}, registered by ${registration.executable}`

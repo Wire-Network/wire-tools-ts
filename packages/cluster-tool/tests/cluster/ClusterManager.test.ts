@@ -27,6 +27,7 @@ import { ClusterBuildDefaults, Steps } from "@wireio/cluster-tool/orchestration"
 import { OperatorDaemonTool } from "@wireio/cluster-tool/tools/wire"
 import { fixtureConfig } from "../config/clusterConfigFixture.js"
 import { fixtureExternalOutposts } from "../config/resolveEnvironmentFixture.js"
+import { ExecutableFixture } from "../fixtures/ExecutableFixture.js"
 
 const mockSend = jest.fn()
 // A DeleteParameterCommand that EXPLODES if anything ever constructs one — the
@@ -77,7 +78,7 @@ describe("ClusterManager.assertClusterStopped", () => {
   })
 
   it("throws, naming the live pid, when a pidfile points at a still-running process", async () => {
-    const child = spawn("/bin/sleep", ["300"], { stdio: "ignore" })
+    const child = spawn(ExecutableFixture.Sleep, ["300"], { stdio: "ignore" })
     try {
       const dataPath = Path.join(dir, "data"),
         nodeDirectory = Path.join(dataPath, "node_bios")
