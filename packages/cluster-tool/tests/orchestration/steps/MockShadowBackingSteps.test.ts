@@ -37,6 +37,9 @@ describe("MockShadowBackingSteps", () => {
     jest
       .spyOn(EthereumSyndicationTool, "readSyndicatedPrincipal")
       .mockResolvedValue(110_000_000_000n)
+    jest
+      .spyOn(SolanaLiqSyndicationTool, "readBootstrapDepositRate")
+      .mockResolvedValue(383_561_642n)
   })
   afterEach(() => {
     jest.restoreAllMocks()
@@ -60,6 +63,66 @@ describe("MockShadowBackingSteps", () => {
       MockShadowBackingSteps.runDonateEthereum,
       MockShadowBackingSteps.runVerifyCustody
     ])
+  })
+
+  it("checks the fee and margin against the safe lamport limit before a faucet call", async () => {
+    // 9,003,744,763,615,309 principal + 3,453,491,125,682 fee + one SOL.
+    const maximum = 9_003_744_763_615_309n,
+      faucet = jest.spyOn(SolanaFundingTool, "planKeypairAirdrop"),
+      build = ClusterBuild.forContext(context),
+      step = MockShadowBackingSteps.planAirdropSolana(
+        actor,
+        "airdrop",
+        "airdrop",
+        {}
+      )
+    expect(() =>
+      MockShadowBackingSteps.planSolana(build, maximum)
+    ).not.toThrow()
+    expect(() =>
+      MockShadowBackingSteps.planSolana(build, maximum + 1n)
+    ).toThrow(/safe lamport range/)
+    context.outputs.set(step.input.amountKey, maximum + 1n)
+    await expect(step.runner(context, step.input, signal)).rejects.toThrow(
+      /safe lamport range/
+    )
+    context.outputs.set(step.input.amountKey, maximum)
+    jest
+      .mocked(SolanaLiqSyndicationTool.readBootstrapDepositRate)
+      .mockResolvedValue(575_342_463n)
+    await expect(step.runner(context, step.input, signal)).rejects.toThrow(
+      /safe lamport range/
+    )
+    expect(faucet).not.toHaveBeenCalled()
+  })
+
+  it("refuses unplanned supply even when the outpost has enough custody", async () => {
+    jest.spyOn(WireSyndicationTool, "readOutstanding").mockResolvedValue(49n)
+    jest
+      .spyOn(SolanaLiqSyndicationTool, "readPoolBalance")
+      .mockResolvedValue(50n)
+    const read = MockShadowBackingSteps.planReadCustody(
+        actor,
+        "read",
+        "read",
+        {},
+        ChainKind.SVM,
+        50n
+      ),
+      verify = MockShadowBackingSteps.planVerifyCustody(
+        actor,
+        "verify",
+        "verify",
+        {},
+        ChainKind.SVM,
+        50n
+      )
+    await expect(read.runner(context, read.input, signal)).rejects.toThrow(
+      /differs from the bootstrap plan/
+    )
+    await expect(verify.runner(context, verify.input, signal)).rejects.toThrow(
+      /differs from the bootstrap plan/
+    )
   })
 
   it("names the backer's persisted handles and the fee margins", () => {
@@ -299,27 +362,35 @@ describe("MockShadowBackingSteps", () => {
       MockShadowBackingSteps.planAirdropSolana,
       SolanaFundingTool,
       "planKeypairAirdrop",
-      "floorLamports",
-      MockShadowBackingSteps.SolanaFundingMargin
+      "floorLamports"
     ],
     [
       "deposit",
       MockShadowBackingSteps.planDepositSolana,
       SolanaLiqSyndicationTool,
       "planDepositForLiqsol",
-      "lamports",
-      0n
+      "lamports"
     ],
     [
       "donate",
       MockShadowBackingSteps.planDonateSolana,
       SolanaLiqSyndicationTool,
       "planDonateToPool",
-      "amount",
-      0n
+      "amount"
     ]
-  ] as const)("Solana %s", (_name, plan, tool, runner, amountField, margin) => {
-    it("performs exactly one underlying write with the measured amount", async () => {
+  ] as const)("Solana %s", (_name, plan, tool, runner, amountField) => {
+    it.each([
+      // Shortfall, native deposit, independently rounded fee in lamports.
+      [1n, 500_000_000n, 191_781n],
+      [499_999_999n, 500_000_000n, 191_781n],
+      [500_000_000n, 500_000_000n, 191_781n],
+      [500_000_001n, 500_000_001n, 191_781n],
+      [110_000_000_000n, 110_000_000_000n, 42_191_781n],
+      [3_000_000_000_000n, 3_000_000_000_000n, 1_150_684_926n],
+      // Four times the Hub pool plus the bonder and three operators.
+      [3_022_608_513_716n, 3_022_608_513_716n, 1_159_356_685n],
+      [9_003_744_763_615_309n, 9_003_744_763_615_309n, 3_453_491_125_682n]
+    ])("covers a %s lamport shortfall with one write", async (amount, deposit, fee) => {
       const write = jest.fn().mockResolvedValue(undefined),
         original = tool[
           runner as keyof typeof tool
@@ -338,13 +409,19 @@ describe("MockShadowBackingSteps", () => {
           )
         }) as never),
         step = plan(actor, "write", "backing", {})
-      context.outputs.set(step.input.amountKey, 110_000_000_000n)
+      context.outputs.set(step.input.amountKey, amount)
       await step.runner(context, step.input, signal)
       expect(spy).toHaveBeenCalledTimes(1)
       expect(write).toHaveBeenCalledTimes(1)
       expect(write).toHaveBeenCalledWith(
         context,
-        expect.objectContaining({ [amountField]: 110_000_000_000n + margin }),
+        expect.objectContaining({
+          [amountField]: {
+            floorLamports: deposit + fee + MockShadowBackingSteps.SolanaFundingMargin,
+            lamports: deposit,
+            amount
+          }[amountField]
+        }),
         signal
       )
     })
@@ -392,7 +469,9 @@ describe("MockShadowBackingSteps", () => {
       "amount"
     ]
   ] as const)("Ethereum %s", (_name, plan, runner, amountField) => {
-    it("performs one underlying write in native wei with the backer in its input", async () => {
+    it.each([1n, 9_999_999n, 10_000_000n, 10_000_001n, 110_000_000_000n])("backs %s depot atoms in native wei", async atoms => {
+      const amount = atoms * 1_000_000_000n,
+        deposit = atoms < 10_000_000n ? 10_000_000_000_000_000n : amount
       const write = jest.fn().mockResolvedValue(undefined),
         original = EthereumSyndicationTool[runner],
         spy = jest
@@ -415,7 +494,7 @@ describe("MockShadowBackingSteps", () => {
             }
           ),
         step = plan(actor, "write", "backing", {})
-      context.outputs.set(step.input.amountKey, 110_000_000_000_000_000_000n)
+      context.outputs.set(step.input.amountKey, amount)
       await step.runner(context, step.input, signal)
       expect(spy).toHaveBeenCalledTimes(1)
       expect(write).toHaveBeenCalledTimes(1)
@@ -423,7 +502,7 @@ describe("MockShadowBackingSteps", () => {
         context,
         expect.objectContaining({
           walletName: MockShadowBackingSteps.EthereumBackerLabel,
-          [amountField]: 110_000_000_000_000_000_000n
+          [amountField]: amountField === "amountWei" ? deposit : amount
         }),
         signal
       )
@@ -514,10 +593,15 @@ describe("MockShadowBackingSteps", () => {
       expect(step.runner).toBe(MockShadowBackingSteps.runFundEthereum)
     })
 
-    it("creates the backer wallet once, then performs ONE set-balance of the amount plus the gas margin", async () => {
+    it.each([
+      [RequiredWei, RequiredWei],
+      [9_999_999_000_000_000n, 10_000_000_000_000_000n],
+      [10_000_000_000_000_000n, 10_000_000_000_000_000n],
+      [10_000_001_000_000_000n, 10_000_001_000_000_000n]
+    ])("funds one wallet with the deposit and gas for a %s wei shortfall", async (shortfall, deposit) => {
       const { create, createWrite, fund, fundWrite } = doubleFunding(),
         step = MockShadowBackingSteps.planFundEthereum(actor, "fund", "backing", {})
-      context.outputs.set(step.input.amountKey, RequiredWei)
+      context.outputs.set(step.input.amountKey, shortfall)
       await step.runner(context, step.input, signal)
       expect(create).toHaveBeenCalledTimes(1)
       expect(createWrite).toHaveBeenCalledTimes(1)
@@ -536,7 +620,7 @@ describe("MockShadowBackingSteps", () => {
         expect.objectContaining({
           kind: "EthereumFundingTool.SetBalanceInput",
           walletName: MockShadowBackingSteps.EthereumBackerLabel,
-          balanceWei: RequiredWei + MockShadowBackingSteps.EthereumFundingMargin
+          balanceWei: deposit + MockShadowBackingSteps.EthereumFundingMargin
         }),
         signal
       )

@@ -149,7 +149,63 @@ flag, because the harness cannot back shadow on outposts it did not deploy.
 Batch-operator underwriting stays available there as an explicit flag. Flows set
 these options in their scenario defaults instead.
 
-**Launch-data import.** `--ethereum-bootstrap-json-file` and
+#### Local mock pool amounts
+
+**Sandbox only.** Use different amounts to test pool registration and backing
+at different depths. Tools rejects manual amounts with external outposts or a
+[launch-data import](#launch-data-import), which derives quantities from frozen
+exports and price inputs.
+
+For a local `create`, add `mockLiqPoolSeed` to the existing
+`--cluster-build-options-file` JSON. Keep any other options. Omit this member
+for 10 LIQ and 10 WIRE per pair.
+
+For flows, set both `enableMockLiqPools: true` and `mockLiqPoolSeed` in the
+scenario’s `defaults`. The flow runner does not load `--cluster-build-options-file`.
+
+This example pairs 3 LIQETH with 13 WIRE and 75 LIQSOL with 11 WIRE.
+The amounts illustrate the units. Choose values for your test.
+
+```json
+{
+  "mockLiqPoolSeed": {
+    "version": 1,
+    "pools": [
+      { "chainCode": "ETHEREUM", "initialChainAmount": "3000000000", "initialWireAmount": "13000000000" },
+      { "chainCode": "SOLANA", "initialChainAmount": "75000000000", "initialWireAmount": "11000000000" }
+    ]
+  }
+}
+```
+
+Supply each chain once. Both legs use positive integer strings in depot atoms
+(nine decimals, no leading zeros, below `1000000000000000` per leg).
+`initialChainAmount` is LIQETH or LIQSOL. During epoch zero, `regliqpool`
+mints the shadow and uses the WIRE earmarked from T5. After bootstrap it
+requires existing shadow and available treasury WIRE. For manual seeds,
+`verify-mock-liq-pools` checks both registrations, shares, reserves, tuning
+and the actual swap balances. Custody checks include all imported credits.
+
+**Funding.** Below 0.01 ETH or 0.5 SOL, the backer deposits the native
+minimum, donates only the positive shortfall and keeps excess LIQ. Solana
+adds the deposit fee rounded up to lamports and 1 SOL for rent and transactions.
+For manual seeds, `create` checks the [default Agave 4.2.0 faucet](https://github.com/anza-xyz/agave/blob/v4.2.0/validator/src/cli.rs#L925-L938)
+before replacing a cluster. The 1,000,000 SOL budget includes initialization,
+operators, deployer retries, backing and transfer fees. If the plan exceeds
+it, reduce `initialChainAmount` in the Solana entry. The [budget check](src/orchestration/ClusterBuildDefaults.ts)
+assumes a fresh validator with a uniform initial pay rate. It excludes custom
+faucets, rate limits and later flow funding.
+
+**Yield tests.** The 5% fee, 500 bps depth cap, 30-second horizon and
+1,000-atom clip floor stay fixed. At 19,999 shadow atoms the cap allows 999
+atoms. With at least 1,000 queued, [`tickyield`](https://github.com/Wire-Network/wire-sysio/blob/2b98a3347902ad3600d9735609b2682d7f74f268/contracts/sysio.swap/sysio.swap.cpp#L852-L890)
+cannot sell even after a full horizon. At 20,000 atoms the cap permits 1,000,
+but elapsed time, previous depth and minimum WIRE output can still block a sale.
+A valid seed does not guarantee `flow-liq-yield` will finish.
+
+#### Launch-data import
+
+`--ethereum-bootstrap-json-file` and
 `--solana-bootstrap-json-file` replay each outpost's frozen pre-launch export onto the
 depot inside the epoch-0 window, in the `LcoImport` phase group right after
 `SyndicationConfig`:

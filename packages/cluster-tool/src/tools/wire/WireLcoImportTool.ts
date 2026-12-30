@@ -5,6 +5,7 @@ import { asOption, Either } from "@3fv/prelude-ts"
 import { PublicKey as SolanaPublicKey } from "@solana/web3.js"
 import {
   EthereumGenesisSnapshotSchemaCodec,
+  PoolSeedLimit as SharedPoolSeedLimit,
   SolanaGenesisSnapshotSchemaCodec,
   type ExternalOutpostConfig,
   type LcoImportChainConfig,
@@ -71,7 +72,7 @@ export namespace WireLcoImportTool {
    * `sysio.swap::inittoken`'s `INIT_MAX`: each pool seed must be below it, in base units
    * (1,000,000 tokens at 9 decimals).
    */
-  export const PoolSeedLimit = 10n ** 15n
+  export const PoolSeedLimit = SharedPoolSeedLimit
   /** A pool's pair (LP) token code: one to seven capitals. */
   export const PairCodePattern = /^[A-Z]{1,7}$/
   /** The launch schema version a record carries (`BootstrapPlatformConfig.schema_version`). */

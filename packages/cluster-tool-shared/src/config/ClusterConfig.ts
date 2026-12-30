@@ -17,6 +17,7 @@ import {
   createUnsetEthereumReadConfirmationConfig
 } from "./EthereumReadConfirmationConfig.js"
 import { LcoImportConfigSchema } from "./LcoImportConfig.js"
+import { MockLiqPoolSeedConfigSchema } from "./MockLiqPoolSeedConfig.js"
 import { QueryEngineConfigSchema } from "./QueryEngineConfig.js"
 
 /**
@@ -370,6 +371,8 @@ const ClusterConfigShape = z.object({
    * unbacked shadow unless a caller (or a flow's scenario defaults) opts in.
    */
   enableMockLiqPools: z.boolean().default(false),
+  /** Explicit local seed quantities, absent for the standard rapid-yield fixture. */
+  mockLiqPoolSeed: MockLiqPoolSeedConfigSchema.optional(),
   /** Opt-in bootstrap import of mock bonder positions, with custody backing. */
   enableMockSyndicationImport: z.boolean().default(false),
   /**
@@ -429,7 +432,11 @@ const ClusterConfigShape = z.object({
    * `start.sh` or the epoch length silently changes between them.
    */
   solanaSlotsPerEpoch: z.number()
-})
+}).refine(
+  config => config.mockLiqPoolSeed == null ||
+    (config.enableMockLiqPools && config.externalOutposts == null && config.lcoImport == null),
+  { message: "mockLiqPoolSeed requires local mock pools without a launch-data import" }
+)
 
 /**
  * The members of a persisted config that {@link ClusterConfigSchema} reads before

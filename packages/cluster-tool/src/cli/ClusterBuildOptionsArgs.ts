@@ -14,6 +14,7 @@ import {
   describeOutpostChains,
   EthereumReadBlockTag,
   LcoImportOptionsSchema,
+  MockLiqPoolSeedConfigSchemaCodec,
   NodeopReadMode,
   OutpostChainCodenames,
   QueryEngineReadModeSchema,
@@ -28,6 +29,7 @@ import {
   type ChainTokenAmount,
   type CollateralRequirement,
   type LcoImportOptions,
+  type MockLiqPoolSeedConfig,
   type QueryEngineConfig
 } from "@wireio/cluster-tool-shared"
 import { camelCase, defaultsDeep, identity, isPlainObject, range } from "lodash"
@@ -713,6 +715,7 @@ export function buildOptionShape(
     batchOperatorUnderwriting: {},
     // ── launch-data import pricing + pool tuning (flag-less object → no flags) ──
     lcoImport: {},
+    mockLiqPoolSeed: {},
     // ── outputs ──
     logging: buildLoggingShape(),
     report: buildReportShape()
@@ -1109,6 +1112,9 @@ const BatchOperatorUnderwritingKey = "batchOperatorUnderwriting" as const
 /** The non-flag member that is an `LcoImportOptions` object, not an array. */
 const LcoImportKey = "lcoImport" as const
 
+/** Local mock amounts, decoded as one object in the build options. */
+const MockLiqPoolSeedKey = "mockLiqPoolSeed" as const
+
 /**
  * `ClusterBuildOptions` members with NO flag representation (object-arrays and
  * objects — `buildOptionShape` declares them empty). They flow from a caller's `defaults`
@@ -1121,7 +1127,8 @@ const NonFlagOptionKeys = [
   "requiredUnderwriterCollateral",
   UnderwriterCollateralKey,
   BatchOperatorUnderwritingKey,
-  LcoImportKey
+  LcoImportKey,
+  MockLiqPoolSeedKey
 ] as const satisfies ReadonlyArray<keyof ClusterBuildOptions>
 
 /** A `ClusterBuildOptions` member with no flag representation. */
@@ -1219,7 +1226,8 @@ function decodeNonFlagOption(
   | CollateralRequirement[]
   | ChainTokenAmount[][]
   | BatchOperatorUnderwritingOptions
-  | LcoImportOptions {
+  | LcoImportOptions
+  | MockLiqPoolSeedConfig {
   const text = JSON.stringify(value)
   return match(key)
     .with(UnderwriterCollateralKey, () =>
@@ -1229,6 +1237,9 @@ function decodeNonFlagOption(
       batchOperatorUnderwritingCodec.deserialize(text)
     )
     .with(LcoImportKey, () => lcoImportCodec.deserialize(text))
+    .with(MockLiqPoolSeedKey, () =>
+      MockLiqPoolSeedConfigSchemaCodec.deserialize(text)
+    )
     .otherwise(() => collateralRequirementsCodec.deserialize(text))
 }
 

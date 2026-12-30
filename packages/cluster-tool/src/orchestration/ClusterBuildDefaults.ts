@@ -1,10 +1,12 @@
 import Assert from "node:assert"
 import {
+  mapOutpostChains,
   OutpostChainCodenames,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
   type ClusterConfig,
-  type CollateralRequirement
+  type CollateralRequirement,
+  type PerOutpostChain
 } from "@wireio/cluster-tool-shared"
 import { range } from "lodash"
 import { LAMPORTS_PER_SOL } from "@solana/web3.js"
@@ -36,6 +38,7 @@ import { ClusterBuildContext } from "./ClusterBuildContext.js"
 import { ClusterBuildPhase } from "./ClusterBuildPhase.js"
 import type { ClusterBuildParent } from "./ClusterBuildPhaseBase.js"
 import { ClusterBuildPhaseGroup } from "./ClusterBuildPhaseGroup.js"
+import { SolanaOutpostBootstrapper } from "./solana/SolanaOutpostBootstrapper.js"
 import type { ClusterBuildStep } from "./ClusterBuildStep.js"
 import { Steps } from "./steps/index.js"
 import { ContractSteps } from "./steps/ContractSteps.js"
@@ -123,6 +126,11 @@ const DefaultTerminateWindowMs = 24 * 60 * 60 * 1000
  * SOL-outpost consensus). Matches the old launcher's 100-SOL seed.
  */
 const BatchOperatorAirdropLamports = 100n * BigInt(LAMPORTS_PER_SOL)
+
+/** Agave 4.2.0 validator/src/cli.rs, default faucet_sol on a fresh ledger. */
+const FaucetBalanceLamports = 1_000_000n * BigInt(LAMPORTS_PER_SOL)
+/** Leave one SOL for the faucet's own signed transfers and rent exemption. */
+const FaucetReserveLamports = BigInt(LAMPORTS_PER_SOL)
 
 /** Wei per ether — the ETH counterpart of `LAMPORTS_PER_SOL`. */
 const WeiPerEther = 10n ** 18n
@@ -273,6 +281,52 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
+   * Check an explicit sandbox seed before a local create may replace any files.
+   * The caller supplies the effective options after applying CLI overrides.
+   *
+   * @param options - Local create options before automatic underwriting.
+   * @throws For incompatible options or an unfundable fresh-validator plan.
+   */
+  export function assertCreateMockLiqPoolSeed(options: ClusterBuildOptions): void {
+    if (options.mockLiqPoolSeed === undefined) return
+    const local = mergeAutomaticUnderwriting(options, true),
+      seed = ClusterConfigProvider.assertMockLiqPoolSeed(local),
+      funding = ClusterConfigProvider.resolveMockFunding(local),
+      obligations = mockShadowObligations(
+        funding,
+        null,
+        Steps.registry.resolveMockLiqPoolRegistrations(seed)
+      )
+    assertSolanaFaucetBudget(funding.batchOperatorCount, obligations)
+  }
+
+  /** Reserve even a deployer retry whose previous transfer landed before its confirmation failed. */
+  function assertSolanaFaucetBudget(
+    batchOperatorCount: number,
+    obligations: PerOutpostChain<bigint>
+  ): void {
+    const deployerRetries =
+        BigInt(SolanaOutpostBootstrapper.DefaultAirdropSol) *
+        BigInt(SolanaOutpostBootstrapper.AirdropRetryAttempts) *
+        BigInt(LAMPORTS_PER_SOL),
+      backing = Steps.mockShadowBacking.solanaFundingFloor(
+        obligations[Constants.SOLANA_CHAIN_CODENAME]
+      ),
+      required =
+        Steps.solanaLiqsolSurface.DeployerFloorLamports +
+        Steps.solanaLiqsolSurface.PanicFloorLamports +
+        deployerRetries +
+        BigInt(batchOperatorCount) * BatchOperatorAirdropLamports +
+        backing +
+        FaucetReserveLamports
+    Assert.ok(
+      required <= FaucetBalanceLamports,
+      `Solana mock bootstrap needs ${required} lamports including ${backing} for backing. ` +
+        `The local faucet has ${FaucetBalanceLamports}. Reduce SOLANA.initialChainAmount.`
+    )
+  }
+
+  /**
    * Compose every bootstrap phase onto `cluster` (order = the top-level sequence).
    *
    * @param cluster - The build to compose onto.
@@ -312,9 +366,12 @@ export namespace ClusterBuildDefaults {
               chainPlan => chainPlan.pool.tokenCode
             ),
       // A shadow has one pool: the launch-data import's replaces its mock one.
-      mockLiqPools = Steps.registry.MockLiqPoolRegistrations.filter(
-        registration => !lcoPoolTokenCodes.includes(registration.token_code)
-      ),
+      mockLiqPools = Steps.registry
+        .resolveMockLiqPoolRegistrations(config.mockLiqPoolSeed)
+        .filter(
+          registration => !lcoPoolTokenCodes.includes(registration.token_code)
+        ),
+      obligations = mockShadowObligations(config, lcoImportPlan, mockLiqPools),
       // The T5 DEX earmark: the WIRE side of every pool this bootstrap seeds.
       dexEarmark =
         (lcoImportPlan == null
@@ -329,6 +386,8 @@ export namespace ClusterBuildDefaults {
           : 0n),
       // Local outposts were deployed empty, so the imported shadow is backed like mock shadow.
       backLcoImport = lcoImportPlan != null && !isExternalOutpost
+    if (config.mockLiqPoolSeed != null)
+      assertSolanaFaucetBudget(config.batchOperatorCount, obligations)
     // Before anything runs: `verify-lco-funding` later checks what the treasury holds, but
     // only after the bootstrap has already issued WIRE and deployed the contracts.
     assertWireBudget(
@@ -1160,7 +1219,7 @@ export namespace ClusterBuildDefaults {
           "deploy-ethereum",
           "deploy + seed the Ethereum outpost",
           { timeoutMs: 900_000 },
-          ethereumMockPrincipal(config, lcoImportPlan, mockLiqPools)
+          obligations[Constants.ETHEREUM_CHAIN_CODENAME]
         ),
         verifyStep<C>(
           Actor.EthereumOutpost,
@@ -1302,18 +1361,26 @@ export namespace ClusterBuildDefaults {
         !config.enableMockSyndicationImport
       )
     }
-    // Mock shadow-liq yield pools — on for a local `create` (automatic underwriting)
-    // or a flow that opts in; refused for external outposts, so a real depot never
-    // mints unbacked shadow. Seeded HERE, pre-EpochBootstrap, because the contract
-    // gates `regliqpool` to the epoch-0 bootstrap window, exactly like `regreserve`.
+    // Only local create and opted-in flows use mock pools. Register before
+    // EpochBootstrap so regliqpool mints the shadow and uses the T5 earmark.
     if (config.enableMockLiqPools && mockLiqPools.length > 0) {
-      Steps.registry.planMockLiqPools<C>(
+      const phase = Steps.registry.planMockLiqPools<C>(
         prerequisites,
         "MockLiqPools",
         `Seed the ${mockLiqPools.length} mock shadow-liq yield pools on sysio.swap`,
         {},
         mockLiqPools
       )
+      if (config.mockLiqPoolSeed != null)
+        phase.push(
+          Steps.registry.planVerifyMockLiqPools<C>(
+            Actor.Sysio,
+            "verify-mock-liq-pools",
+            "verify both epoch-zero pools and the swap account's actual balances",
+            {},
+            mockLiqPools
+          )
+        )
     }
     // The LIQ kicker, in the order `docs/platform-bootstrap-config.md` gives a
     // deployment: deployed privileged and configured after the emission config
@@ -1345,6 +1412,7 @@ export namespace ClusterBuildDefaults {
         prerequisites,
         config,
         batchOperators,
+        obligations,
         backLcoImport
       )
 
@@ -1416,6 +1484,7 @@ export namespace ClusterBuildDefaults {
         postContractDeployment,
         config,
         batchOperators,
+        obligations,
         backLcoImport
       )
 
@@ -1608,6 +1677,11 @@ export namespace ClusterBuildDefaults {
     planStartScripts<C>(postContractDeployment, config)
   }
 
+  /** The same custody inputs are available before path replacement and after full resolution. */
+  type MockFundingConfig = ReturnType<
+    typeof ClusterConfigProvider.resolveMockFunding
+  >
+
   /**
    * Whether the epoch-zero mock import also funds the batch operators, which moves it after
    * their provisioning: both the import and batch-operator underwriting are on.
@@ -1615,7 +1689,7 @@ export namespace ClusterBuildDefaults {
    * @param config - The resolved cluster config.
    * @return Whether the import funds the operators.
    */
-  function isUnderwritingImport(config: ClusterConfig): boolean {
+  function isUnderwritingImport(config: MockFundingConfig): boolean {
     return (
       config.enableMockSyndicationImport &&
       config.batchOperatorUnderwriting != null
@@ -1623,40 +1697,66 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
-   * Book the local Ethereum fixture's entire shadow obligation in its single pool initialization.
+   * Book each local outpost's entire shadow obligation before funding either one.
    * LCO custody already includes its positions and pool; mock pools replaced by LCO are excluded.
    * The later backing phase compares this seed against measured depot outstanding before funding.
    *
    * @param config - The resolved cluster options controlling mock imports and underwriting.
    * @param lcoImportPlan - The launch-data import, whose custody already includes its positions.
    * @param mockLiqPools - Mock pools remaining after launch-data pool replacement.
-   * @returns The full planned Ethereum shadow obligation in depot units.
+   * @returns Each planned shadow obligation in depot units.
    */
-  export function ethereumMockPrincipal(
-    config: ClusterConfig,
+  function mockShadowObligations(
+    config: MockFundingConfig,
     lcoImportPlan: WireLcoImportTool.Plan,
     mockLiqPools: readonly SysioContracts.SysioLiqRegliqpoolAction[]
-  ): bigint {
+  ): PerOutpostChain<bigint> {
     const fundedOperators = isUnderwritingImport(config)
         ? Constants.batchOperatorLabels(config.batchOperatorCount).slice(
             0,
             config.batchOperatorUnderwriting.fundedOperatorCount
           ).length
         : 0,
-      imported = config.enableMockSyndicationImport
-        ? Steps.registry.MockSyndicationImportCredits.filter(
-            credit => credit.chain_code === Constants.ETHEREUM_CHAIN_CODENAME
-          ).reduce((sum, credit) => sum + BigInt(credit.amount), 0n) *
-          BigInt(1 + fundedOperators)
-        : 0n,
-      pools = config.enableMockLiqPools
-        ? mockLiqPools
-            .filter(
-              pool => pool.chain_code === Constants.ETHEREUM_CHAIN_CODENAME
-            )
-            .reduce((sum, pool) => sum + BigInt(pool.initial_chain_amount), 0n)
-        : 0n
-    return (lcoImportPlan?.ethereum?.pool.custodyTotal ?? 0n) + imported + pools
+      imports =
+        lcoImportPlan == null ? [] : WireLcoImportTool.chainPlans(lcoImportPlan)
+    return mapOutpostChains(chain => {
+      const launch =
+          imports.find(plan => plan.pool.chainCode === chain)?.pool
+            .custodyTotal ?? 0n,
+        credits = config.enableMockSyndicationImport
+          ? Steps.registry.MockSyndicationImportCredits.filter(
+              credit => credit.chain_code === chain
+            ).reduce((sum, credit) => sum + BigInt(credit.amount), 0n) *
+            BigInt(1 + fundedOperators)
+          : 0n,
+        pools = config.enableMockLiqPools
+          ? mockLiqPools
+              .filter(pool => pool.chain_code === chain)
+              .reduce(
+                (sum, pool) => sum + BigInt(pool.initial_chain_amount),
+                0n
+              )
+          : 0n
+      return launch + credits + pools
+    })
+  }
+
+  /**
+   * Ethereum deployment principal, in nine-decimal depot units.
+   *
+   * @param config - Resolved pool, import and operator settings.
+   * @param lcoImportPlan - Optional launch-data custody.
+   * @param mockLiqPools - Mock registrations remaining after launch-data replacement.
+   * @returns The same obligation used by the Ethereum custody checkpoints.
+   */
+  export function ethereumMockPrincipal(
+    config: ClusterConfig,
+    lcoImportPlan: WireLcoImportTool.Plan,
+    mockLiqPools: readonly SysioContracts.SysioLiqRegliqpoolAction[]
+  ): bigint {
+    return mockShadowObligations(config, lcoImportPlan, mockLiqPools)[
+      Constants.ETHEREUM_CHAIN_CODENAME
+    ]
   }
 
   /**
@@ -1669,12 +1769,14 @@ export namespace ClusterBuildDefaults {
    * @param parent - The PhaseGroup the phases join.
    * @param config - The resolved cluster config.
    * @param batchOperators - The bootstrap batch-operator labels.
+   * @param obligations - Full planned custody per outpost in depot units.
    * @param backLcoImport - Whether the launch-data import's shadow needs local custody too.
    */
   function planMockImportAndBacking<C extends ClusterBuildContext>(
     parent: ClusterBuildParent<C>,
     config: ClusterConfig,
     batchOperators: readonly string[],
+    obligations: PerOutpostChain<bigint>,
     backLcoImport: boolean
   ): void {
     const underwritingImport = isUnderwritingImport(config)
@@ -1699,8 +1801,14 @@ export namespace ClusterBuildDefaults {
       config.enableMockLiqPools ||
       backLcoImport
     ) {
-      Steps.mockShadowBacking.planSolana<C>(parent)
-      Steps.mockShadowBacking.planEthereum<C>(parent)
+      Steps.mockShadowBacking.planSolana<C>(
+        parent,
+        obligations[Constants.SOLANA_CHAIN_CODENAME]
+      )
+      Steps.mockShadowBacking.planEthereum<C>(
+        parent,
+        obligations[Constants.ETHEREUM_CHAIN_CODENAME]
+      )
     }
   }
 

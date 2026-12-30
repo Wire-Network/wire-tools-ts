@@ -48,6 +48,7 @@ import {
   type OptionLeaf
 } from "@wireio/cluster-tool/cli/ClusterBuildOptionsArgs"
 import { PersistedFixture } from "../config/clusterConfigFixture.js"
+import { MockLiqPoolSeedFixture as mockLiqPoolSeed } from "../config/mockLiqPoolSeedFixture.js"
 
 // `yargs` is ESM-only as of v18 and jest's CJS runtime can't load it (see
 // debugging-client-tool-tui/tests/cli.test.ts). The design under test needs no
@@ -1336,6 +1337,22 @@ describe("--cluster-build-options-file", () => {
     expect(options.get(AWSClusterNodeConfigFlag)).toMatchObject({
       type: "string"
     })
+  })
+
+  it("preserves local mock amounts alongside the caller's other build options", () => {
+    const defaults = loadClusterBuildOptionsFile(
+      writeDocument({ mockLiqPoolSeed, batchOperatorCount: 5 })
+    )
+    expect(register(defaults).get("batch-operator-count").default).toBe(5)
+    expect(
+      toClusterBuildOptions({ "batch-operator-count": 7 }, defaults)
+    ).toMatchObject({
+      mockLiqPoolSeed,
+      batchOperatorCount: 7
+    })
+    expect(() =>
+      loadClusterBuildOptionsFile(writeDocument({ mockLiqPoolSeed: {} }))
+    ).toThrow()
   })
 
   it("loads scalar leaves at every depth, re-nested", () => {

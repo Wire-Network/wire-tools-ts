@@ -45,7 +45,8 @@ import { toURL } from "@wireio/cluster-tool/utils"
  *
  * The fixture is a TRIMMED copy of `wire-solana/target/idl/liqsol_core.json`
  * (feature/syndication-underwriting 866b9e03) — these nine instructions, the
- * three accounts and the types they reference — because that file is a build
+ * accounts and the types they reference, including the bootstrap PayRateHistory
+ * from wire-solana 19a9a11c — because that file is a build
  * artifact of a sibling repo and is not resolvable from here. Regenerate it
  * from a current wire-solana build when an account list or a read layout
  * changes.
@@ -564,18 +565,26 @@ describe("SolanaLiqSyndicationTool instruction account maps", () => {
   })
 
   describe("reads", () => {
-    /** A context whose connection answers `getAccountInfo` / `getProgramAccounts` from `accounts`. */
+    /** A context whose connection reads the supplied accounts by address. */
     function readContext(
       accounts: Map<string, Buffer>,
       owner: PublicKey = basePdas.liqsolCoreProgram
     ): Parameters<typeof SolanaLiqSyndicationTool.readGlobalConfig>[0] {
+      const read = (address: PublicKey) =>
+        accounts.has(address.toBase58())
+          ? {
+              data: accounts.get(address.toBase58()),
+              owner,
+              lamports: 1,
+              executable: false
+            }
+          : null
       return {
         solana: {
           connection: {
-            getAccountInfo: async (address: PublicKey) =>
-              accounts.has(address.toBase58())
-                ? { data: accounts.get(address.toBase58()), owner, lamports: 1, executable: false }
-                : null,
+            getAccountInfo: async (address: PublicKey) => read(address),
+            getMultipleAccountsInfo: async (addresses: PublicKey[]) =>
+              addresses.map(read),
             getProgramAccounts: async () =>
               [...accounts.entries()].map(([address, data]) => ({
                 pubkey: new PublicKey(address),
@@ -584,8 +593,48 @@ describe("SolanaLiqSyndicationTool instruction account maps", () => {
           }
         },
         config: { solanaPath }
-      } as unknown as Parameters<typeof SolanaLiqSyndicationTool.readGlobalConfig>[0]
+      } as unknown as Parameters<
+        typeof SolanaLiqSyndicationTool.readGlobalConfig
+      >[0]
     }
+
+    it("reads the bootstrap pay rate, multiplier and deposit minimum from one pair of accounts", async () => {
+      const config = await program.coder.accounts.encode(
+          SolanaLiqSyndicationTool.GlobalConfigAccountName,
+          zeroedAccount("GlobalConfig", {
+            minUserDeposit: new anchor.BN(500_000_000),
+            depositFeeMultiplier: 3
+          })
+        ),
+        history = (last: number) =>
+          program.coder.accounts.encode("payRateHistory", {
+            currentIndex: 0,
+            totalEntriesAdded: new anchor.BN(0),
+            entries: [191_780_821, last].map(value => ({
+              timestamp: new anchor.BN(0),
+              scaledRate: new anchor.BN(value)
+            })),
+            maxEntries: 2,
+            bump: 255
+          }),
+        accounts = new Map<string, Buffer>(),
+        read = (amount = 500_000_000n) =>
+          SolanaLiqSyndicationTool.readBootstrapDepositRate(
+            readContext(accounts),
+            amount
+          )
+      await expect(read()).rejects.toThrow(/globalConfig/)
+      accounts.set(basePdas.globalConfig.toBase58(), config)
+      await expect(read()).rejects.toThrow(/payRateHistory/)
+      accounts.set(
+        basePdas.payRateHistory.toBase58(),
+        await history(191_780_821)
+      )
+      await expect(read()).resolves.toBe(575_342_463n)
+      await expect(read(499_999_999n)).rejects.toThrow(/deposit minimum/)
+      accounts.set(basePdas.payRateHistory.toBase58(), await history(1))
+      await expect(read()).rejects.toThrow(/uniform bootstrap/)
+    })
 
     it("readGlobalConfig decodes the panic account and the maximum", async () => {
       const panic = Keypair.generate().publicKey,

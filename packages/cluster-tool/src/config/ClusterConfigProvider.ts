@@ -18,6 +18,7 @@ import {
   KMSCustodiedKeyTypes,
   mapOutpostChains,
   MaximumUint32,
+  MockLiqPoolSeedConfigSchema,
   OutpostChainCodename,
   OutpostChainCodenames,
   SignatureProviderKeyPolicy,
@@ -573,6 +574,52 @@ export namespace ClusterConfigProvider {
   }
 
   /**
+   * Validate and snapshot an explicit seed before any filesystem or port changes.
+   *
+   * @param options - Build options after applying any automatic local underwriting.
+   * @returns The validated quantities, absent for the standard fixture.
+   */
+  export function assertMockLiqPoolSeed(
+    options: ClusterBuildOptions
+  ): ClusterConfig["mockLiqPoolSeed"] {
+    if (options.mockLiqPoolSeed === undefined) return undefined
+    Assert.ok(
+      options.externalOutpostConfig == null,
+      "mockLiqPoolSeed requires local outposts"
+    )
+    Assert.ok(
+      options.enableMockLiqPools === true,
+      "mockLiqPoolSeed requires enableMockLiqPools"
+    )
+    Assert.ok(
+      options.ethereumBootstrapJsonFile == null &&
+        options.solanaBootstrapJsonFile == null &&
+        options.lcoImport == null,
+      "mockLiqPoolSeed cannot be combined with a launch-data import"
+    )
+    return MockLiqPoolSeedConfigSchema.parse(options.mockLiqPoolSeed)
+  }
+
+  /**
+   * Resolve the funding inputs before binding ports or replacing a local cluster.
+   *
+   * @param options - Effective options including the caller's underwriting policy.
+   * @returns The roster, funded subset and mock switches used in the custody plan.
+   */
+  export function resolveMockFunding(options: ClusterBuildOptions) {
+    const batchOperatorCount = assertBatchOperatorSchedule(options)
+    return {
+      batchOperatorCount,
+      enableMockLiqPools: options.enableMockLiqPools ?? false,
+      enableMockSyndicationImport: options.enableMockSyndicationImport ?? false,
+      batchOperatorUnderwriting: resolveBatchOperatorUnderwriting(
+        options,
+        batchOperatorCount
+      )
+    } satisfies Partial<ClusterConfig>
+  }
+
+  /**
    * Resolve defaults → validate → return a ready config (the only forward
    * construction path; reload uses {@link ClusterConfigProvider.load}).
    *
@@ -586,6 +633,7 @@ export namespace ClusterConfigProvider {
     // query-engine settings are arithmetic over the options, and rejecting here
     // means an illegal topology never claims a cluster's worth of ports (nor
     // holds the host-global bind lock) on its way to failing.
+    const mockLiqPoolSeed = assertMockLiqPoolSeed(options)
     assertExternalOutpostMockData(options)
     const awsClusterNodeConfig = resolveAWSClusterNodeConfig(
         options.awsClusterNodeConfig
@@ -605,7 +653,7 @@ export namespace ClusterConfigProvider {
         signatureProvider
       ),
       lcoImport = resolveLcoImport(options),
-      batchOperatorCount = assertBatchOperatorSchedule(options),
+      funding = resolveMockFunding(options),
       apiCount = assertApiCount(options),
       economicStartTime = resolveEconomicStartTime(options),
       syndicationChallengeWindowSec = assertSyndicationChallengeWindowSec(options),
@@ -634,7 +682,7 @@ export namespace ClusterConfigProvider {
       walletPath: Path.join(clusterPath, WalletSubpath),
       producerCount: options.producerCount ?? DefaultProducerCount,
       nodeCount: options.nodeCount ?? DefaultNodeCount,
-      batchOperatorCount,
+      ...funding,
       underwriterCount: options.underwriterCount ?? DefaultUnderwriterCount,
       apiCount,
       epochDurationSec,
@@ -681,12 +729,7 @@ export namespace ClusterConfigProvider {
       judgePublicKey,
       panicPublicKey,
       debuggingServerEnabled: true,
-      enableMockLiqPools: options.enableMockLiqPools ?? false,
-      enableMockSyndicationImport: options.enableMockSyndicationImport ?? false,
-      batchOperatorUnderwriting: resolveBatchOperatorUnderwriting(
-        options,
-        batchOperatorCount
-      ),
+      ...(mockLiqPoolSeed == null ? {} : { mockLiqPoolSeed }),
       lcoImport,
       // `resolve` is the CREATE path, so the tree it describes is always local;
       // `create-external-config`'s Rebind re-stamps its merged config `external`.
