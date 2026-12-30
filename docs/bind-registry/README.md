@@ -108,6 +108,12 @@ Writers and readers use the same OS observation for the owner's PID.
   timeout. Read the state as the first field. Take the basename of the remaining
   text, keeping spaces in the path. A state starting with `Z` indicates a zombie.
   The Python framework can report its executable as `Python`.
+  A fully parenthesized command such as `(node)` is a fallback, so treat it as unknown.
+  Share one two-second monotonic deadline across all owner queries in a scan.
+  Skip the reader's PID and empty recorded names. Limit each query to the time
+  remaining and stop querying when it runs out. Continue validating files and
+  excluding every live owner's ports when its identity is unknown. This keeps
+  slow lookups below the lock refresh interval in section 3.
 
 Use an empty identity for a zombie, failed lookup or unreadable response.
 

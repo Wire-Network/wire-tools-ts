@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals"
-import { spawn, spawnSync } from "node:child_process"
+import ChildProcess, { spawn, spawnSync } from "node:child_process"
 import Crypto from "node:crypto"
 import Fs from "node:fs"
 import Os from "node:os"
@@ -1750,6 +1750,64 @@ describe("BindConfigProvider", () => {
       ).toEqual([])
     })
 
+    it("keeps a Darwin fallback until a different executable is confirmed", () => {
+      const port = BindConfigProvider.DefaultAnvil,
+        file = seedRegistration(registrant.pid, configClaiming(port), "node")
+      jest.spyOn(Os, "platform").mockReturnValue("darwin")
+      jest
+        .spyOn(ChildProcess, "execFileSync")
+        .mockReturnValueOnce("S    (node)")
+        .mockReturnValueOnce("S    /bin/other")
+      expect(BindConfigProvider.readRegistryPortExclusions().has(port)).toBe(
+        true
+      )
+      expect(Fs.existsSync(file)).toBe(true)
+      expect(BindConfigProvider.readRegistryPortExclusions().has(port)).toBe(
+        false
+      )
+      expect(Fs.existsSync(file)).toBe(false)
+    })
+
+    it("shares one Darwin timeout across the scan and keeps every slow owner's ports", () => {
+      let elapsedMs = 0
+      const registrations = Array.from({ length: 16 }, (_, index) => {
+        const port = BindConfigProvider.DefaultAnvil + index * 10,
+          file = seedRegistration(
+            process.pid + index + 1,
+            configClaiming(port),
+            "node"
+          )
+        return { file, port }
+      })
+      jest.spyOn(process, "kill").mockReturnValue(true)
+      jest.spyOn(Os, "platform").mockReturnValue("darwin")
+      jest.spyOn(performance, "now").mockImplementation(() => elapsedMs)
+      const query = jest
+        .spyOn(ChildProcess, "execFileSync")
+        .mockImplementation(() => {
+          elapsedMs += 1_500
+          throw new Error("slow ps")
+        })
+      const exclusions = BindConfigProvider.readRegistryPortExclusions()
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(query).toHaveBeenNthCalledWith(
+        1,
+        "/bin/ps",
+        expect.any(Array),
+        expect.objectContaining({ timeout: 2_000 })
+      )
+      expect(query).toHaveBeenNthCalledWith(
+        2,
+        "/bin/ps",
+        expect.any(Array),
+        expect.objectContaining({ timeout: 500 })
+      )
+      registrations.forEach(({ file, port }) => {
+        expect(exclusions.has(port)).toBe(true)
+        expect(Fs.existsSync(file)).toBe(true)
+      })
+    })
+
     it("reaps a LIVE pid's registration whose recorded executable is not what the pid runs", () => {
       const file = seedRegistration(
         registrant.pid,
@@ -2019,12 +2077,15 @@ describe("BindConfigProvider", () => {
     })
 
     it("keeps a LIVE pid's registration whose recorded executable is empty, honoring its ports", () => {
+      jest.spyOn(Os, "platform").mockReturnValue("darwin")
+      const query = jest.spyOn(ChildProcess, "execFileSync")
       const file = seedRegistration(
         registrant.pid,
         configClaiming(BindConfigProvider.DefaultAnvil - 3),
         ""
       )
       const exclusions = BindConfigProvider.readRegistryPortExclusions()
+      expect(query).not.toHaveBeenCalled()
       expect(exclusions.has(BindConfigProvider.DefaultAnvil)).toBe(true)
       expect(Fs.existsSync(file)).toBe(true)
     })

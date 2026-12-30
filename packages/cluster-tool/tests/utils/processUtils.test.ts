@@ -11,6 +11,8 @@ describe("Darwin process identity", () => {
   it.each([
     ["S+   /a path with spaces/solana-test-validator", "solana-test-validator"],
     ["Z    anvil", ""],
+    ["S    (node)", ""],
+    ["S    /a path/(node)", "(node)"],
     ["", ""],
     ["incomplete", ""]
   ])("reads only a live executable from %j", (row, executable) => {

@@ -38,7 +38,11 @@ import {
   Localhost
 } from "../utils/netUtils.js"
 import { mkdirs, withFileLock } from "../utils/fsUtils.js"
-import { isPidAlive, processCommandBasename } from "../utils/processUtils.js"
+import {
+  isPidAlive,
+  processCommandBasename,
+  ProcessQueryTimeoutMs
+} from "../utils/processUtils.js"
 import { readAutomaticPortRanges } from "../utils/portRangeUtils.js"
 
 const log = getLogger(__filename)
@@ -711,7 +715,9 @@ export namespace BindConfigProvider {
    * @returns The union of the reserved band and every live registration's ports.
    */
   export function readRegistryPortExclusions(): Set<number> {
-    const dir = registryPath()
+    // Synchronous Darwin queries block the lock heartbeat. Bound the entire scan.
+    const deadlineMs = performance.now() + ProcessQueryTimeoutMs,
+      dir = registryPath()
     mkdirs(dir)
     const exclusions = new Set<number>(
         range(ReservedAgavePortBand.first, ReservedAgavePortBand.last + 1)
@@ -769,13 +775,10 @@ export namespace BindConfigProvider {
             // A reader never reaps its own registration: its pid cannot have
             // been recycled while it runs.
             const observed =
-              pid === process.pid ? "" : processCommandBasename(pid)
-            if (
-              pid !== process.pid &&
-              observed !== "" &&
-              registration.executable !== "" &&
-              observed !== registration.executable
-            ) {
+              pid === process.pid || !registration.executable
+                ? ""
+                : processCommandBasename(pid, deadlineMs)
+            if (observed && observed !== registration.executable) {
               reapRegistration(
                 filePath,
                 `pid recycled to ${observed}, registered by ${registration.executable}`
