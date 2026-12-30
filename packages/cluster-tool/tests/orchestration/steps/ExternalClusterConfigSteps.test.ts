@@ -813,7 +813,8 @@ describe("Steps.externalClusterConfig (create-external-config pipeline)", () => 
   }
 
   beforeEach(() => {
-    root = Fs.mkdtempSync(Path.join(Os.tmpdir(), "external-config-"))
+    // Leave room for data/solana-ledger/admin.rpc in Darwin's socket path.
+    root = Fs.mkdtempSync(Path.join(Os.tmpdir(), "ec-"))
     localDir = Path.join(root, "local")
     externalDir = Path.join(root, "external")
     ethereumPath = Path.join(root, "wire-ethereum")
@@ -1316,15 +1317,16 @@ describe("Steps.externalClusterConfig (create-external-config pipeline)", () => 
     const ledgerDir = Path.join(localDir, "data", "solana-ledger")
     Fs.mkdirSync(ledgerDir, { recursive: true })
     Fs.writeFileSync(Path.join(ledgerDir, "genesis.bin"), "ledger")
-    const kiodSocket = await listenUnixSocket(Path.join(localDir, "kiod.sock")),
-      adminSocket = await listenUnixSocket(Path.join(ledgerDir, "admin.rpc"))
+    const kiodSocket = await listenUnixSocket(Path.join(localDir, "kiod.sock"))
+    let adminSocket: Net.Server
     try {
+      adminSocket = await listenUnixSocket(Path.join(ledgerDir, "admin.rpc"))
       await expect(
         External.runClone(runContext(), null, signal)
       ).resolves.toBeUndefined()
     } finally {
-      kiodSocket.close()
-      adminSocket.close()
+      await kiodSocket[Symbol.asyncDispose]()
+      await adminSocket?.[Symbol.asyncDispose]()
     }
     expect(findFiles(externalDir, "kiod.sock")).toHaveLength(0)
     expect(findFiles(externalDir, "admin.rpc")).toHaveLength(0)

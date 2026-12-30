@@ -16,7 +16,7 @@ const GracefulSignal = ProcessSignalName.SIGINT
 
 /**
  * Process basenames a pidfile may legitimately point at. Sweeps validate a
- * pidfile's pid against this list via `/proc/<pid>/cmdline` before signalling —
+ * pidfile's pid against this list via processCommandBasename before signalling —
  * the recycled-pid guard (a stale pidfile must never kill an unrelated process).
  */
 const ManagedProcessNames = [
@@ -78,9 +78,7 @@ function readOrphanPids(clusterPath: string): number[] {
  * Terminate `pids` with the graceful signal, synchronously poll for their exit
  * for up to `graceMs`, then SIGKILL the survivors. Returns the pids that were
  * force-killed. Only pids passing `isAlive` are touched (default: the
- * recycled-pid guard {@link isManagedPid}, whose zombie semantics — an empty
- * `/proc/<pid>/cmdline` — also make a reaped-but-unwaited child count as
- * exited).
+ * recycled-pid guard {@link isManagedPid}, which treats zombies as exited).
  *
  * Synchronous throughout (blocking `sleep` between polls) so process `exit` /
  * signal handlers — where queued async work never resumes — get the SAME

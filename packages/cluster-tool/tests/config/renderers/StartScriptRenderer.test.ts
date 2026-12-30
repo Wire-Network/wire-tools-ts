@@ -450,7 +450,9 @@ describe("StartScriptRenderer", () => {
       // The point of the rename: an installed host needs no configuration.
       const root = Fs.mkdtempSync(Path.join(Os.tmpdir(), "prefix-path-")),
         binDir = nodeopOnPath(root)
-      expect(resolvePrefix({}, binDir)).toBe(Fs.realpathSync(root))
+      expect(Fs.realpathSync(resolvePrefix({}, binDir))).toBe(
+        Fs.realpathSync(root)
+      )
     })
 
     it("falls back to WIRE_BUILD_PATH when nodeop is not on PATH", () => {

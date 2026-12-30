@@ -124,7 +124,8 @@ function injectFilename(source, relativePath) {
  * @returns {import("esbuild").Plugin} the plugin.
  */
 function createFilenamePlugin(options = {}) {
-  const repositoryRoot = options.repositoryRoot ?? RepositoryRoot,
+  // esbuild resolves symlinks, including the /var alias on macOS.
+  const repositoryRoot = Fs.realpathSync(options.repositoryRoot ?? RepositoryRoot),
     packageCache = new Map(),
     rewrite = (file, source, filename) => ({
       contents: injectFilename(source, filename),

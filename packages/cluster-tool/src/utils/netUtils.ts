@@ -274,13 +274,14 @@ export function isUdpPortFree(port: number): Promise<boolean> {
 }
 
 /**
- * Filter `ss`/`netstat`-style socket lines down to those whose LOCAL address
+ * Filter Linux `ss` and Darwin `lsof` rows down to those whose LOCAL address
  * carries one of `ports`. A local address is the 5th whitespace field of the
  * standard `ss -tuapn` row (`Netid State Recv-Q Send-Q Local:Port Peer:Port
  * [process]`); the port is whatever follows the last `:` (covers `0.0.0.0:80`,
- * `[::]:80`, and `127.0.0.1%lo:80` forms). Pure — callers run `ss` themselves.
+ * `[::]:80`, and `127.0.0.1%lo:80` forms). In lsof the local endpoint follows
+ * TCP or UDP and ends before the optional arrow to the remote endpoint.
  *
- * @param output - Raw multi-line `ss -tuapn` output.
+ * @param output - Raw multi-line `ss -tuapn` or `lsof -nP -i` output.
  * @param ports - Local ports to keep.
  * @returns The matching lines, header excluded.
  */
@@ -289,8 +290,10 @@ export function filterSocketLinesByLocalPort(
   ports: ReadonlySet<number>
 ): string[] {
   return output.split("\n").filter(line => {
-    const local = line.trim().split(/\s+/)[4] ?? ""
-    const port = Number.parseInt(local.slice(local.lastIndexOf(":") + 1), 10)
-    return Number.isFinite(port) && ports.has(port)
+    const local =
+        /\s(?:TCP|UDP)\s+(\S+?)(?:->|\s|$)/.exec(line)?.[1] ??
+        line.trim().split(/\s+/)[4],
+      port = /:(\d+)$/.exec(local)?.[1]
+    return port != null && ports.has(Number(port))
   })
 }

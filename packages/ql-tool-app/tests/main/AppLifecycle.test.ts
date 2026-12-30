@@ -1,7 +1,7 @@
 import Path from "node:path"
 
 import type { MenuItemConstructorOptions } from "electron"
-import { QLPaths } from "@wireio/ql-shared/node"
+import { QLPaths, QLPlatform } from "@wireio/ql-shared/node"
 import { getLoggingManager } from "@wireio/shared"
 
 import { AppAction, IPCContract, IPCEventChannel, ThemeSource } from "@wireio/ql-tool-app/common"
@@ -119,12 +119,16 @@ describe("AppLifecycle", () => {
   it("window-all-closed quits except on macOS", () => {
     new AppLifecycle(Fixture.AppPath).start()
     const platform = Object.getOwnPropertyDescriptor(process, "platform")
-    Object.defineProperty(process, "platform", { value: "darwin" })
-    appListener("window-all-closed")()
-    expect(app.quit).not.toHaveBeenCalled()
-    Object.defineProperty(process, "platform", platform)
-    appListener("window-all-closed")()
-    expect(app.quit).toHaveBeenCalled()
+    try {
+      Object.defineProperty(process, "platform", { value: QLPlatform.darwin })
+      appListener("window-all-closed")()
+      expect(app.quit).not.toHaveBeenCalled()
+      Object.defineProperty(process, "platform", { value: QLPlatform.linux })
+      appListener("window-all-closed")()
+      expect(app.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, "platform", platform)
+    }
   })
 
   it("menu actions go to the focused window; appearance actions are handled by main", async () => {

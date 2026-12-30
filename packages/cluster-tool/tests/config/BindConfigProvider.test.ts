@@ -23,6 +23,7 @@ import {
   toURL
 } from "@wireio/cluster-tool/utils"
 import { NetworkInterfaceFixture } from "../fixtures/NetworkInterfaceFixture.js"
+import { ExecutableFixture } from "../fixtures/ExecutableFixture.js"
 
 /**
  * Options the fake `get-port` honors — the subset {@link BindConfigProvider}
@@ -1554,13 +1555,21 @@ describe("BindConfigProvider", () => {
   })
 
   describe("pickPort", () => {
-    it("probes IPv4 using the wildcard rather than enumerating interfaces", async () => {
-      const getPort = await import("get-port")
-      await BindConfigProvider.findAvailable(BindConfigProvider.DefaultKiod)
-      expect(getPort.default).toHaveBeenLastCalledWith(
-        expect.objectContaining({ host: ListenAllAddress })
-      )
-    })
+    it.each(["darwin", "linux"] as const)(
+      "uses the host-specific TCP probe on %s",
+      async platform => {
+        const getPort = await import("get-port"),
+          system = jest.spyOn(Os, "platform").mockReturnValue(platform)
+        try {
+          await BindConfigProvider.findAvailable(BindConfigProvider.DefaultKiod)
+          const [options] = jest.mocked(getPort.default).mock.lastCall
+          if (platform === "darwin") expect(options).not.toHaveProperty("host")
+          else expect(options.host).toBe(ListenAllAddress)
+        } finally {
+          system.mockRestore()
+        }
+      }
+    )
 
     it("rejects a pinned IPv6-only occupied port", async () => {
       const port = BindConfigProvider.DefaultKiod
@@ -1808,7 +1817,7 @@ describe("BindConfigProvider", () => {
     )
 
     it("reaps a dead writer's leftover temp file and keeps a live writer's", () => {
-      const dead = spawnSync("/bin/true"),
+      const dead = spawnSync(ExecutableFixture.Success),
         temporarySuffix = `${BindConfigProvider.RegistryFileSuffix}${BindConfigProvider.RegistryTemporaryFileSuffix}`,
         deadFile = Path.join(
           BindConfigProvider.registryPath(),
@@ -2021,7 +2030,7 @@ describe("BindConfigProvider", () => {
     })
 
     describe("a LIVE python3 owner whose registration cannot be read", () => {
-      /** Interpreter of the owner; its basename is what /proc reports for it. */
+      /** Darwin reports the Python framework binary, Linux the invocation name. */
       const PythonExecutable = "python3"
       /** How long to wait between checks that the owner has exec'd python3. */
       const ExecPollMs = 20
@@ -2030,7 +2039,7 @@ describe("BindConfigProvider", () => {
 
       /**
        * Wait until `pid` runs `executable` — right after spawn the child can
-       * still show the parent's argv in /proc until its exec completes.
+       * still show the parent's executable until its exec completes.
        *
        * @param pid - The owner's pid.
        * @param executable - The basename to wait for.
@@ -2041,7 +2050,13 @@ describe("BindConfigProvider", () => {
         executable: string,
         attemptsLeft = ExecPollAttempts
       ): Promise<void> {
-        if (processCommandBasename(pid) === executable) return
+        const observed = processCommandBasename(pid)
+        if (
+          Os.platform() === "darwin"
+            ? /^python(?:3(?:\.\d+)?)?$/i.test(observed)
+            : observed === executable
+        )
+          return
         expect(attemptsLeft).toBeGreaterThan(0)
         await sleep(ExecPollMs)
         return awaitExecutable(pid, executable, attemptsLeft - 1)
@@ -2143,7 +2158,7 @@ describe("BindConfigProvider", () => {
     })
 
     it("reaps a DEAD pid's registration instead of honoring it", async () => {
-      const dead = spawnSync("/bin/true")
+      const dead = spawnSync(ExecutableFixture.Success)
       expect(dead.pid).toBeGreaterThan(0)
       const file = seedRegistration(
         dead.pid,

@@ -1,10 +1,10 @@
 import Net from "node:net"
 import { Deferred } from "@wireio/shared"
 import { BindConfigProvider } from "@wireio/cluster-tool/config"
-import { isIpv6PortFree, Localhost } from "@wireio/cluster-tool/utils"
+import { isIpv6PortFree, Localhost, LocalhostV6 } from "@wireio/cluster-tool/utils"
 
-describe("BindConfigProvider wildcard probes", () => {
-  it.each([Localhost, "::1"])(
+describe("BindConfigProvider local socket probes", () => {
+  it.each([Localhost, LocalhostV6])(
     "redraws an RPC/WebSocket pair when the companion is bound on %s",
     async host => {
       const rpc = await BindConfigProvider.findAvailableSolanaRpc(),
@@ -40,7 +40,7 @@ describe("BindConfigProvider wildcard probes", () => {
     }
   )
 
-  it.each([Localhost, "::1"])(
+  it.each([Localhost, LocalhostV6])(
     "rejects an occupied port on %s and accepts it after release",
     async host => {
       const port = await BindConfigProvider.findAvailable(
@@ -71,6 +71,27 @@ describe("BindConfigProvider wildcard probes", () => {
       }
       await BindConfigProvider.clearPortLocks()
       expect(await BindConfigProvider.isPortAvailable(port)).toBe(true)
+    }
+  )
+
+  it.each([Localhost, LocalhostV6])(
+    "rejects a pinned range with a listener on %s", async host => {
+      const dynamicRange = await BindConfigProvider.findAvailableRange(),
+        holder = Net.createServer()
+      try {
+        await Deferred.useCallback<void>(deferred => {
+          holder.once("error", error => deferred.reject(error))
+          holder.listen({ port: dynamicRange.last, host, ipv6Only: true }, () =>
+            deferred.resolve()
+          )
+        }).promise
+        await BindConfigProvider.clearPortLocks()
+        await expect(
+          BindConfigProvider.resolve({ solana: { ports: { dynamicRange } } }, {})
+        ).rejects.toThrow(/port range .* is pinned but unavailable/)
+      } finally {
+        await holder[Symbol.asyncDispose]()
+      }
     }
   )
 

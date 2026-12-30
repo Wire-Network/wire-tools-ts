@@ -32,6 +32,7 @@ import {
   fixtureProducerTopology,
   PersistedFixture
 } from "../../config/clusterConfigFixture.js"
+import { ExecutableFixture } from "../../fixtures/ExecutableFixture.js"
 
 /** The chainbase map-mode flag, exactly as `buildArgs` emits it. */
 const DatabaseMapModeFlag = "--database-map-mode"
@@ -74,7 +75,10 @@ describe("NodeopProcess", () => {
     cluster = fixtureConfig({
       clusterPath: dir,
       dataPath: Path.join(dir, "data"),
-      executables: { ...PersistedFixture.executables, nodeop: "/bin/true" },
+      executables: {
+        ...PersistedFixture.executables,
+        nodeop: ExecutableFixture.Success
+      },
       bind: {
         ...PersistedFixture.bind,
         nodeop: { ...PersistedFixture.bind.nodeop, address: "0.0.0.0" }
@@ -140,7 +144,10 @@ describe("NodeopProcess", () => {
     const missing = fixtureConfig({
       clusterPath: "/nope",
       dataPath: Path.join(dir, "data"),
-      executables: { ...PersistedFixture.executables, nodeop: "/bin/true" },
+      executables: {
+        ...PersistedFixture.executables,
+        nodeop: ExecutableFixture.Success
+      },
       bind: {
         ...PersistedFixture.bind,
         nodeop: { ...PersistedFixture.bind.nodeop, address: "0.0.0.0" }
@@ -203,7 +210,7 @@ describe("NodeopProcess", () => {
       node: node("producer", NodeRole.producer, ["sysio"], ["127.0.0.1:9877"]),
       operators: [producerOperator("sysio")]
     })
-    expect(nodeop.exe).toBe("/bin/true")
+    expect(nodeop.exe).toBe(ExecutableFixture.Success)
     expect(nodeop.args).toEqual(
       expect.arrayContaining([
         "--plugin",
@@ -353,7 +360,10 @@ describe("NodeopProcess", () => {
       return fixtureConfig({
         clusterPath: dir,
         dataPath: Path.join(dir, "data"),
-        executables: { ...PersistedFixture.executables, nodeop: "/bin/true" },
+        executables: {
+          ...PersistedFixture.executables,
+          nodeop: ExecutableFixture.Success
+        },
         signatureProvider: {
           type: SignatureProviderType.SSM,
           ssm: {
@@ -574,7 +584,10 @@ describe("NodeopProcess", () => {
       const kiodCluster = fixtureConfig({
         clusterPath: dir,
         dataPath: Path.join(dir, "data"),
-        executables: { ...PersistedFixture.executables, nodeop: "/bin/true" },
+        executables: {
+          ...PersistedFixture.executables,
+          nodeop: ExecutableFixture.Success
+        },
         signatureProvider: {
           type: SignatureProviderType.KIOD,
           ssm: null,
@@ -882,7 +895,7 @@ describe("NodeopProcess", () => {
     /**
      * The argv for `role` over a cluster of `deploymentKind`, built through the
      * PURE builder with the `--trace-no-abis` capability forced ON: the real
-     * probe shells `<nodeop> --help` (here `/bin/true`, which prints nothing),
+     * probe shells `<nodeop> --help` (here `true`, which prints nothing),
      * so a live probe would hide the flag for an unrelated reason.
      */
     function gatedArgsFor(
@@ -892,7 +905,10 @@ describe("NodeopProcess", () => {
       const clusterOfKind = fixtureConfig({
           clusterPath: dir,
           dataPath: Path.join(dir, "data"),
-          executables: { ...PersistedFixture.executables, nodeop: "/bin/true" },
+          executables: {
+            ...PersistedFixture.executables,
+            nodeop: ExecutableFixture.Success
+          },
           deploymentKind
         }),
         planned = new NodeConfig(
@@ -1222,7 +1238,10 @@ describe("NodeopProcess", () => {
       const oversized = fixtureConfig({
           clusterPath: dir,
           dataPath: Path.join(dir, "data"),
-          executables: { ...PersistedFixture.executables, nodeop: "/bin/true" },
+          executables: {
+            ...PersistedFixture.executables,
+            nodeop: ExecutableFixture.Success
+          },
           chainStateDbSizeMb: 2_048
         }),
         nodeop = await NodeopProcess.create(manager, {
@@ -1354,7 +1373,7 @@ describe("NodeopProcess", () => {
         [
           "#!/bin/bash",
           'for arg in "$@"; do',
-          '  if [[ "$arg" == "--hard-replay-blockchain" ]]; then exec /bin/sleep 300; fi',
+          `  if [[ "$arg" == "--hard-replay-blockchain" ]]; then exec "${ExecutableFixture.Sleep}" 300; fi`,
           "done",
           `echo '${DirtyLine}' >&2`,
           "exit 2"
@@ -1439,7 +1458,7 @@ describe("NodeopProcess", () => {
     })
 
     it("startWithRecovery rethrows a non-dirty failure without retrying or touching the fsi", async () => {
-      // The outer fixture's nodeop is /bin/true: it exits cleanly with no
+      // The outer fixture's nodeop is true: it exits cleanly with no
       // output — a startup failure that is NOT the dirty-chainbase abort.
       const cleanNode = node("clean-dies", NodeRole.batch_operator)
       const safetyFile = NodeopProcess.finalizerSafetyFile(cleanNode.nodePath)

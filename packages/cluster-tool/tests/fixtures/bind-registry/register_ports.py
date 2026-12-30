@@ -31,6 +31,7 @@ Exit codes:
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -113,7 +114,17 @@ def acquire_lock(directory):
 
 
 def executable_of(pid):
-    """Basename of argv[0] in /proc/<pid>/cmdline, or "" when it is unreadable."""
+    """Same process identity as the Node reader, or empty when unavailable."""
+    if sys.platform == "darwin":
+        try:
+            row = subprocess.check_output(
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "state=", "-o", "comm="],
+                timeout=2, text=True, stderr=subprocess.DEVNULL,
+            )
+            state, command = row.strip().split(maxsplit=1)
+            return "" if state.startswith("Z") else os.path.basename(command)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as cmdline:
             first = cmdline.read().split(b"\0")[0]
