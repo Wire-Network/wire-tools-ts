@@ -13,8 +13,8 @@
   "dependencies": {
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.69",
-    "@wireio/sdk-core": "^1.0.124",
-    "@wireio/shared": "^1.0.124",
+    "@wireio/sdk-core": "^1.0.125",
+    "@wireio/shared": "^1.0.125",
     "ethers": "^6.14.0"
   },
   "devDependencies": {

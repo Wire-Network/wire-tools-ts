@@ -12,7 +12,8 @@ const ProbeTimeoutMs = 3_000
 const Flows = [
   "flow-ethereum-round-trip",
   "flow-batch-relay-restart",
-  "flow-batch-roster-replacement"
+  "flow-batch-roster-replacement",
+  "flow-account-creation-freeze"
 ]
 
 // The real executable must terminate after its report, even when a client or
@@ -22,13 +23,15 @@ const Module = require("node:module")
 const succeeded = process.argv[2] === "1"
 const Scenario = class {}
 Module._load = request => {
+  if (request === "source-map-support/register") return {}
   if (request === "@wireio/cluster-tool") return {FlowCLI: {create: () => ({run: async () => {
     setInterval(() => {}, 60000)
     return {succeeded}
   }})}}
   if (request.endsWith("Scenario.js")) return {
     EthereumHappyScenario: Scenario,
-    BatchRelayRestartScenario: Scenario, BatchRosterReplacementScenario: Scenario
+    BatchRelayRestartScenario: Scenario, BatchRosterReplacementScenario: Scenario,
+    AccountCreationFreezeScenario: Scenario
   }
   throw new Error("Unexpected executable dependency: " + request)
 }

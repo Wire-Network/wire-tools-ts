@@ -31,7 +31,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/explorer-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.69",
-    "@wireio/shared": "^1.0.124",
+    "@wireio/shared": "^1.0.125",
     "lodash": "^4.17.23",
     "source-map-support": "^0.5.21",
     "ts-pattern": "^5.9.0",

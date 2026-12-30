@@ -14,7 +14,7 @@
     "@wireio/cluster-tool": "workspace:*",
     "@wireio/debugging-shared": "workspace:*",
     "@wireio/opp-typescript-models": "^1.0.69",
-    "@wireio/sdk-core": "^1.0.124"
+    "@wireio/sdk-core": "^1.0.125"
   },
   "devDependencies": {
     "@types/node": "25.5.0"
