@@ -22,6 +22,75 @@ describe("local LIQ pool seed document", () => {
     ).toEqual(document)
   })
 
+  it("checks frozen depth and cross-pool agreement without floating point", () => {
+    const hubPricing = {
+        observedAt: "2026-12-30T14:23:53Z",
+        nativeUsd: { ETHEREUM: "1000", SOLANA: "50" },
+        assumedNativePerLiq: "1"
+      },
+      pools = [
+        {
+          ...ethereum,
+          initialChainAmount: "10000000000",
+          initialWireAmount: "10000000000"
+        },
+        {
+          ...solana,
+          initialChainAmount: "200000000000",
+          initialWireAmount: "10001000000"
+        }
+      ],
+      seed = { ...document, hubPricing, pools }
+    expect(codec.check(seed)).toBe(true)
+    expect(
+      codec.check({
+        ...seed,
+        pools: [pools[0], { ...pools[1], initialWireAmount: "10001000001" }]
+      })
+    ).toBe(false)
+    expect(
+      codec.check({
+        ...seed,
+        pools: [{ ...pools[0], initialChainAmount: "9999999999" }, pools[1]]
+      })
+    ).toBe(false)
+    expect(
+      codec.check({
+        ...seed,
+        pools: [{ ...pools[0], initialChainAmount: "x" }, pools[1]]
+      })
+    ).toBe(false)
+    expect(
+      codec.check({
+        ...seed,
+        hubPricing: { ...hubPricing, observedAt: "today" }
+      })
+    ).toBe(false)
+    expect(
+      codec.check({
+        ...seed,
+        hubPricing: { ...hubPricing, assumedNativePerLiq: "2" }
+      })
+    ).toBe(false)
+    expect(
+      codec.check({
+        ...seed,
+        hubPricing: { ...hubPricing, nativeUsd: { SOLANA: "50" } }
+      })
+    ).toBe(false)
+    ;["0", "1e2", ".1", "1.0000000000000000001", 1].forEach(price => {
+      expect(
+        codec.check({
+          ...seed,
+          hubPricing: {
+            ...hubPricing,
+            nativeUsd: { ETHEREUM: price, SOLANA: "50" }
+          }
+        })
+      ).toBe(false)
+    })
+  })
+
   it.each([
     "0",
     "-1",

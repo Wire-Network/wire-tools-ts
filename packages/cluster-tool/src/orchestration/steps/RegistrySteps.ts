@@ -10,6 +10,8 @@ import type {
   OutpostEpochDurations
 } from "@wireio/cluster-tool-shared"
 import {
+  Asset,
+  contracts,
   KeyType,
   PrivateKey,
   PublicKey,
@@ -17,7 +19,10 @@ import {
   SysioContracts
 } from "@wireio/sdk-core"
 import { KeyGenerator } from "../../clients/wire/KeyGenerator.js"
-import type { WireClient } from "../../clients/wire/WireClient.js"
+import { WireClient } from "../../clients/wire/WireClient.js"
+import { StepExtraRecorder } from "../../report/tools/StepExtraRecorder.js"
+import { formatWireAsset } from "../../tools/wire/WireUserTool.js"
+import { assetUnits, isCode } from "../../utils/index.js"
 import { keyPairFromPrivate, solanaKeypair } from "../../utils/keyPairUtils.js"
 import type { StepInput } from "../StepRunner.js"
 import {
@@ -736,6 +741,153 @@ export namespace RegistrySteps {
         initial_chain_amount: pool.initialChainAmount,
         initial_wire_amount: pool.initialWireAmount
       }
+    })
+  }
+
+  /**
+   * Verify each epoch-zero registration before any flow trades, then use SDK Core's
+   * yield-aware valuation with the fixture's explicit one-to-one native conversion.
+   *
+   * @param ctx - Local bootstrap context with the persisted pricing reference.
+   * @param registrations - The exact action data used to initialize the pairs.
+   * @param signal - Stops verification before the next pair.
+   */
+  export async function verifyHubPoolPricing(
+    ctx: ClusterBuildContext,
+    registrations: readonly SysioContracts.SysioLiqRegliqpoolAction[],
+    signal: AbortSignal
+  ): Promise<void> {
+    const seed = ctx.config.mockLiqPoolSeed,
+      swap = SysioContractAccount[SysioContractName.swap],
+      liq = SysioContractAccount[SysioContractName.liq]
+    Assert.ok(seed?.hubPricing, "Missing Hub pool pricing fixture")
+    const { hubPricing } = seed
+    await eachSeries(registrations, async registration => {
+      signal.throwIfAborted()
+      const { token_code: token, pair_symbol: symbol } = registration,
+        chain = seed.pools.find(
+          row => row.chainCode === registration.chain_code
+        )?.chainCode,
+        pair = Constants.liqPoolPairCode(token),
+        shadow = await WireSyndicationTool.readShadowStat(ctx, token),
+        { rows, more } = await ctx.wire
+          .getSysioContract(SysioContractName.swap)
+          .tables.stat.query(
+            WireClient.symbolCodeKeyRange(
+              WireSyndicationTool.SymbolKeyField,
+              pair
+            )
+          )
+      Assert.ok(
+        chain != null &&
+          shadow.pair_symbol === pair &&
+          isCode(shadow.token_code, token) &&
+          isCode(shadow.chain_code, chain),
+        `Missing ${token} registration for ${pair}`
+      )
+      Assert.ok(
+        !more && rows.length === 1,
+        `Expected one complete sysio.swap::stat row for ${pair}`
+      )
+      const [pool] = rows,
+        shadowSymbol = Constants.liqSymbol(token),
+        expected = {
+          contract: liq,
+          quantity: Asset.fromUnits(
+            registration.initial_chain_amount.toString(),
+            shadowSymbol
+          ).toString()
+        }
+      Assert.deepStrictEqual(pool.pool1, expected, `${pair} shadow reserve`)
+      Assert.deepStrictEqual(
+        pool.pool2,
+        {
+          contract: SysioContractAccount[SysioContractName.token],
+          quantity: formatWireAsset(BigInt(registration.initial_wire_amount))
+        },
+        `${pair} WIRE reserve`
+      )
+      Assert.equal(pool.issuer, swap, `${pair} issuer`)
+      Assert.equal(
+        Asset.from(pool.supply).symbol.toString(),
+        symbol,
+        `${pair} supply symbol`
+      )
+      Assert.equal(
+        pool.locked_shares,
+        Asset.fromUnits(
+          registration.locked_shares.toString(),
+          symbol
+        ).toString(),
+        `${pair} locked shares`
+      )
+      Assert.deepStrictEqual(
+        pool.yield_leg,
+        { contract: liq, sym: shadowSymbol },
+        `${pair} yield leg`
+      )
+      Assert.equal(pool.fee, registration.fee, `${pair} fee`)
+      Assert.equal(
+        pool.depth_cap_bps,
+        registration.depth_cap_bps,
+        `${pair} depth cap`
+      )
+      Assert.equal(
+        pool.conversion_horizon_sec,
+        registration.conversion_horizon_sec,
+        `${pair} horizon`
+      )
+      Assert.equal(
+        BigInt(pool.clip_floor),
+        BigInt(registration.clip_floor),
+        `${pair} clip floor`
+      )
+      const account = await WireSyndicationTool.readLiqAccount(
+          ctx,
+          swap,
+          token
+        ),
+        index = await ctx.wire
+          .getSysioContract(SysioContractName.liq)
+          .tables.yieldidx.query(
+            WireClient.symbolCodeKeyRange(
+              WireSyndicationTool.SymbolKeyField,
+              token
+            )
+          )
+      Assert.ok(
+        account?.balance === expected.quantity,
+        `${pair} missing or incorrect swap holding`
+      )
+      Assert.ok(
+        !index.more && index.rows.length <= 1,
+        `${pair} incomplete yield index`
+      )
+      const value = contracts.sysio.swap.getPoolValuation({
+        pool,
+        yield: {
+          account,
+          index: index.rows.length === 0 ? null : index.rows[0]
+        },
+        prices: [
+          {
+            token: { contract: liq, sym: shadowSymbol },
+            usd: hubPricing.nativeUsd[chain]
+          }
+        ]
+      })
+      Assert.equal(
+        assetUnits(value.accruedYield.quantity),
+        0n,
+        `${pair} unexpected yield during bootstrap`
+      )
+      StepExtraRecorder.note("Hub test pool pricing", {
+        version: seed.version,
+        ...hubPricing,
+        registration,
+        impliedWireUsd: value.pool2.priceUsd,
+        shadowValueUsd: value.pool1.valueUsd
+      })
     })
   }
 

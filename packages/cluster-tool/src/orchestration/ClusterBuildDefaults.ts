@@ -1309,16 +1309,23 @@ export namespace ClusterBuildDefaults {
     }
     // Mock shadow-liq yield pools — on for a local `create` (automatic underwriting)
     // or a flow that opts in; refused for external outposts, so a real depot never
-    // mints unbacked shadow. Seeded HERE, pre-EpochBootstrap, because the contract
-    // gates `regliqpool` to the epoch-0 bootstrap window, exactly like `regreserve`.
+    // mints unbacked shadow. Tools initializes the mock pools before EpochBootstrap.
     if (config.enableMockLiqPools && mockLiqPools.length > 0) {
-      Steps.registry.planMockLiqPools<C>(
+      const phase = Steps.registry.planMockLiqPools<C>(
         prerequisites,
         "MockLiqPools",
         `Seed the ${mockLiqPools.length} mock shadow-liq yield pools on sysio.swap`,
         {},
         mockLiqPools
       )
+      if (config.mockLiqPoolSeed?.hubPricing != null) {
+        phase.push(verifyStep<C>(
+          Actor.Sysio,
+          "verify-hub-pool-pricing",
+          "check both registered pairs and report implied WIRE prices from frozen references",
+          (ctx, signal) => Steps.registry.verifyHubPoolPricing(ctx, mockLiqPools, signal)
+        ))
+      }
     }
     // The LIQ kicker, in the order `docs/platform-bootstrap-config.md` gives a
     // deployment: deployed privileged and configured after the emission config

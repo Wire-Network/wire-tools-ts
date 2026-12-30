@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "hubPricing": {
+    "observedAt": "2026-12-30T14:23:53Z",
+    "nativeUsd": {
+      "ETHEREUM": "1591.5731090285228",
+      "SOLANA": "60.686644640417335"
+    },
+    "assumedNativePerLiq": "1"
+  },
+  "pools": [
+    { "chainCode": "ETHEREUM", "initialChainAmount": "25000000000", "initialWireAmount": "66543341600" },
+    { "chainCode": "SOLANA", "initialChainAmount": "655652128429", "initialWireAmount": "66543341600" }
+  ]
+}

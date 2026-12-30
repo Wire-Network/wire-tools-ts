@@ -175,6 +175,34 @@ Supply each chain once. Both legs use positive integer strings in depot atoms
 all imported credits when checking outpost custody. The 5% fee, 500 bps depth
 cap, 30-second horizon and 1,000-atom clip floor stay fixed.
 
+#### Hub pricing fixture
+
+For a fresh local cluster, add
+`--mock-liq-pool-seed-file docs/fixtures/hub-pool-pricing-v1.json` to the
+usual `create` arguments from this checkout's root. Omit the flag for the
+rapid-yield defaults. This only changes initial depot reserves.
+
+The [fixture](../../docs/fixtures/hub-pool-pricing-v1.json) freezes the Nextbox
+reference prices observed on 30 December 2026 at 14:23:53 UTC. It assumes one
+native token per LIQ for display. No price service is queried. The 5% fee and
+yield settings stay at the defaults above.
+
+| Pool | LIQ | WIRE | Frozen USD per native | Implied USD per WIRE |
+|---|---:|---:|---:|---:|
+| LIQETH | 25 | 66.543341600 | 1,591.5731090285228 | 597.946041918 |
+| LIQSOL | 655.652128429 | 66.543341600 | 60.686644640417335 | 597.946041918 |
+
+Only seeds with `hubPricing` have the test guards of at least $10,000 on each
+shadow side and at most one basis point between implied WIRE prices. These
+guards make a repeatable starting point for Hub tests. Neither sets a launch
+price, promises an execution rate or adjusts native exit liquidity.
+
+In the build report, `verify-hub-pool-pricing` checks registration, amounts,
+fees and yield tuning on chain. Each pair's entry includes the fixture inputs
+and SDK Core's yield-adjusted valuation. Check the separate
+`MockShadowBackingEthereum` and `MockShadowBackingSolana` phases for measured
+custody. A fresh snapshot is needed to reproduce the starting prices after trades.
+
 #### Launch-data import
 
 `--ethereum-bootstrap-json-file` and
