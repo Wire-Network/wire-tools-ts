@@ -151,14 +151,20 @@ these options in their scenario defaults instead.
 
 #### Local mock pool amounts
 
-**Sandbox only.** Use this setting to exercise epoch-zero registration and
-backing at different depths. A launch rehearsal uses [frozen exports](#launch-data-import)
-to derive pool quantities from real positions and custody. Tools rejects manual
-amounts with external outposts or a launch-data import.
+**Sandbox only.** Use different amounts to test pool registration and backing
+at different depths. Tools rejects manual amounts with external outposts or a
+[launch-data import](#launch-data-import), which derives quantities from frozen
+exports and price inputs.
 
 For a local `create`, add `mockLiqPoolSeed` to the existing
 `--cluster-build-options-file` JSON. Keep any other options. Omit this member
-for 10 LIQ and 10 WIRE per pair. Flows must enable mock pools in their scenario.
+for 10 LIQ and 10 WIRE per pair.
+
+For flows, set both `enableMockLiqPools: true` and `mockLiqPoolSeed` in the
+scenario’s `defaults`. The flow runner does not load `--cluster-build-options-file`.
+
+This example pairs 3 LIQETH with 13 WIRE and 75 LIQSOL with 11 WIRE.
+The amounts illustrate the units. Choose values for your test.
 
 ```json
 {
@@ -183,14 +189,12 @@ and the actual swap balances. Custody checks include all imported credits.
 **Funding.** Below 0.01 ETH or 0.5 SOL, the backer deposits the native
 minimum, donates only the positive shortfall and keeps excess LIQ. Solana
 adds the deposit fee rounded up to lamports and 1 SOL for rent and transactions.
-Before replacing a cluster, `create` checks the fresh [Agave 4.2.0 faucet](https://github.com/anza-xyz/agave/blob/v4.2.0/validator/src/cli.rs)
-budget of 1,000,000 SOL. It reserves 200 SOL for initialization, 1 for panic,
-100 per operator and up to three 100 SOL deployer transfers in case confirmations
-fail. An additional 1 SOL covers the faucet account and at most 32
-[single-signature transfers](https://github.com/anza-xyz/agave/blob/v4.2.0/faucet/src/faucet.rs)
-at the [standard fee](https://solana.com/docs/core/fees) of 5,000 lamports each.
-These conservative bounds assume the default validator and a uniform initial
-pay rate. Custom faucets, rate limits and later flow funding are outside this check.
+For manual seeds, `create` checks the [default Agave 4.2.0 faucet](https://github.com/anza-xyz/agave/blob/v4.2.0/validator/src/cli.rs#L925-L938)
+before replacing a cluster. The 1,000,000 SOL budget includes initialization,
+operators, deployer retries, backing and transfer fees. If the plan exceeds
+it, reduce `initialChainAmount` in the Solana entry. The [budget check](src/orchestration/ClusterBuildDefaults.ts)
+assumes a fresh validator with a uniform initial pay rate. It excludes custom
+faucets, rate limits and later flow funding.
 
 **Yield tests.** The 5% fee, 500 bps depth cap, 30-second horizon and
 1,000-atom clip floor stay fixed. At 19,999 shadow atoms the cap allows 999
