@@ -398,13 +398,17 @@ describe("Steps.registry — underwriting and syndication configuration", () => 
       )
     })
 
-    it("sets sysio.bond's hold bond to the contract default", () => {
+    it("sets sysio.bond's hold bond and exemption minimum to the contract defaults", () => {
       const [bond] = phase.steps
       expect(bond.input).toEqual({
         kind: "BondContractSteps.SetconfigInput",
-        data: { hold_bps: Steps.registry.BondHoldBps }
+        data: {
+          hold_bps: Steps.registry.BondHoldBps,
+          exempt_min_increments: Steps.registry.BondExemptMinimumIncrements
+        }
       })
       expect(Steps.registry.BondHoldBps).toBe(1000)
+      expect(Steps.registry.BondExemptMinimumIncrements).toBe(100)
     })
 
     it("writes each pair's row from syndicationConfigRegistrations at the given epoch duration", () => {

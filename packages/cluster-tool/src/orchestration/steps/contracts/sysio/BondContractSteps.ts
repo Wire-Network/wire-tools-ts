@@ -37,7 +37,8 @@ export namespace BondContractSteps {
 
   /**
    * `sysio.bond::setconfig` — set the hold bond, in basis points of a request's
-   * covered amount. Signed by the system account.
+   * covered amount, and the bond that exempts an underwriter from subjective
+   * billing, in increments of 0.01 token. Signed by the system account.
    */
   export function planSetconfig<C extends ClusterBuildContext = ClusterBuildContext>(
     actor: Report.Actor,
