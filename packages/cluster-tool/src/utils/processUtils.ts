@@ -1,18 +1,51 @@
+import { execFileSync } from "node:child_process"
+import Os from "node:os"
 import Fs from "node:fs"
 import Path from "node:path"
 import { getValue } from "@wireio/shared"
 
+/** Maximum time for a standalone query or one registry scan across all owners. */
+export const ProcessQueryTimeoutMs = 2_000
+
+/** Read only the process state and executable. Leave comm last to avoid truncation. */
+function processCommandBasenameDarwin(
+  pid: number,
+  deadlineMs: number | null
+): string {
+  const timeout =
+    deadlineMs === null
+      ? ProcessQueryTimeoutMs
+      : Math.floor(deadlineMs - performance.now())
+  // A zero timeout would disable the child process limit.
+  if (timeout <= 0) return ""
+  const row = execFileSync(
+      "/bin/ps",
+      ["-ww", "-p", String(pid), "-o", "state=", "-o", "comm="],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout
+      }
+    ).trim(),
+    fields = /^(\S+)\s+(.+)$/.exec(row)
+  if (!fields || fields[1].startsWith("Z")) return ""
+  // Darwin substitutes a parenthesized short name when it cannot read argv.
+  return /^\(.*\)$/.test(fields[2]) ? "" : Path.basename(fields[2])
+}
+
 /**
- * The first argv token's basename from `/proc/<pid>/cmdline` — `""` when the
- * pid is gone, zombified, or owned by another user (the proc file is then
- * unreadable). The empty-string result is itself a liveness signal: a pid that
- * `kill(pid, 0)` says is alive but whose cmdline is empty is not verifiably
- * running anything.
- *
- * @param pid - Process id to inspect.
- * @returns The executable basename, or `""`.
+ * Executable basename from procfs or Darwin ps. An unavailable identity
+ * cannot authorize a signal or prove that a live registry PID was recycled.
+ * @param pid - Process to inspect.
+ * @param deadlineMs - Shared performance.now() deadline for Darwin process queries.
  */
-export function processCommandBasename(pid: number): string {
+export function processCommandBasename(
+  pid: number,
+  deadlineMs: number | null = null
+): string {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return ""
+  if (Os.platform() === "darwin")
+    return getValue(() => processCommandBasenameDarwin(pid, deadlineMs), "")
   const cmdline = getValue(
     () => Fs.readFileSync(`/proc/${pid}/cmdline`, "utf8"),
     ""

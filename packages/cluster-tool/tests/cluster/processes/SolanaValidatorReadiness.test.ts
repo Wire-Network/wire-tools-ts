@@ -16,6 +16,7 @@ import {
   SolanaValidatorProcess
 } from "@wireio/cluster-tool/cluster/processes"
 import { Localhost } from "@wireio/cluster-tool/utils"
+import { ExecutableFixture } from "../../fixtures/ExecutableFixture.js"
 
 const TestCaseTimeoutMs = 15_000
 
@@ -36,7 +37,7 @@ describe("Solana validator readiness", () => {
   })
   beforeEach(async () => {
     validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/true"
+      binary: ExecutableFixture.Success
     })
     slot = 1
     rejectRpc = false

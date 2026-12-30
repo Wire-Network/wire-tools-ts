@@ -25,6 +25,7 @@ import { fixtureContext } from "../../../config/clusterBuildContextFixture.js"
 import { PersistedFixture } from "../../../config/clusterConfigFixture.js"
 import { fixtureExternalOutposts } from "../../../config/resolveEnvironmentFixture.js"
 import { fixtureOperatorAccount } from "../../../orchestration/outputs/operatorAccountFixture.js"
+import { ExecutableFixture } from "../../../fixtures/ExecutableFixture.js"
 
 /**
  * A fully-keyed OperatorAccount fixture for the given label/type — REAL
@@ -124,7 +125,7 @@ describe("Steps.processes.nodeop", () => {
     return {
       clusterPath: dir,
       dataPath: Path.join(dir, "data"),
-      executables: { ...PersistedFixture.executables, nodeop: "/bin/true" }
+      executables: { ...PersistedFixture.executables, nodeop: ExecutableFixture.Success }
     }
   }
 

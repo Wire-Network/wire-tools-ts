@@ -31,6 +31,7 @@ Exit codes:
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -41,6 +42,7 @@ TEMPORARY_FILE_SUFFIX = ".tmp"
 LOCK_PREFIX = "wire-cluster-ports"
 LOCK_KEY_LENGTH = 16
 LOCK_DIRECTORY_SUFFIX = ".lock.lock"
+PROCESS_QUERY_TIMEOUT_SECONDS = 2
 LOCK_STALE_SECONDS = 30
 LOCK_WAIT_SECONDS = 25
 LOCK_RETRY_SECONDS = 0.1
@@ -112,8 +114,23 @@ def acquire_lock(directory):
         time.sleep(LOCK_RETRY_SECONDS)
 
 
-def executable_of(pid):
-    """Basename of argv[0] in /proc/<pid>/cmdline, or "" when it is unreadable."""
+def executable_of(pid, deadline=None):
+    """Same process identity as the Node reader, or empty when unavailable."""
+    if sys.platform == "darwin":
+        try:
+            timeout = PROCESS_QUERY_TIMEOUT_SECONDS if deadline is None else deadline - time.monotonic()
+            if timeout <= 0:
+                return ""
+            row = subprocess.check_output(
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "state=", "-o", "comm="],
+                timeout=timeout, text=True, stderr=subprocess.DEVNULL,
+            )
+            state, command = row.strip().split(maxsplit=1)
+            if state.startswith("Z") or (command.startswith("(") and command.endswith(")")):
+                return ""
+            return os.path.basename(command)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as cmdline:
             first = cmdline.read().split(b"\0")[0]
@@ -183,6 +200,7 @@ def live_registered_ports(registry, own_pid, own_written):
     under its pid belongs to a dead process that had the same pid: it is skipped
     (never deleted) and the first write replaces it.
     """
+    deadline = time.monotonic() + PROCESS_QUERY_TIMEOUT_SECONDS
     ports = set()
     temporary_suffix = f"{REGISTRY_FILE_SUFFIX}{TEMPORARY_FILE_SUFFIX}"
     for name in os.listdir(registry):
@@ -209,12 +227,12 @@ def live_registered_ports(registry, own_pid, own_written):
         except (OSError, ValueError, KeyError, TypeError) as cause:
             # The owner is alive and may still hold its ports: never delete.
             raise RegistrationUnreadable(path, pid, cause) from cause
-        observed = executable_of(pid)
+        observed = executable_of(pid, deadline) if pid != own_pid and executable else ""
         # Reap only when both basenames are known and differ: an empty recorded
         # one (a writer without procfs) or an empty observed one (a zombie,
         # another user's process, no procfs) keeps the file. A reader never
         # reaps its own registration.
-        if pid != own_pid and observed and executable and observed != executable:
+        if observed and observed != executable:
             remove_quietly(path)
             continue
         ports.update(registered)

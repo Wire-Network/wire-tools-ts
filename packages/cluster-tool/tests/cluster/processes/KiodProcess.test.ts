@@ -6,6 +6,7 @@ import {
   ProcessManager
 } from "@wireio/cluster-tool/cluster/processes"
 import { Localhost } from "@wireio/cluster-tool/utils"
+import { ExecutableFixture } from "../../fixtures/ExecutableFixture.js"
 
 describe("KiodProcess", () => {
   let dir: string
@@ -25,16 +26,16 @@ describe("KiodProcess", () => {
   it("requires a binary and a walletPath", async () => {
     await expect(KiodProcess.create(manager, {})).rejects.toThrow(/binary/)
     await expect(
-      KiodProcess.create(manager, { binary: "/bin/true" })
+      KiodProcess.create(manager, { binary: ExecutableFixture.Success })
     ).rejects.toThrow(/walletPath/)
   })
 
   it("builds the kiod argv, runs out of the wallet dir, dials loopback", async () => {
     const process = await KiodProcess.create(manager, {
-      binary: "/bin/true",
+      binary: ExecutableFixture.Success,
       walletPath: dir
     })
-    expect(process.exe).toBe("/bin/true")
+    expect(process.exe).toBe(ExecutableFixture.Success)
     expect(process.cwd).toBe(dir)
     expect(process.args).toEqual(
       expect.arrayContaining(["--wallet-dir", dir, "--verbose-http-errors"])

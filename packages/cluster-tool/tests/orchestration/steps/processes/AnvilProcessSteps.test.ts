@@ -10,6 +10,7 @@ import { ClusterBuildContext, Steps } from "@wireio/cluster-tool/orchestration"
 import { Report } from "@wireio/cluster-tool/report"
 import { fixtureContext } from "../../../config/clusterBuildContextFixture.js"
 import { PersistedFixture } from "../../../config/clusterConfigFixture.js"
+import { ExecutableFixture } from "../../../fixtures/ExecutableFixture.js"
 
 describe("Steps.processes.anvil", () => {
   it.each(["planStart", "planEnableIntervalMining"] as const)(
@@ -36,7 +37,7 @@ describe("Steps.processes.anvil", () => {
    */
   describe("runStart", () => {
     /** A binary that exists, so `AnvilProcess.create` builds a real process; `start` is spied, so it never runs. */
-    const StandInBinary = "/bin/true"
+    const StandInBinary = ExecutableFixture.Success
     const signal = new AbortController().signal,
       createAnvil = AnvilProcess.create.bind(AnvilProcess)
     let dir: string, anvilPort: number

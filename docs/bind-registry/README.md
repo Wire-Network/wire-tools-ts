@@ -94,15 +94,28 @@ The content is a JSON object with at least these members (readers ignore any oth
 
 | Member | Type | Meaning |
 |---|---|---|
-| `executable` | string | Basename of the owner's executable as a reader observes it: the first NUL-separated field of `/proc/<pid>/cmdline`, reduced to its basename. Empty when `/proc` is not available; readers then skip the recycled-pid comparison. |
+| `executable` | string | Basename of the executable as a reader observes it. Use an empty string when the identity is unavailable. |
 | `ports` | array of integers, each 1–65535, no repeats | Every port the owner holds and has not released. Write integers; a reader also accepts an integral float such as `20500.0` (JavaScript parses it as `20500`), and refuses booleans and fractions. |
 
 [`bind-registration.example.json`](bind-registration.example.json) is a file written by the
 Python test client.
 
-Take `executable` from `/proc/self/cmdline`, not from `sys.executable` or `realpath`. Readers
-compare it with what they read from `/proc/<pid>/cmdline`, which is `argv[0]` as the process was
-started (`python3`, not `/usr/bin/python3.13`).
+Writers and readers use the same OS observation for the owner's PID.
+
+- On Linux, take the basename of the first NUL-separated field of
+  `/proc/<pid>/cmdline`. Preserve the invocation name, such as `python3`.
+- On macOS, run `/bin/ps -ww -p <pid> -o state= -o comm=` with a two-second
+  timeout. Read the state as the first field. Take the basename of the remaining
+  text, keeping spaces in the path. A state starting with `Z` indicates a zombie.
+  The Python framework can report its executable as `Python`.
+  A fully parenthesized command such as `(node)` is a fallback, so treat it as unknown.
+  Share one two-second monotonic deadline across all owner queries in a scan.
+  Skip the reader's PID and empty recorded names. Limit each query to the time
+  remaining and stop querying when it runs out. Continue validating files and
+  excluding every live owner's ports when its identity is unknown. This keeps
+  slow lookups below the lock refresh interval in section 3.
+
+Use an empty identity for a zombie, failed lookup or unreadable response.
 
 **Write it atomically, under the lock:** write the whole document to
 `<registry>/<pid>.bind-config.json.tmp`, then `rename` it over
@@ -134,13 +147,10 @@ Under the lock, for every entry of the registry directory whose name ends in `.b
    `ports` an array of distinct integers in 1–65535), **do not delete it**: the pid is alive and
    may still hold its ports. Fail the whole read loudly, naming the file, the pid and the read or
    validation error, and hand the caller an error rather than a set of ports.
-4. Read `/proc/<pid>/cmdline` and take the basename of its first NUL-separated field. Delete the
-   file only when that basename **and** the recorded `executable` are both non-empty and differ:
-   the pid was reused by another program. When either is empty or unknown, skip the comparison
-   and keep the file. An empty observed basename covers another user's process, a zombie (its
-   `cmdline` reads back empty) and a host without procfs; an empty recorded one is a writer that
-   could not read its own `/proc`. A reader never reaps its own registration: its own pid cannot
-   have been recycled while it runs, so it skips this comparison for its own file.
+4. Check the owner's executable as described in section 4. Delete the file only
+   when the observed basename and the recorded `executable` are both non-empty
+   and differ. Keep the file when either value is unknown. Always skip the
+   comparison for your own PID.
 5. Otherwise add its `ports` to the exclusion set. **This includes your own file** once you have
    written it: Node relies on it, because the in-process port locks that keep one resolve's ports
    from the next expire, and the registration is what keeps them out after that.
@@ -196,8 +206,11 @@ bindings, and the local ports in complete `--bind-config` files reject them too.
 The policy applies to Node tooling. Registry readers continue to honor every
 port in other clients' valid live registrations.
 
-Before writing a port into its file, a client should check that the port binds: TCP on the IPv4
-and IPv6 wildcards, and UDP as well for a port a UDP socket will use. That is what Node does.
+Before registering a port, check TCP on both IPv4 and IPv6 wildcards. Check UDP
+as well when a UDP socket will use the port. On macOS a wildcard TCP bind can
+succeed while a listener holds a specific interface. Tools therefore lets
+`get-port` probe each local interface on macOS for single ports, RPC pairs
+and ranges, including pins.
 Ports a client chose in one session must also be distinct from each other.
 
 ## 7. Summary for a client
@@ -226,8 +239,7 @@ fixture's contract:
 - **The spawned process is the owner.** The process the suite spawns must itself take the lock
   and write the registration: the file is named after its pid, and the suite checks that pid.
   Never fork a child to do the work; a wrapper script must `exec` the real client.
-- **`executable`** is the basename of that process's argv[0] as `/proc/<pid>/cmdline` reports it.
-  A shebang script is fine: `#!/usr/bin/env python3` leaves `python3` as argv[0].
+- **`executable`** must match the owner's OS-specific identity from section 4.
 - **The registration's `ports`** are exactly the requested ports, in the order given on the
   command line.
 

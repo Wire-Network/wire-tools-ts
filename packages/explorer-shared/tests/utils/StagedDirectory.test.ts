@@ -13,7 +13,7 @@ describe("StagedDirectory", () => {
   let rootPath: string, path: string
 
   beforeEach(() => {
-    rootPath = Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-staged-"))
+    rootPath = Fs.realpathSync(Fs.mkdtempSync(Path.join(Os.tmpdir(), "wex-staged-")))
     path = Path.join(rootPath, "out")
   })
 

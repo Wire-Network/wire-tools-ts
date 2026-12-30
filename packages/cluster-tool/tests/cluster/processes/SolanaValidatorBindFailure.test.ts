@@ -9,6 +9,7 @@ import {
   SolanaValidatorProcess
 } from "@wireio/cluster-tool/cluster/processes"
 import { BindConfigProvider } from "@wireio/cluster-tool/config"
+import { ExecutableFixture } from "../../fixtures/ExecutableFixture.js"
 
 describe("Solana validator bind failure diagnostics", () => {
   let clusterPath: string,
@@ -30,7 +31,7 @@ describe("Solana validator bind failure diagnostics", () => {
       { producerCount: 0, batchOperatorCount: 0 }
     )
     validator = await SolanaValidatorProcess.create(manager, {
-      binary: "/bin/false",
+      binary: ExecutableFixture.Failure,
       ledgerPath,
       rpcPort: bind.solana.ports.http,
       faucetPort: bind.solana.ports.faucet,
@@ -80,8 +81,8 @@ describe("Solana validator bind failure diagnostics", () => {
     )
     expect(snapshot).toHaveBeenCalledTimes(2)
     expect(snapshot).toHaveBeenCalledWith(
-      "ss",
-      ["-tuapn"],
+      Os.platform() === "darwin" ? "/usr/sbin/lsof" : "ss",
+      Os.platform() === "darwin" ? ["-nP", "-i"] : ["-tuapn"],
       expect.objectContaining({
         timeout: SolanaValidatorProcess.SocketSnapshotTimeoutMs
       })

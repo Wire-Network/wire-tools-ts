@@ -7,13 +7,15 @@ import {
   type ChildProcessWithoutNullStreams
 } from "node:child_process"
 import { PassThrough, Readable } from "node:stream"
+import { processCommandBasename } from "@wireio/cluster-tool/utils"
 import { ProcessSignalName } from "@wireio/cluster-tool-shared"
-import { Deferred, guard } from "@wireio/shared"
+import { Deferred } from "@wireio/shared"
 import {
   ManagedProcess,
   ProcessManager,
   terminatePidsSync
 } from "@wireio/cluster-tool/cluster/processes"
+import { ExecutableFixture } from "../../fixtures/ExecutableFixture.js"
 
 /** Loaded-host ceiling for a local bash readiness / close event; never a fixed delay. */
 const StragglerEventTimeoutMs = 20_000
@@ -132,7 +134,7 @@ class FakeProcess extends ManagedProcess {
   constructor(
     manager: ProcessManager,
     label: string,
-    private readonly exePath = "/bin/true",
+    private readonly exePath = ExecutableFixture.Success,
     private readonly argv: string[] = [],
     private readonly ready = true,
     private readonly verifyBudgetMs = FakeProcess.VerifyTimeoutMs
@@ -193,32 +195,16 @@ describe("ProcessManager + ManagedProcess", () => {
     }
   }
 
-  /**
-   * The pid's live command basename — "" once exited. A killed child of THIS
-   * jest process lingers as a zombie (kill(pid, 0) still succeeds) but its
-   * `/proc/<pid>/cmdline` empties, which is exactly the sweep's own liveness
-   * semantics.
-   */
-  function commandBasename(pid: number): string {
-    try {
-      const cmdline = Fs.readFileSync(`/proc/${pid}/cmdline`, "utf8")
-      return Path.basename(cmdline.split("\0")[0] ?? "")
-    } catch {
-      return ""
-    }
-  }
-
   beforeAll(async () => {
     dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), "procmgr-"))
     // Seed orphan pidfiles BEFORE the first push — the lazy one-time sweep
     // must kill managed-basename pids from THIS cluster's pidfiles and prune
     // stale/unmanaged ones, and must NEVER touch anything else on the host.
     const fakeAnvil = Path.join(dir, "anvil")
-    Fs.copyFileSync("/usr/bin/sleep", fakeAnvil)
-    const { spawn } = await import("node:child_process")
+    Fs.copyFileSync(ExecutableFixture.Sleep, fakeAnvil)
     orphanChild = spawn(fakeAnvil, ["300"], { stdio: "ignore", detached: true })
-    orphanChild.unref()
     orphanPid = orphanChild.pid
+    expect(processCommandBasename(orphanPid)).toBe("anvil")
     const anvilDirectory = Path.join(dir, "data", "anvil")
     Fs.mkdirSync(anvilDirectory, { recursive: true })
     orphanPidFile = Path.join(anvilDirectory, "anvil.pid")
@@ -246,7 +232,8 @@ describe("ProcessManager + ManagedProcess", () => {
       }
       orphanChild.once("close", () => deferred.resolve())
     }).promise
-    guard(() => process.kill(orphanPid, ProcessSignalName.SIGKILL))
+    if (orphanChild.exitCode == null && orphanChild.signalCode == null)
+      orphanChild.kill(ProcessSignalName.SIGKILL)
     await closed
     Fs.rmSync(dir, { recursive: true, force: true })
   })
@@ -256,7 +243,7 @@ describe("ProcessManager + ManagedProcess", () => {
     // managed-basename orphan pid + an unmanaged pidfile) only runs if
     // initialize() itself triggers ensureInitialized(), not the lazy push path.
     manager.initialize()
-    expect(commandBasename(orphanPid)).toBe("")
+    expect(processCommandBasename(orphanPid)).toBe("")
     expect(Fs.existsSync(unmanagedPidFile)).toBe(false)
     // A second call is idempotent — no re-sweep, no re-registered handlers.
     expect(() => manager.initialize()).not.toThrow()
@@ -272,7 +259,7 @@ describe("ProcessManager + ManagedProcess", () => {
     // SweepGraceMs) → SIGKILL stragglers. The child zombifies under jest
     // (unreaped), so assert the sweep's own liveness semantics: it no longer
     // runs the managed binary.
-    expect(commandBasename(orphanPid)).toBe("")
+    expect(processCommandBasename(orphanPid)).toBe("")
   })
 
   it("pruned the unmanaged-basename pidfile WITHOUT killing its pid", () => {
@@ -283,14 +270,19 @@ describe("ProcessManager + ManagedProcess", () => {
   it("start() lands the spawn command in the running step's extra", async () => {
     const { StepExtraRecorder } = await import("@wireio/cluster-tool/report")
     const recorder = new StepExtraRecorder()
-    const managed = new FakeProcess(manager, "spawn-extra", "/bin/sleep", ["1"])
+    const managed = new FakeProcess(
+      manager,
+      "spawn-extra",
+      ExecutableFixture.Sleep,
+      ["1"]
+    )
     await StepExtraRecorder.runWith(recorder, () => managed.start())
     await managed.stop()
     expect(recorder.calls[0]).toEqual({
       client: "process",
       kind: "spawn",
       label: "spawn-extra",
-      command: ["/bin/sleep", "1"],
+      command: [ExecutableFixture.Sleep, "1"],
       cwd: managed.cwd
     })
   })
@@ -307,7 +299,7 @@ describe("ProcessManager + ManagedProcess", () => {
     const managed = new FakeProcess(
       manager,
       "timer-hygiene",
-      "/usr/bin/sleep",
+      ExecutableFixture.Sleep,
       ["300"]
     )
     await managed.start()
@@ -336,9 +328,12 @@ describe("ProcessManager + ManagedProcess", () => {
     })
 
     it("refuses while the child is running", async () => {
-      const managed = new FakeProcess(manager, "rm-running", "/usr/bin/sleep", [
-        "300"
-      ])
+      const managed = new FakeProcess(
+        manager,
+        "rm-running",
+        ExecutableFixture.Sleep,
+        ["300"]
+      )
       await managed.start()
       expect(managed.isRunning).toBe(true)
       expect(() => manager.remove("rm-running")).toThrow(/still running/)
@@ -346,7 +341,11 @@ describe("ProcessManager + ManagedProcess", () => {
     })
 
     it("deregisters an exited process so the label is reusable", async () => {
-      const managed = new FakeProcess(manager, "rm-exited", "/bin/true")
+      const managed = new FakeProcess(
+        manager,
+        "rm-exited",
+        ExecutableFixture.Success
+      )
       await managed.start()
       await managed.wait()
       expect(managed.isRunning).toBe(false)
@@ -456,7 +455,7 @@ describe("ProcessManager + ManagedProcess", () => {
   describe("terminatePidsSync", () => {
     /** The sweep's own liveness semantics — zombies (empty cmdline) count as exited. */
     const isAliveByCmdline = (pid: number): boolean =>
-      commandBasename(pid) !== ""
+      processCommandBasename(pid) !== ""
 
     it("returns [] without signalling when nothing passes isAlive", () => {
       const killSpy = jest.spyOn(process, "kill")
@@ -469,14 +468,23 @@ describe("ProcessManager + ManagedProcess", () => {
     })
 
     it("waits for a graceful exit and returns [] well inside the grace window", async () => {
-      const { spawn } = await import("node:child_process")
-      const child = spawn("/bin/sleep", ["300"], { stdio: "ignore" })
-      const startedAt = Date.now()
-      const forced = terminatePidsSync([child.pid], 10_000, isAliveByCmdline)
-      expect(forced).toEqual([])
-      // The poll returns as soon as the pid is gone — nowhere near the 10s cap.
-      expect(Date.now() - startedAt).toBeLessThan(5_000)
-      expect(isAliveByCmdline(child.pid)).toBe(false)
+      const child = spawn(ExecutableFixture.Sleep, ["300"], {
+          stdio: "ignore"
+        }),
+        closed = Deferred.useCallback<void>(deferred => {
+          child.once("close", () => deferred.resolve())
+        }).promise
+      try {
+        expect(processCommandBasename(child.pid)).toBe("sleep")
+        const startedAt = Date.now(),
+          forced = terminatePidsSync([child.pid], 10_000, isAliveByCmdline)
+        expect(forced).toEqual([])
+        expect(Date.now() - startedAt).toBeLessThan(5_000)
+        expect(isAliveByCmdline(child.pid)).toBe(false)
+      } finally {
+        if (isAliveByCmdline(child.pid)) child.kill(ProcessSignalName.SIGKILL)
+        await waitForChildEvent(closed, "sleep exit")
+      }
     })
 
     it("SIGKILLs a straggler that ignores the graceful signal and reports it", async () => {
@@ -514,7 +522,12 @@ describe("ProcessManager + ManagedProcess", () => {
 
   describe("start", () => {
     it("spawns and resolves once verifyReady passes", async () => {
-      const process = new FakeProcess(manager, "sleeper", "/bin/sleep", ["5"])
+      const process = new FakeProcess(
+        manager,
+        "sleeper",
+        ExecutableFixture.Sleep,
+        ["5"]
+      )
       await expect(process.start()).resolves.toBe(process)
       expect(process.pid).toBeGreaterThan(0)
       await process.kill()
@@ -524,7 +537,7 @@ describe("ProcessManager + ManagedProcess", () => {
       const process = new FakeProcess(
         manager,
         "never",
-        "/bin/sleep",
+        ExecutableFixture.Sleep,
         ["5"],
         false
       )
@@ -533,7 +546,7 @@ describe("ProcessManager + ManagedProcess", () => {
     })
 
     it("fails FAST with the exit code when the child dies before ready (crash ≠ slow boot)", async () => {
-      // /bin/false exits immediately with code 1; verifyReady never passes.
+      // false exits immediately with code 1; verifyReady never passes.
       // The verify loop must surface the death + exit code well inside the
       // budget instead of burning it and reporting the generic timeout line
       // (a crashed daemon and a slow boot must be distinguishable from the
@@ -541,7 +554,7 @@ describe("ProcessManager + ManagedProcess", () => {
       const process = new FakeProcess(
         manager,
         "dies",
-        "/bin/false",
+        ExecutableFixture.Failure,
         [],
         false,
         FakeProcess.ExitBeforeReadyVerifyTimeoutMs
@@ -573,7 +586,7 @@ describe("ProcessManager + ManagedProcess", () => {
       it("is appended to the exit-before-ready rejection", async () => {
         const process = new DetailProcess(
           "detail-exit",
-          "/bin/false",
+          ExecutableFixture.Failure,
           [],
           () => Promise.resolve("DETAIL-MARKER: holder pid 4242"),
           FakeProcess.ExitBeforeReadyVerifyTimeoutMs
@@ -586,7 +599,7 @@ describe("ProcessManager + ManagedProcess", () => {
       it("is appended to the verify-timeout rejection", async () => {
         const process = new DetailProcess(
           "detail-timeout",
-          "/bin/sleep",
+          ExecutableFixture.Sleep,
           ["5"],
           () => Promise.resolve("DETAIL-MARKER: still booting")
         )
@@ -599,7 +612,7 @@ describe("ProcessManager + ManagedProcess", () => {
       it("a throwing detail probe never masks the primary error", async () => {
         const process = new DetailProcess(
           "detail-throws",
-          "/bin/false",
+          ExecutableFixture.Failure,
           [],
           () => Promise.reject(new Error("probe exploded")),
           FakeProcess.ExitBeforeReadyVerifyTimeoutMs

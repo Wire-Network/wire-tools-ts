@@ -167,6 +167,24 @@ describe("netUtils", () => {
       expect(lines[1]).toContain("[::]:8899")
     })
 
+    it("keeps Darwin TCP and UDP owners only for the local endpoint", async () => {
+      const local = await BindConfigProvider.findAvailable(
+          BindConfigProvider.DefaultKiod
+        ),
+        peer = await BindConfigProvider.findAvailable(
+          BindConfigProvider.DefaultAnvil
+        ),
+        tcp = `node 51 user 12u IPv6 device 0t0 TCP [::1]:${local}->[::1]:${peer} (ESTABLISHED)`,
+        udp = `validator 52 user 13u IPv4 device 0t0 UDP *:${local}`,
+        remote = `client 53 user 14u IPv4 device 0t0 TCP 127.0.0.1:${peer}->127.0.0.1:${local}`
+      expect(
+        filterSocketLinesByLocalPort(
+          [tcp, udp, remote].join("\n"),
+          new Set([local])
+        )
+      ).toEqual([tcp, udp])
+    })
+
     it("matches nothing for ports absent from the output (header never matches)", () => {
       expect(
         filterSocketLinesByLocalPort(SsOutput, new Set([12000]))
