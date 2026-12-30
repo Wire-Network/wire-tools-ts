@@ -9,6 +9,7 @@ import { EthereumSyndicationTool } from "../../tools/ethereum/EthereumSyndicatio
 import { SolanaFundingTool } from "../../tools/solana/SolanaFundingTool.js"
 import { SolanaLiqSyndicationTool } from "../../tools/solana/SolanaLiqSyndicationTool.js"
 import { WireSyndicationTool } from "../../tools/wire/WireSyndicationTool.js"
+import { ceilDiv } from "../../utils/bigintUtils.js"
 import { ClusterBuildContext } from "../ClusterBuildContext.js"
 import { ClusterBuildPhase } from "../ClusterBuildPhase.js"
 import type { ClusterBuildParent } from "../ClusterBuildPhaseBase.js"
@@ -36,6 +37,18 @@ export namespace MockShadowBackingSteps {
   export const EthereumFundingMargin = ethers.WeiPerEther
   /** Native liqETH wei per depot base unit (18 minus 9 decimals). */
   export const EthereumWeiPerDepotUnit = 1_000_000_000n
+  /** Local DepositManager v1 initializes minDeposit to 0.01 ETH. */
+  const EthereumMinimumWei = ethers.WeiPerEther / 100n
+  /** liqsol-core GlobalConfig::initialize and pay_rate_history_state::DEFAULT_PAY_RATE. */
+  const SolanaMinimumLamports = 500_000_000n,
+    SolanaInitialFeeRate = 191_780_821n * 2n,
+    SolanaFeeScale = 1_000_000_000_000n
+
+  /** Only the deposit and its funding round up. The donation always uses the shortfall. */
+  function depositAmount(shortfall: bigint, minimum: bigint): bigint {
+    return shortfall > 0n && shortfall < minimum ? minimum : shortfall
+  }
+
   /** Solana backer and the measured native amount carried between Steps. */
   export interface SolanaBackingInput extends StepInput {
     readonly kind: "MockShadowBackingSteps.SolanaBackingInput"
@@ -65,7 +78,8 @@ export namespace MockShadowBackingSteps {
     parent: ClusterBuildParent<C>,
     plannedOutstanding?: bigint
   ): ClusterBuildPhase<C> {
-    if (plannedOutstanding != null) assertSolanaFundingRange(plannedOutstanding)
+    if (plannedOutstanding != null)
+      solanaFundingFloor(plannedOutstanding, SolanaInitialFeeRate)
     const options = { timeoutMs: ProtocolTiming.OutpostWriteBudgetMs }
     return ClusterBuildPhase.create<C>(
       parent,
@@ -327,12 +341,16 @@ export namespace MockShadowBackingSteps {
     )
   }
 
-  /** The Solana faucet accepts a JavaScript number, including the backer's rent margin. */
-  function assertSolanaFundingRange(amount: bigint): void {
+  /** liqsol-core deposit_handler::deposit_fee rounds up before adding the fee to the principal. */
+  function solanaFundingFloor(shortfall: bigint, rate: bigint): bigint {
+    const principal = depositAmount(shortfall, SolanaMinimumLamports),
+      fee = ceilDiv(principal * rate, SolanaFeeScale),
+      floor = principal + fee + SolanaFundingMargin
     Assert.ok(
-      amount + SolanaFundingMargin <= BigInt(Number.MAX_SAFE_INTEGER),
-      "Solana mock backing including the funding margin exceeds the safe lamport range"
+      floor <= BigInt(Number.MAX_SAFE_INTEGER),
+      "Solana mock backing including deposit fee and margin exceeds the safe lamport range"
     )
+    return floor
   }
 
   /** Resolve backing from ctx.outputs, then perform at most one AirdropSolana write. */
@@ -345,15 +363,18 @@ export namespace MockShadowBackingSteps {
     const amount = ctx.outputs.assert(input.amountKey)
     if (amount === 0n) return
     Assert.ok(amount > 0n, "mock shadow backing must not be negative")
-    assertSolanaFundingRange(amount)
-    const step = SolanaFundingTool.planKeypairAirdrop<C>(
-      Report.Actor.User,
-      "AirdropSolana",
-      "mock shadow custody backing",
-      {},
-      input.keypairName,
-      amount + SolanaFundingMargin
-    )
+    const rate = await SolanaLiqSyndicationTool.readBootstrapDepositRate(
+        ctx,
+        depositAmount(amount, SolanaMinimumLamports)
+      ),
+      step = SolanaFundingTool.planKeypairAirdrop<C>(
+        Report.Actor.User,
+        "AirdropSolana",
+        "mock shadow custody backing",
+        {},
+        input.keypairName,
+        solanaFundingFloor(amount, rate)
+      )
     await step.runner(ctx, step.input, signal)
   }
 
@@ -396,7 +417,7 @@ export namespace MockShadowBackingSteps {
       "mock shadow custody backing",
       {},
       input.keypairName,
-      amount
+      depositAmount(amount, SolanaMinimumLamports)
     )
     await step.runner(ctx, step.input, signal)
   }
@@ -497,7 +518,7 @@ export namespace MockShadowBackingSteps {
       "mock shadow custody backing",
       {},
       input.walletName,
-      amount + EthereumFundingMargin
+      depositAmount(amount, EthereumMinimumWei) + EthereumFundingMargin
     )
     await fund.runner(ctx, fund.input, signal)
   }
@@ -541,7 +562,7 @@ export namespace MockShadowBackingSteps {
       "mock shadow custody backing",
       {},
       input.walletName,
-      amount
+      depositAmount(amount, EthereumMinimumWei)
     )
     await step.runner(ctx, step.input, signal)
   }

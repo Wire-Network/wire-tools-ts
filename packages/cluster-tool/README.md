@@ -168,6 +168,13 @@ an explicit seed with external outposts or a launch-data import.
 }
 ```
 
+If the positive shortfall between depot obligations and outpost custody
+falls below 0.01 ETH or 0.5 SOL, the backer deposits the native minimum,
+donates only the shortfall and keeps any surplus LIQ. Solana funding includes
+the deposit fee rounded up to lamports plus a separate 1 SOL rent and
+transaction allowance. This local bootstrap requires a uniform initial
+pay-rate history and a safely representable faucet amount.
+
 Supply each chain once. Both legs use positive integer strings in depot atoms
 (nine decimals, no leading zeros, below `1000000000000000` per leg).
 `initialChainAmount` is LIQETH or LIQSOL. Tools saves the amounts in

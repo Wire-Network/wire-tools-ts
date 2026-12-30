@@ -883,6 +883,73 @@ export namespace SolanaLiqSyndicationTool {
     admin: PublicKey
     panic: PublicKey
     maxSyndicationPerTransfer: anchor.BN
+    minUserDeposit: anchor.BN
+    depositFeeMultiplier: number
+  }
+
+  /** A pay rate in parts per trillion from liqsol-core. */
+  interface PayRateEntry {
+    scaledRate: anchor.BN
+  }
+
+  /** The initialized rate buffer filled by initialize_pay_rate_history. */
+  interface PayRateHistoryAccount {
+    entries: PayRateEntry[]
+    maxEntries: number
+  }
+
+  /**
+   * Read both local bootstrap accounts at one slot. A fresh history is uniform,
+   * so every window in liqsol-core's average_recent_rate has the same rate.
+   * Refuse a live, varying history instead of maintaining a second ring-buffer quoter.
+   *
+   * @param source - The local deployment.
+   * @param lamports - Deposit principal, excluding fees.
+   * @returns The fee rate in parts per trillion, including the configured multiplier.
+   */
+  export async function readBootstrapDepositRate<C extends ClusterBuildContext>(
+    source: SolanaOutpostSource<C>,
+    lamports: bigint
+  ): Promise<bigint> {
+    const target = SolanaOutpostTarget.resolve(source),
+      { globalConfig, payRateHistory } = deriveBasePdas(
+        target.solanaPath,
+        target.programId
+      ),
+      [config, history] = await target.connection.getMultipleAccountsInfo([
+        globalConfig,
+        payRateHistory
+      ])
+    Assert.ok(
+      config?.owner.equals(target.programId),
+      "Missing or invalid liqSOL globalConfig"
+    )
+    Assert.ok(
+      history?.owner.equals(target.programId),
+      "Missing or invalid liqSOL payRateHistory"
+    )
+    const { accounts } = loadReadOnlyLiqsolProgram(target).coder,
+      { minUserDeposit, depositFeeMultiplier } =
+        accounts.decode<GlobalConfigAccount>(
+          GlobalConfigAccountName,
+          config.data
+        ),
+      { entries, maxEntries } = accounts.decode<PayRateHistoryAccount>(
+        "payRateHistory",
+        history.data
+      ),
+      rate = entries[0]?.scaledRate
+    Assert.ok(
+      lamports >= BigInt(minUserDeposit.toString()),
+      "Solana mock backing is below the configured deposit minimum"
+    )
+    Assert.ok(
+      rate != null &&
+        entries.length === maxEntries &&
+        entries.every(entry => entry.scaledRate.eq(rate)),
+      "Solana mock backing requires the uniform bootstrap pay rate history"
+    )
+    return BigInt(rate.toString()) * BigInt(depositFeeMultiplier)
   }
 
   /** The emergency-stop fields of the liqsol `GlobalConfig`. */

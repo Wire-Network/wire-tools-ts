@@ -1682,6 +1682,24 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
+   * Ethereum deployment principal, in nine-decimal depot units.
+   *
+   * @param config - Resolved pool, import and operator settings.
+   * @param lcoImportPlan - Optional launch-data custody.
+   * @param mockLiqPools - Mock registrations remaining after launch-data replacement.
+   * @returns The same obligation used by the Ethereum custody checkpoints.
+   */
+  export function ethereumMockPrincipal(
+    config: ClusterConfig,
+    lcoImportPlan: WireLcoImportTool.Plan,
+    mockLiqPools: readonly SysioContracts.SysioLiqRegliqpoolAction[]
+  ): bigint {
+    return mockShadowObligations(config, lcoImportPlan, mockLiqPools)[
+      Constants.ETHEREUM_CHAIN_CODENAME
+    ]
+  }
+
+  /**
    * Plan the epoch-zero mock syndication import (with each FUNDED underwriting operator's
    * credit — the first `batchOperatorUnderwriting.fundedOperatorCount` — when
    * {@link isUnderwritingImport}) and the custody backing that must follow every shadow

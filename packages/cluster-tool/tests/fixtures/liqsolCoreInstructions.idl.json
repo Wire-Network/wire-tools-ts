@@ -648,6 +648,19 @@
   ],
   "accounts": [
     {
+      "name": "PayRateHistory",
+      "discriminator": [
+        139,
+        8,
+        65,
+        111,
+        71,
+        41,
+        187,
+        218
+      ]
+    },
+    {
       "name": "GlobalConfig",
       "discriminator": [
         149,
@@ -703,6 +716,56 @@
   "events": [],
   "errors": [],
   "types": [
+    {
+      "name": "PayRateEntry",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "timestamp",
+            "type": "i64"
+          },
+          {
+            "name": "scaled_rate",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PayRateHistory",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "current_index",
+            "type": "u16"
+          },
+          {
+            "name": "total_entries_added",
+            "type": "u64"
+          },
+          {
+            "name": "entries",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "PayRateEntry"
+                }
+              }
+            }
+          },
+          {
+            "name": "max_entries",
+            "type": "u16"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
     {
       "name": "GlobalConfig",
       "docs": [

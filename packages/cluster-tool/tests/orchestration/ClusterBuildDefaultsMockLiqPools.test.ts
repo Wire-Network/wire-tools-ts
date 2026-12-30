@@ -1,5 +1,6 @@
 import Path from "node:path"
 import Fs from "node:fs"
+import { ClusterBuildDefaults as PublicDefaults } from "@wireio/cluster-tool"
 import { ClusterConfigSchemaCodec } from "@wireio/cluster-tool-shared"
 import { toClusterBuildOptions } from "@wireio/cluster-tool/cli/ClusterBuildOptionsArgs"
 import { SysioContracts } from "@wireio/sdk-core"
@@ -35,6 +36,57 @@ describe("ClusterBuildDefaults — mock-liq-pool gating", () => {
       solanaPath: "/fake/sol"
     }
   }
+
+  it.each([
+    [false, -1n],
+    [false, 0n],
+    [false, 1n],
+    [true, -1n],
+    [true, 0n],
+    [true, 1n]
+  ] as const)(
+    "keeps exact custody and public principal at the minimum boundaries (imports %s, delta %s)",
+    async (enableMockSyndicationImport, delta) => {
+      const solana = 500_000_000n + delta,
+        ethereum = 10_000_000n + delta,
+        credits = enableMockSyndicationImport ? 100_000_000_000n : 0n,
+        seed = {
+          ...mockLiqPoolSeed,
+          pools: [
+            {
+              ...mockLiqPoolSeed.pools[0],
+              initialChainAmount: solana.toString()
+            },
+            {
+              ...mockLiqPoolSeed.pools[1],
+              initialChainAmount: ethereum.toString()
+            }
+          ]
+        },
+        { config, children } = await ClusterBuildDefaults.create({
+          ...baseOptions(),
+          mockLiqPoolSeed: seed,
+          enableMockLiqPools: true,
+          enableMockSyndicationImport
+        })
+      expect(
+        findPhase(children, "MockShadowBackingSolana").steps[0].input
+      ).toMatchObject({ plannedOutstanding: solana + credits })
+      expect(
+        findPhase(children, "MockShadowBackingEthereum").steps[0].input
+      ).toMatchObject({ plannedOutstanding: ethereum + credits })
+      expect(PublicDefaults.ethereumMockPrincipal).toBe(
+        ClusterBuildDefaults.ethereumMockPrincipal
+      )
+      expect(
+        PublicDefaults.ethereumMockPrincipal(
+          config,
+          null,
+          Steps.registry.resolveMockLiqPoolRegistrations(seed)
+        )
+      ).toBe(ethereum + credits)
+    }
+  )
 
   it("always configures the swap, opens the shadow symbols and configures syndication, in that order", async () => {
     const cluster = await ClusterBuildDefaults.create(baseOptions())
