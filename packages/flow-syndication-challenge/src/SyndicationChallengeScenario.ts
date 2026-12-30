@@ -261,7 +261,7 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "held-and-charged",
-        "HELD on envelope and request, exact challenger charge and extra fee",
+        "HELD on envelope and request, exact challenger charge, the extra held outside the fee pot",
         async ctx => {
           const envelope = await SyndicationScenario.readEnvelope(
               ctx,
@@ -290,6 +290,8 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             BigInt(request.hold_bond),
             ctx.outputs.assert(Constants.Hold)
           )
+          Assert.strictEqual(envelope.challenger, Constants.Challenger.account)
+          Assert.strictEqual(BigInt(envelope.challenge_extra), Constants.Extra)
           Assert.strictEqual(
             await SyndicationScenario.readBalance(
               ctx,
@@ -303,8 +305,7 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             await SyndicationScenario.readFees(ctx),
             before.fees -
               Constants.Bounty +
-              SyndicationScenario.feeOf(Constants.Burst, Constants.FeeBps) +
-              Constants.Extra
+              SyndicationScenario.feeOf(Constants.Burst, Constants.FeeBps)
           )
         }
       )
@@ -329,7 +330,7 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "invalid-accounting",
-        "outstanding returns to pre-intake; holder keeps payment; remainder of forfeit enters fees",
+        "outstanding returns to pre-intake; holder keeps payment; challenger gets its extra back; remainder of forfeit enters fees",
         async ctx => {
           const envelope = await SyndicationScenario.readEnvelope(
               ctx,
@@ -390,9 +391,17 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
             before.fees -
               Constants.Bounty +
               SyndicationScenario.feeOf(Constants.Burst, Constants.FeeBps) +
-              Constants.Extra +
               forfeit -
               released
+          )
+          // The crank returned the extra; the hold bond waits for the challenger's claim.
+          Assert.strictEqual(BigInt(envelope.challenge_extra), 0n)
+          Assert.strictEqual(
+            await SyndicationScenario.readBalance(
+              ctx,
+              Constants.Challenger.account
+            ),
+            before.challenger - ctx.outputs.assert(Constants.Hold)
           )
           Assert.strictEqual(
             await SyndicationScenario.readBalance(
@@ -420,16 +429,14 @@ export class SyndicationChallengeScenario extends SyndicationScenario {
       verifyStep(
         Actor.Sysio,
         "claims-settled",
-        "challenger receives hold and bounty, bonder has nothing to claim",
+        "challenger ends with its whole charge back plus the bounty, bonder has nothing to claim",
         async ctx => {
           Assert.strictEqual(
             await SyndicationScenario.readBalance(
               ctx,
               Constants.Challenger.account
             ),
-            ctx.outputs.assert(Constants.Before).challenger -
-              Constants.Extra +
-              Constants.Bounty
+            ctx.outputs.assert(Constants.Before).challenger + Constants.Bounty
           )
           Assert.match(
             ctx.outputs.assert(Constants.ClaimError),
