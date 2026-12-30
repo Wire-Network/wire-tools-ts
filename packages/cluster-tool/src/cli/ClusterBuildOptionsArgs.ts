@@ -14,6 +14,7 @@ import {
   describeOutpostChains,
   EthereumReadBlockTag,
   LcoImportOptionsSchema,
+  MockLiqPoolSeedConfigSchemaCodec,
   NodeopReadMode,
   OutpostChainCodenames,
   QueryEngineReadModeSchema,
@@ -28,6 +29,7 @@ import {
   type ChainTokenAmount,
   type CollateralRequirement,
   type LcoImportOptions,
+  type MockLiqPoolSeedConfig,
   type QueryEngineConfig
 } from "@wireio/cluster-tool-shared"
 import { camelCase, defaultsDeep, identity, isPlainObject, range } from "lodash"
@@ -80,6 +82,9 @@ export const SignatureProviderKMSFlag = "signature-provider-kms"
  * `awsClusterNodeConfig` (that has its own {@link AWSClusterNodeConfigFlag}).
  */
 export const ClusterBuildOptionsFileFlag = "cluster-build-options-file"
+
+/** A complete seed document, decoded before the cluster path can be replaced. */
+const MockLiqPoolSeedFileFlag = "mock-liq-pool-seed-file"
 
 /** The dedicated `--aws-cluster-node-config` flag: a path to an `AWSClusterNodeConfig` JSON file. */
 export const AWSClusterNodeConfigFlag = "aws-cluster-node-config"
@@ -713,6 +718,7 @@ export function buildOptionShape(
     batchOperatorUnderwriting: {},
     // ── launch-data import pricing + pool tuning (flag-less object → no flags) ──
     lcoImport: {},
+    mockLiqPoolSeed: {},
     // ── outputs ──
     logging: buildLoggingShape(),
     report: buildReportShape()
@@ -851,11 +857,16 @@ export function applyClusterBuildOptionsArgs(
       ),
     yargs
   )
-  // The four document flags live OUTSIDE the option shape: each payload is a
+  // The document flags live OUTSIDE the option shape: each payload is a
   // JSON document (object / file path), not a scalar leaf. Registering them
   // here keeps `.strict()` accepting them and `--help` listing them on every
   // command that shares this surface.
-  return applyCustodyDocumentArgs(withShape)
+  return applyCustodyDocumentArgs(withShape).option(MockLiqPoolSeedFileFlag, {
+    type: "string",
+    requiresArg: true,
+    describe:
+      "Path to a local mock LIQ pool seed JSON file (both pairs, integer depot atoms)"
+  })
 }
 
 /**
@@ -1097,6 +1108,20 @@ export function toClusterBuildOptions(
     }
   )
   NonFlagOptionKeys.forEach(key => carryNonFlagOption(options, defaults, key))
+  const seedFile = readArg(argv, MockLiqPoolSeedFileFlag)
+  if (seedFile != null) {
+    Assert.ok(
+      isString(seedFile) && seedFile.trim().length > 0,
+      `--${MockLiqPoolSeedFileFlag} requires one file`
+    )
+    Assert.ok(
+      options.mockLiqPoolSeed == null,
+      `Choose either mockLiqPoolSeed or --${MockLiqPoolSeedFileFlag}`
+    )
+    options.mockLiqPoolSeed = MockLiqPoolSeedConfigSchemaCodec.deserialize(
+      Fs.readFileSync(Path.resolve(seedFile), "utf8")
+    )
+  }
   return absolutePaths(options)
 }
 
@@ -1108,6 +1133,9 @@ const BatchOperatorUnderwritingKey = "batchOperatorUnderwriting" as const
 
 /** The non-flag member that is an `LcoImportOptions` object, not an array. */
 const LcoImportKey = "lcoImport" as const
+
+/** Nested seed document, decoded as a whole in the options file as well. */
+const MockLiqPoolSeedKey = "mockLiqPoolSeed" as const
 
 /**
  * `ClusterBuildOptions` members with NO flag representation (object-arrays and
@@ -1121,7 +1149,8 @@ const NonFlagOptionKeys = [
   "requiredUnderwriterCollateral",
   UnderwriterCollateralKey,
   BatchOperatorUnderwritingKey,
-  LcoImportKey
+  LcoImportKey,
+  MockLiqPoolSeedKey
 ] as const satisfies ReadonlyArray<keyof ClusterBuildOptions>
 
 /** A `ClusterBuildOptions` member with no flag representation. */
@@ -1219,7 +1248,8 @@ function decodeNonFlagOption(
   | CollateralRequirement[]
   | ChainTokenAmount[][]
   | BatchOperatorUnderwritingOptions
-  | LcoImportOptions {
+  | LcoImportOptions
+  | MockLiqPoolSeedConfig {
   const text = JSON.stringify(value)
   return match(key)
     .with(UnderwriterCollateralKey, () =>
@@ -1229,6 +1259,9 @@ function decodeNonFlagOption(
       batchOperatorUnderwritingCodec.deserialize(text)
     )
     .with(LcoImportKey, () => lcoImportCodec.deserialize(text))
+    .with(MockLiqPoolSeedKey, () =>
+      MockLiqPoolSeedConfigSchemaCodec.deserialize(text)
+    )
     .otherwise(() => collateralRequirementsCodec.deserialize(text))
 }
 

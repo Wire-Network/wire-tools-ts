@@ -54,6 +54,11 @@ export namespace ClusterManager {
     // Reject an invalid challenge window BEFORE `--force` removes an existing
     // cluster path — resolve re-checks it, but only after the removal.
     ClusterConfigProvider.assertSyndicationChallengeWindowSec(options)
+    if (options.mockLiqPoolSeed !== undefined) {
+      ClusterConfigProvider.assertMockLiqPoolSeed(
+        ClusterBuildDefaults.mergeAutomaticUnderwriting(options, true)
+      )
+    }
     // The cluster path must be absent, or `--force` must authorize replacing
     // it — enforced BEFORE anything is resolved, bound, or written.
     prepareClusterPath(options)

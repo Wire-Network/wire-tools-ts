@@ -9,6 +9,7 @@ import type {
   CollateralRequirement,
   EthereumReadConfirmationOptions,
   LcoImportOptions,
+  MockLiqPoolSeedConfig,
   OutpostEpochDurations,
   QueryEngineOptions
 } from "@wireio/cluster-tool-shared"
@@ -98,6 +99,8 @@ export interface ClusterBuildOptions {
    * to the bootstrap window (epoch 0), so this only ever seeds pre-EpochBootstrap.
    */
   enableMockLiqPools?: boolean
+  /** Optional integer LIQ and WIRE amounts for each local mock pool. Requires enabled mock pools. */
+  mockLiqPoolSeed?: MockLiqPoolSeedConfig
   /**
    * Import mock LIQSOL/LIQETH bonder positions during epoch zero and back all mock
    * shadow in outpost custody (`--enable-mock-syndication-import`). Default `false`

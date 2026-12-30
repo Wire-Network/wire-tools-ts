@@ -18,6 +18,7 @@ import {
   KMSCustodiedKeyTypes,
   mapOutpostChains,
   MaximumUint32,
+  MockLiqPoolSeedConfigSchema,
   OutpostChainCodename,
   OutpostChainCodenames,
   SignatureProviderKeyPolicy,
@@ -573,6 +574,33 @@ export namespace ClusterConfigProvider {
   }
 
   /**
+   * Validate and snapshot an explicit seed before any filesystem or port changes.
+   *
+   * @param options - Build options after applying any automatic local underwriting.
+   * @returns The validated quantities, absent for the standard fixture.
+   */
+  export function assertMockLiqPoolSeed(
+    options: ClusterBuildOptions
+  ): ClusterConfig["mockLiqPoolSeed"] {
+    if (options.mockLiqPoolSeed === undefined) return undefined
+    Assert.ok(
+      options.externalOutpostConfig == null,
+      "mockLiqPoolSeed requires local outposts"
+    )
+    Assert.ok(
+      options.enableMockLiqPools === true,
+      "mockLiqPoolSeed requires enableMockLiqPools"
+    )
+    Assert.ok(
+      options.ethereumBootstrapJsonFile == null &&
+        options.solanaBootstrapJsonFile == null &&
+        options.lcoImport == null,
+      "mockLiqPoolSeed cannot be combined with a launch-data import"
+    )
+    return MockLiqPoolSeedConfigSchema.parse(options.mockLiqPoolSeed)
+  }
+
+  /**
    * Resolve defaults → validate → return a ready config (the only forward
    * construction path; reload uses {@link ClusterConfigProvider.load}).
    *
@@ -586,6 +614,7 @@ export namespace ClusterConfigProvider {
     // query-engine settings are arithmetic over the options, and rejecting here
     // means an illegal topology never claims a cluster's worth of ports (nor
     // holds the host-global bind lock) on its way to failing.
+    const mockLiqPoolSeed = assertMockLiqPoolSeed(options)
     assertExternalOutpostMockData(options)
     const awsClusterNodeConfig = resolveAWSClusterNodeConfig(
         options.awsClusterNodeConfig
@@ -682,6 +711,7 @@ export namespace ClusterConfigProvider {
       panicPublicKey,
       debuggingServerEnabled: true,
       enableMockLiqPools: options.enableMockLiqPools ?? false,
+      ...(mockLiqPoolSeed == null ? {} : { mockLiqPoolSeed }),
       enableMockSyndicationImport: options.enableMockSyndicationImport ?? false,
       batchOperatorUnderwriting: resolveBatchOperatorUnderwriting(
         options,

@@ -54,12 +54,18 @@ export namespace MockShadowBackingSteps {
   export interface CustodyInput extends StepInput {
     readonly kind: "MockShadowBackingSteps.CustodyInput"
     readonly chain: ChainKind.SVM | ChainKind.EVM
+    /** Full obligation in depot atoms, including seed liquidity and operator credits. */
+    readonly plannedOutstanding?: bigint
   }
 
   /** Compose Solana backing; every airdrop, deposit and donation has its own Step. */
   export function planSolana<
     C extends ClusterBuildContext = ClusterBuildContext
-  >(parent: ClusterBuildParent<C>): ClusterBuildPhase<C> {
+  >(
+    parent: ClusterBuildParent<C>,
+    plannedOutstanding?: bigint
+  ): ClusterBuildPhase<C> {
+    if (plannedOutstanding != null) assertSolanaFundingRange(plannedOutstanding)
     const options = { timeoutMs: ProtocolTiming.OutpostWriteBudgetMs }
     return ClusterBuildPhase.create<C>(
       parent,
@@ -71,7 +77,8 @@ export namespace MockShadowBackingSteps {
           "read-mock-shadow-custody-solana",
           "read custody and outstanding before funding",
           options,
-          ChainKind.SVM
+          ChainKind.SVM,
+          plannedOutstanding
         ),
         planAirdropSolana<C>(
           Report.Actor.SolanaOutpost,
@@ -96,7 +103,8 @@ export namespace MockShadowBackingSteps {
           "verify-mock-shadow-backing-solana",
           "pool custody covers outstanding LIQSOL",
           options,
-          ChainKind.SVM
+          ChainKind.SVM,
+          plannedOutstanding
         )
       ]
     )
@@ -105,7 +113,10 @@ export namespace MockShadowBackingSteps {
   /** Compose Ethereum backing after all mock shadow has been minted. */
   export function planEthereum<
     C extends ClusterBuildContext = ClusterBuildContext
-  >(parent: ClusterBuildParent<C>): ClusterBuildPhase<C> {
+  >(
+    parent: ClusterBuildParent<C>,
+    plannedOutstanding?: bigint
+  ): ClusterBuildPhase<C> {
     const options = { timeoutMs: ProtocolTiming.OutpostWriteBudgetMs }
     return ClusterBuildPhase.create<C>(
       parent,
@@ -117,7 +128,8 @@ export namespace MockShadowBackingSteps {
           "read-mock-shadow-custody-ethereum",
           "read custody and outstanding before depositing",
           options,
-          ChainKind.EVM
+          ChainKind.EVM,
+          plannedOutstanding
         ),
         planFundEthereum<C>(
           Report.Actor.EthereumOutpost,
@@ -142,7 +154,8 @@ export namespace MockShadowBackingSteps {
           "verify-mock-shadow-backing-ethereum",
           "pool custody covers outstanding LIQETH",
           options,
-          ChainKind.EVM
+          ChainKind.EVM,
+          plannedOutstanding
         )
       ]
     )
@@ -166,6 +179,13 @@ export namespace MockShadowBackingSteps {
       outstanding: outstanding.toString(),
       custody: custody.toString()
     })
+    if (input.plannedOutstanding != null) {
+      Assert.equal(
+        outstanding,
+        input.plannedOutstanding,
+        `mock shadow outstanding on ${solana ? "Solana" : "Ethereum"} differs from the bootstrap plan`
+      )
+    }
     return { outstanding, custody }
   }
 
@@ -242,14 +262,19 @@ export namespace MockShadowBackingSteps {
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
-    chain: CustodyInput["chain"]
+    chain: CustodyInput["chain"],
+    plannedOutstanding?: bigint
   ): ClusterBuildStep<C, CustodyInput> {
     return ClusterBuildStep.create<C, CustodyInput>(
       actor,
       name,
       description,
       options,
-      { kind: "MockShadowBackingSteps.CustodyInput", chain },
+      {
+        kind: "MockShadowBackingSteps.CustodyInput",
+        chain,
+        plannedOutstanding
+      },
       runReadCustody
     )
   }
@@ -262,14 +287,19 @@ export namespace MockShadowBackingSteps {
     name: string,
     description: string,
     options: ClusterBuildStepOptions,
-    chain: CustodyInput["chain"]
+    chain: CustodyInput["chain"],
+    plannedOutstanding?: bigint
   ): ClusterBuildStep<C, CustodyInput> {
     return ClusterBuildStep.create<C, CustodyInput>(
       actor,
       name,
       description,
       options,
-      { kind: "MockShadowBackingSteps.CustodyInput", chain },
+      {
+        kind: "MockShadowBackingSteps.CustodyInput",
+        chain,
+        plannedOutstanding
+      },
       runVerifyCustody
     )
   }
@@ -297,6 +327,14 @@ export namespace MockShadowBackingSteps {
     )
   }
 
+  /** The Solana faucet accepts a JavaScript number, including the backer's rent margin. */
+  function assertSolanaFundingRange(amount: bigint): void {
+    Assert.ok(
+      amount + SolanaFundingMargin <= BigInt(Number.MAX_SAFE_INTEGER),
+      "Solana mock backing including the funding margin exceeds the safe lamport range"
+    )
+  }
+
   /** Resolve backing from ctx.outputs, then perform at most one AirdropSolana write. */
   export async function runAirdropSolana<C extends ClusterBuildContext>(
     ctx: C,
@@ -307,6 +345,7 @@ export namespace MockShadowBackingSteps {
     const amount = ctx.outputs.assert(input.amountKey)
     if (amount === 0n) return
     Assert.ok(amount > 0n, "mock shadow backing must not be negative")
+    assertSolanaFundingRange(amount)
     const step = SolanaFundingTool.planKeypairAirdrop<C>(
       Report.Actor.User,
       "AirdropSolana",

@@ -96,6 +96,7 @@ the path flags.
 | `--terminate-max-consecutive-misses` / `--terminate-max-percent-misses24h` / `--terminate-minimum-percent-samples` / `--terminate-window-ms` | | — | termination tuning |
 | `--bind-all` | | `false` | bind every daemon to `0.0.0.0` instead of loopback |
 | `--enable-mock-liq-pools` | | `false`; forced on by a local `create` | seed the 2 mock shadow-liq yield pools (LIQETH, LIQSOL) on `sysio.swap` during epoch zero and fund outpost custody to back all outstanding shadow |
+| `--mock-liq-pool-seed-file` | | omitted | JSON file with [local mock pool amounts](#local-mock-pool-amounts) for both pairs |
 | `--enable-mock-syndication-import` | | `false`; forced on by a local `create` | import the mock bonder's LIQSOL and LIQETH syndication positions during epoch zero, seal the import, and back all mock shadow in outpost custody |
 | `--enable-batch-operator-underwriting` | | `false`; forced on by a local `create` | run the underwriter role on every batch operator and grant bond-row RAM. Default caps: `10.000000000 LIQSOL` and `10.000000000 LIQETH`. Requires liquid shadow inventory; the flag alone does not fund it. With `--enable-mock-syndication-import`, import 100 of each shadow per funded operator using its linked ED/EM keys and back the full minted supply on both outposts before the first epoch. `batchOperatorUnderwriting` configures funded count and caps — and, for a pre-funded launch, the flag-less `stake` / `reserve` lists (`TokenAmount[]`, one per outpost native token `ETH` / `SOL`, in depot units at 9 decimals) that `fund-batch-operators` stakes and requires each operator to keep; both default (1 ETH + 10 SOL staked; 0.05 ETH + 0.1 SOL kept) and a set list must name each native token exactly once. See [underwriting operations](../../docs/syndication-underwriting-operations.md). |
 | `--api-count` | | `0` | API nodes — non-producing nodeops meshed with bios + producers, serving `/v1/chain/*` and the query engine's `POST /v1/query/execute`; never `producer_api_plugin` |
@@ -149,7 +150,34 @@ flag, because the harness cannot back shadow on outposts it did not deploy.
 Batch-operator underwriting stays available there as an explicit flag. Flows set
 these options in their scenario defaults instead.
 
-**Launch-data import.** `--ethereum-bootstrap-json-file` and
+#### Local mock pool amounts
+
+By default each local mock pool starts with 10 shadow tokens and 10 WIRE.
+To change the amounts, pass `--mock-liq-pool-seed-file pools.json` to local
+`create`, or place the same object under `mockLiqPoolSeed` in the build options.
+Choose one source. A flow must enable mock pools in its scenario. Tools rejects
+an explicit seed with external outposts or a launch-data import.
+
+```json
+{
+  "version": 1,
+  "pools": [
+    { "chainCode": "ETHEREUM", "initialChainAmount": "3000000000", "initialWireAmount": "13000000000" },
+    { "chainCode": "SOLANA", "initialChainAmount": "75000000000", "initialWireAmount": "11000000000" }
+  ]
+}
+```
+
+Supply each chain once. Both legs use positive integer strings in depot atoms
+(nine decimals, no leading zeros, below `1000000000000000` per leg).
+`initialChainAmount` is LIQETH or LIQSOL. Tools saves the amounts in
+`cluster-config.json`, earmarks the sum of both WIRE legs from T5 and includes
+all imported credits when checking outpost custody. The 5% fee, 500 bps depth
+cap, 30-second horizon and 1,000-atom clip floor stay fixed.
+
+#### Launch-data import
+
+`--ethereum-bootstrap-json-file` and
 `--solana-bootstrap-json-file` replay each outpost's frozen pre-launch export onto the
 depot inside the epoch-0 window, in the `LcoImport` phase group right after
 `SyndicationConfig`:

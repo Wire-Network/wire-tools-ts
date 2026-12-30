@@ -48,6 +48,7 @@ import {
   type OptionLeaf
 } from "@wireio/cluster-tool/cli/ClusterBuildOptionsArgs"
 import { PersistedFixture } from "../config/clusterConfigFixture.js"
+import { MockLiqPoolSeedFixture as mockLiqPoolSeed } from "../config/mockLiqPoolSeedFixture.js"
 
 // `yargs` is ESM-only as of v18 and jest's CJS runtime can't load it (see
 // debugging-client-tool-tui/tests/cli.test.ts). The design under test needs no
@@ -1336,6 +1337,32 @@ describe("--cluster-build-options-file", () => {
     expect(options.get(AWSClusterNodeConfigFlag)).toMatchObject({
       type: "string"
     })
+  })
+
+  it("accepts either a standalone mock seed or the same object in build options", () => {
+    const flag = "mock-liq-pool-seed-file",
+      argv = { [flag]: writeDocument(mockLiqPoolSeed) }
+    expect(register().get(flag)).toMatchObject({
+      type: "string",
+      requiresArg: true
+    })
+    expect(toClusterBuildOptions(argv).mockLiqPoolSeed).toEqual(mockLiqPoolSeed)
+    const defaults = loadClusterBuildOptionsFile(
+      writeDocument({ mockLiqPoolSeed })
+    )
+    expect(toClusterBuildOptions({}, defaults).mockLiqPoolSeed).toEqual(
+      mockLiqPoolSeed
+    )
+    expect(() => toClusterBuildOptions(argv, defaults)).toThrow(
+      /either mockLiqPoolSeed/
+    )
+    expect(() => toClusterBuildOptions({ [flag]: "" })).toThrow(
+      /requires one file/
+    )
+    expect(() => toClusterBuildOptions({ [flag]: writeDocument({}) })).toThrow()
+    expect(() =>
+      loadClusterBuildOptionsFile(writeDocument({ mockLiqPoolSeed: {} }))
+    ).toThrow()
   })
 
   it("loads scalar leaves at every depth, re-nested", () => {

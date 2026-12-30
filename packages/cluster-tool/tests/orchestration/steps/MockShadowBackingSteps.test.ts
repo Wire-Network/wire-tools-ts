@@ -62,6 +62,58 @@ describe("MockShadowBackingSteps", () => {
     ])
   })
 
+  it("refuses an unsafe Solana funding amount including the margin before a faucet call", async () => {
+    const maximum =
+        BigInt(Number.MAX_SAFE_INTEGER) -
+        MockShadowBackingSteps.SolanaFundingMargin,
+      build = ClusterBuild.forContext(context),
+      step = MockShadowBackingSteps.planAirdropSolana(
+        actor,
+        "airdrop",
+        "airdrop",
+        {}
+      )
+    expect(() =>
+      MockShadowBackingSteps.planSolana(build, maximum)
+    ).not.toThrow()
+    expect(() =>
+      MockShadowBackingSteps.planSolana(build, maximum + 1n)
+    ).toThrow(/safe lamport range/)
+    context.outputs.set(step.input.amountKey, maximum + 1n)
+    await expect(step.runner(context, step.input, signal)).rejects.toThrow(
+      /safe lamport range/
+    )
+  })
+
+  it("refuses unplanned supply even when the outpost has enough custody", async () => {
+    jest.spyOn(WireSyndicationTool, "readOutstanding").mockResolvedValue(49n)
+    jest
+      .spyOn(SolanaLiqSyndicationTool, "readPoolBalance")
+      .mockResolvedValue(50n)
+    const read = MockShadowBackingSteps.planReadCustody(
+        actor,
+        "read",
+        "read",
+        {},
+        ChainKind.SVM,
+        50n
+      ),
+      verify = MockShadowBackingSteps.planVerifyCustody(
+        actor,
+        "verify",
+        "verify",
+        {},
+        ChainKind.SVM,
+        50n
+      )
+    await expect(read.runner(context, read.input, signal)).rejects.toThrow(
+      /differs from the bootstrap plan/
+    )
+    await expect(verify.runner(context, verify.input, signal)).rejects.toThrow(
+      /differs from the bootstrap plan/
+    )
+  })
+
   it("names the backer's persisted handles and the fee margins", () => {
     // The backer is a wallet of its own on BOTH chains — never the deployer, an
     // operator or the panic account.

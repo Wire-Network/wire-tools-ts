@@ -1,10 +1,12 @@
 import Assert from "node:assert"
 import {
+  mapOutpostChains,
   OutpostChainCodenames,
   SignatureProviderKeyPolicy,
   SignatureProviderType,
   type ClusterConfig,
-  type CollateralRequirement
+  type CollateralRequirement,
+  type PerOutpostChain
 } from "@wireio/cluster-tool-shared"
 import { range } from "lodash"
 import { LAMPORTS_PER_SOL } from "@solana/web3.js"
@@ -312,9 +314,12 @@ export namespace ClusterBuildDefaults {
               chainPlan => chainPlan.pool.tokenCode
             ),
       // A shadow has one pool: the launch-data import's replaces its mock one.
-      mockLiqPools = Steps.registry.MockLiqPoolRegistrations.filter(
-        registration => !lcoPoolTokenCodes.includes(registration.token_code)
-      ),
+      mockLiqPools = Steps.registry
+        .resolveMockLiqPoolRegistrations(config.mockLiqPoolSeed)
+        .filter(
+          registration => !lcoPoolTokenCodes.includes(registration.token_code)
+        ),
+      obligations = mockShadowObligations(config, lcoImportPlan, mockLiqPools),
       // The T5 DEX earmark: the WIRE side of every pool this bootstrap seeds.
       dexEarmark =
         (lcoImportPlan == null
@@ -1160,7 +1165,7 @@ export namespace ClusterBuildDefaults {
           "deploy-ethereum",
           "deploy + seed the Ethereum outpost",
           { timeoutMs: 900_000 },
-          ethereumMockPrincipal(config, lcoImportPlan, mockLiqPools)
+          obligations[Constants.ETHEREUM_CHAIN_CODENAME]
         ),
         verifyStep<C>(
           Actor.EthereumOutpost,
@@ -1345,6 +1350,7 @@ export namespace ClusterBuildDefaults {
         prerequisites,
         config,
         batchOperators,
+        obligations,
         backLcoImport
       )
 
@@ -1416,6 +1422,7 @@ export namespace ClusterBuildDefaults {
         postContractDeployment,
         config,
         batchOperators,
+        obligations,
         backLcoImport
       )
 
@@ -1623,40 +1630,48 @@ export namespace ClusterBuildDefaults {
   }
 
   /**
-   * Book the local Ethereum fixture's entire shadow obligation in its single pool initialization.
+   * Book each local outpost's entire shadow obligation before funding either one.
    * LCO custody already includes its positions and pool; mock pools replaced by LCO are excluded.
    * The later backing phase compares this seed against measured depot outstanding before funding.
    *
    * @param config - The resolved cluster options controlling mock imports and underwriting.
    * @param lcoImportPlan - The launch-data import, whose custody already includes its positions.
    * @param mockLiqPools - Mock pools remaining after launch-data pool replacement.
-   * @returns The full planned Ethereum shadow obligation in depot units.
+   * @returns Each planned shadow obligation in depot units.
    */
-  export function ethereumMockPrincipal(
+  function mockShadowObligations(
     config: ClusterConfig,
     lcoImportPlan: WireLcoImportTool.Plan,
     mockLiqPools: readonly SysioContracts.SysioLiqRegliqpoolAction[]
-  ): bigint {
+  ): PerOutpostChain<bigint> {
     const fundedOperators = isUnderwritingImport(config)
         ? Constants.batchOperatorLabels(config.batchOperatorCount).slice(
             0,
             config.batchOperatorUnderwriting.fundedOperatorCount
           ).length
         : 0,
-      imported = config.enableMockSyndicationImport
-        ? Steps.registry.MockSyndicationImportCredits.filter(
-            credit => credit.chain_code === Constants.ETHEREUM_CHAIN_CODENAME
-          ).reduce((sum, credit) => sum + BigInt(credit.amount), 0n) *
-          BigInt(1 + fundedOperators)
-        : 0n,
-      pools = config.enableMockLiqPools
-        ? mockLiqPools
-            .filter(
-              pool => pool.chain_code === Constants.ETHEREUM_CHAIN_CODENAME
-            )
-            .reduce((sum, pool) => sum + BigInt(pool.initial_chain_amount), 0n)
-        : 0n
-    return (lcoImportPlan?.ethereum?.pool.custodyTotal ?? 0n) + imported + pools
+      imports =
+        lcoImportPlan == null ? [] : WireLcoImportTool.chainPlans(lcoImportPlan)
+    return mapOutpostChains(chain => {
+      const launch =
+          imports.find(plan => plan.pool.chainCode === chain)?.pool
+            .custodyTotal ?? 0n,
+        credits = config.enableMockSyndicationImport
+          ? Steps.registry.MockSyndicationImportCredits.filter(
+              credit => credit.chain_code === chain
+            ).reduce((sum, credit) => sum + BigInt(credit.amount), 0n) *
+            BigInt(1 + fundedOperators)
+          : 0n,
+        pools = config.enableMockLiqPools
+          ? mockLiqPools
+              .filter(pool => pool.chain_code === chain)
+              .reduce(
+                (sum, pool) => sum + BigInt(pool.initial_chain_amount),
+                0n
+              )
+          : 0n
+      return launch + credits + pools
+    })
   }
 
   /**
@@ -1669,12 +1684,14 @@ export namespace ClusterBuildDefaults {
    * @param parent - The PhaseGroup the phases join.
    * @param config - The resolved cluster config.
    * @param batchOperators - The bootstrap batch-operator labels.
+   * @param obligations - Full planned custody per outpost in depot units.
    * @param backLcoImport - Whether the launch-data import's shadow needs local custody too.
    */
   function planMockImportAndBacking<C extends ClusterBuildContext>(
     parent: ClusterBuildParent<C>,
     config: ClusterConfig,
     batchOperators: readonly string[],
+    obligations: PerOutpostChain<bigint>,
     backLcoImport: boolean
   ): void {
     const underwritingImport = isUnderwritingImport(config)
@@ -1699,8 +1716,14 @@ export namespace ClusterBuildDefaults {
       config.enableMockLiqPools ||
       backLcoImport
     ) {
-      Steps.mockShadowBacking.planSolana<C>(parent)
-      Steps.mockShadowBacking.planEthereum<C>(parent)
+      Steps.mockShadowBacking.planSolana<C>(
+        parent,
+        obligations[Constants.SOLANA_CHAIN_CODENAME]
+      )
+      Steps.mockShadowBacking.planEthereum<C>(
+        parent,
+        obligations[Constants.ETHEREUM_CHAIN_CODENAME]
+      )
     }
   }
 

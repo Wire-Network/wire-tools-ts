@@ -700,8 +700,7 @@ export namespace RegistrySteps {
   /**
    * The 2 mock `sysio.liq::regliqpool` rows — one yield pool per shadow, seeded
    * from the system account. Shared by {@link planMockLiqPools} (one Report step
-   * per row) and its unit test. The contract gates `regliqpool` to the bootstrap
-   * window (epoch 0), so these seed ONLY during bootstrap — never from a flow phase.
+   * per row) and its unit test. Tools seeds these during bootstrap (epoch 0).
    */
   export const MockLiqPoolRegistrations: SysioContracts.SysioLiqRegliqpoolAction[] =
     Constants.SHADOW_LIQ_TOKEN_PAIRS.map(([chainCodename, tokenCodename]) => ({
@@ -716,6 +715,29 @@ export namespace RegistrySteps {
       depth_cap_bps: MockLiqPoolDepthCapBps,
       clip_floor: MockLiqPoolClipFloor
     }))
+
+  /**
+   * Resolve each mock registration by chain, keeping all registry-owned tuning intact.
+   *
+   * @param seed - Validated local amounts or undefined for the rapid-yield defaults.
+   * @returns The rows used for the treasury, custody and registration steps.
+   */
+  export function resolveMockLiqPoolRegistrations(
+    seed: ClusterConfig["mockLiqPoolSeed"]
+  ): SysioContracts.SysioLiqRegliqpoolAction[] {
+    if (seed == null) return MockLiqPoolRegistrations
+    return MockLiqPoolRegistrations.map(registration => {
+      const pool = seed.pools.find(
+        row => row.chainCode === registration.chain_code
+      )
+      Assert.ok(pool, `Missing seed for ${registration.token_code}`)
+      return {
+        ...registration,
+        initial_chain_amount: pool.initialChainAmount,
+        initial_wire_amount: pool.initialWireAmount
+      }
+    })
+  }
 
   /**
    * The bootstrap's `sysio.kicker::setconfig` — {@link KickerBudget} and
