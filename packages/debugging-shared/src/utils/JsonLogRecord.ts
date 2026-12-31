@@ -1,5 +1,5 @@
 import { Either } from "@3fv/prelude-ts"
-import { identity } from "lodash"
+import identity from "lodash/identity.js"
 import { SchemaCodec } from "@wireio/cluster-tool-shared"
 import { match } from "ts-pattern"
 import { z } from "zod"

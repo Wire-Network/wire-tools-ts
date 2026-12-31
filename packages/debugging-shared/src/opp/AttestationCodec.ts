@@ -2,6 +2,7 @@ import { Either } from "@3fv/prelude-ts"
 import type { FieldInfo } from "@protobuf-ts/runtime"
 import {
   AttestationType,
+  AutoConvertLIQ,
   BatchOperatorGroups,
   DesyndicateLIQ,
   LIQYield,
@@ -9,10 +10,12 @@ import {
   NodeOwnerResult,
   OperatorAction,
   Operators,
+  SwapOrderApproval,
+  SwapOrderUpdate,
   SyndicateLIQ,
   type AttestationEntry
 } from "@wireio/opp-typescript-models"
-import { identity } from "lodash"
+import identity from "lodash/identity.js"
 import { match, P } from "ts-pattern"
 
 /**
@@ -50,7 +53,10 @@ export const AttestationDecoders: Partial<Record<AttestationType, AttestationMes
   [AttestationType.SYNDICATE_LIQ]: SyndicateLIQ,
   [AttestationType.LIQ_YIELD]: LIQYield,
   // Depot → outpost: the payout a desyndication orders.
-  [AttestationType.DESYNDICATE_LIQ]: DesyndicateLIQ
+  [AttestationType.DESYNDICATE_LIQ]: DesyndicateLIQ,
+  [AttestationType.SWAP_ORDER_APPROVAL]: SwapOrderApproval,
+  [AttestationType.SWAP_ORDER_UPDATE]: SwapOrderUpdate,
+  [AttestationType.AUTO_CONVERT_LIQ]: AutoConvertLIQ
 }
 
 /** Whether an attestation's `data` decoded into its typed message. */
