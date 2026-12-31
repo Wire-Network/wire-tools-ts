@@ -93,6 +93,23 @@ describe("AuthExLinkTool", () => {
       return { wire, invoke }
     }
 
+    it("should stop before signing or submitting when the Wire chain ID cannot be read", async () => {
+      const { wire, invoke } = capturedAuthex(),
+        wallet = ethers.Wallet.createRandom(),
+        { signer, digests } = recordingSigner(wallet),
+        failure = new Error("Wire identity unavailable")
+      jest.mocked(wire.getInfo).mockRejectedValueOnce(failure)
+
+      await expect(AuthExLinkTool.createLink(wire, {
+        chainKind: ChainKind.EVM,
+        account: EthereumAccount,
+        publicKey: ethereumKeyPairFromWallet(wallet).publicKey,
+        signer
+      })).rejects.toBe(failure)
+      expect(digests).toHaveLength(0)
+      expect(invoke).not.toHaveBeenCalled()
+    })
+
     it("signs the EVM link with the supplied (async) signer over the keccak digest, taking the public key from the params", async () => {
       const { wire, invoke } = capturedAuthex(),
         wallet = ethers.Wallet.createRandom(),

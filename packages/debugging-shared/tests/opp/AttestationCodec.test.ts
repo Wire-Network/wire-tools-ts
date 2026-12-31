@@ -7,12 +7,15 @@ import {
 } from "@wireio/debugging-shared"
 import {
   AttestationType,
+  AutoConvertLIQ,
   BatchOperatorGroups,
   DesyndicateLIQ,
   LIQYield,
   NodeOwnerRegistration,
   NodeOwnerRejectReason,
   NodeOwnerResult,
+  SwapOrderApproval,
+  SwapOrderUpdate,
   SyndicateLIQ,
   type AttestationEntry
 } from "@wireio/opp-typescript-models"
@@ -68,6 +71,48 @@ describe("AttestationDecoders registry", () => {
 })
 
 describe("decodeAttestation", () => {
+  describe("swap order attestations", () => {
+    const maximumUint64 = 18_446_744_073_709_551_615n,
+      termsId = Uint8Array.of(0, 128, 255),
+      approval = SwapOrderApproval.create({ orderId: maximumUint64, termsId }),
+      update = SwapOrderUpdate.create({ orderId: maximumUint64, termsId, revision: 2n, minReturnDelta: maximumUint64, minNativeDelta: 1n }),
+      conversion = AutoConvertLIQ.create({ termsId, revision: 2n, minNative: maximumUint64 })
+
+    it("decodes wire fields five and six as independent threshold reductions", () => {
+      const data = Uint8Array.of(0x28, 0x07, 0x30, 0x03)
+      expect(decodeAttestation({ type: AttestationType.SWAP_ORDER_UPDATE, dataSize: data.length, data })).toMatchObject({
+        kind: AttestationDecodeKind.decoded,
+        value: { minReturnDelta: 7n, minNativeDelta: 3n, cancelled: false }
+      })
+    })
+
+    it.each([
+      [AttestationType.SWAP_ORDER_APPROVAL, SwapOrderApproval, approval, SwapOrderApproval.toBinary(approval)],
+      [AttestationType.SWAP_ORDER_UPDATE, SwapOrderUpdate, update, SwapOrderUpdate.toBinary(update)],
+      [AttestationType.AUTO_CONVERT_LIQ, AutoConvertLIQ, conversion, AutoConvertLIQ.toBinary(conversion)]
+    ] as const)("should preserve bytes and uint64 values when decoding type %s", (type, message, value, data) => {
+      expect(decodeAttestation({ type, dataSize: data.length, data })).toEqual({
+        kind: AttestationDecodeKind.decoded,
+        typeName: message.typeName,
+        value
+      })
+    })
+
+    it.each([
+      AttestationType.SWAP_ORDER_APPROVAL,
+      AttestationType.SWAP_ORDER_UPDATE,
+      AttestationType.AUTO_CONVERT_LIQ
+    ])("should retain the raw entry when type %s has truncated data", type => {
+      const data = Uint8Array.of(0x80),
+        entry = { type, dataSize: data.length, data }
+      expect(decodeAttestation(entry)).toMatchObject({
+        kind: AttestationDecodeKind.raw,
+        reason: expect.stringMatching(/^decode failed/),
+        entry
+      })
+    })
+  })
+
   it("returns a `decoded` discriminator when the type has a decoder", () => {
     const bytes = encodeBatchOperatorGroups(),
       entry: AttestationEntry = {

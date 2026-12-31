@@ -1,4 +1,4 @@
-import { identity } from "lodash"
+import identity from "lodash/identity.js"
 import { z } from "zod"
 
 import { Level } from "@wireio/shared"
