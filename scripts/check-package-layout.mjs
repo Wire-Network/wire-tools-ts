@@ -14,7 +14,7 @@
  * Everything else has a home inside that set: helper scripts → scripts/<topic>/, tool
  * configuration → etc/<tool>/, node:test / e2e / bench suites → tests/{node,e2e,bench}/,
  * static app files → resources/, test reports → dist/test-results/.
- * Only entries git tracks or would track are inspected (`git ls-files -co --exclude-standard`),
+ * Only entries git tracks or would track are inspected (`git ls-files -z -co --exclude-standard`),
  * so ignored build output and tool state never count.
  *
  * Usage:
@@ -153,9 +153,9 @@ function findViolations(repoPath, files) {
  * @return {Promise<string[]>} the paths.
  */
 async function listRepositoryFiles(repoPath) {
-  const result = await $({ cwd: repoPath, nothrow: true })`git ls-files -co --exclude-standard -- ${PackagesDirectory}`
+  const result = await $({ cwd: repoPath, nothrow: true })`git ls-files -z -co --exclude-standard -- ${PackagesDirectory}`
   if (result.exitCode !== ExitCode.success) usageError(`not a git repository: ${repoPath} (${result.stderr.trim()})`)
-  return result.stdout.split("\n").filter(line => line.length > 0)
+  return result.stdout.split("\0").filter(file => file.length > 0)
 }
 
 // ---------------------------------------------------------------------------
