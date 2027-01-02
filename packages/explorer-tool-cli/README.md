@@ -58,7 +58,8 @@ command's flags with worked examples.
   and the three nodes itself.
 - **Staking views** (`staking summary`, the default, `staking validators`,
   `staking validator`, `staking operators`, `staking flows`, `staking rounds`,
-  `staking yield`, `staking capture`, `staking record`) read a liqETH deployment on a
+  `staking submittal`, `staking yield`, `staking capture`, `staking record`) read a
+  liqETH deployment on a
   live Ethereum network (mainnet, hoodi) or a local cluster's anvil. You name a network
   profile with `-n`.
 
@@ -740,6 +741,111 @@ Known limits: a partial withdrawal is counted at the amount its `ExitRequested` 
 a top-up at the time it was sent, and the beacon chain's automatic sweeps of balance
 above 32 ETH (0x01 credentials) are not seen.
 
+### `wex staking submittal` — one yield-oracle round, report by report
+
+```bash
+# The round open now, or the last one: its reports, reveals, disproofs, bonds and resolves
+wex staking submittal -n hoodi-bdj5
+
+# The round open at 06:30 UTC on 13 December 2026, or the last to end before it
+wex staking submittal -n mainnet --at "2026-12-13 06:30"
+
+# The round open two hours ago, as JSON
+wex staking submittal -n hoodi-shared --at -2h --json
+```
+
+```
+hoodi-bdj5  block 4173675  2026-12-13 07:00:00 UTC
+  oracle         YieldOracle 0x00000000000000000000000000000000000000A1 · bond 1.0000 ETH · windows challenge 20m, reveal 10m, resolution 10m
+  rounds played  37 · showing the round at 2026-12-13 06:30:00 UTC
+  round          1 · target 2026-12-13 06:00:00 UTC (slot 4550000)
+  state          finalized
+  started        2026-12-13 06:04:12 UTC  0x1111111111…1111
+  ended          2026-12-13 06:44:13 UTC  0xffffffffff…ffff
+  contested      yes
+  winner         deployer 0x8950f8c02FC146068F05C795B6Bc313A90290800 · slash pot taken 1.000000 ETH · yield 0.011345 ETH
+  windows
+    WINDOW      FROM                     TO                       LENGTH
+    challenge   2026-12-13 06:04:12 UTC  2026-12-13 06:24:12 UTC     20m
+    reveal      2026-12-13 06:24:13 UTC  2026-12-13 06:34:12 UTC     10m
+    resolution  2026-12-13 06:34:13 UTC  2026-12-13 06:44:12 UTC     10m
+  reports
+    report 1 · deployer 0x8950f8c02FC146068F05C795B6Bc313A90290800
+      submitted  2026-12-13 06:04:12 UTC  0x1111111111…1111
+      root       0xababababab…abab
+      sums       gain 0.012345 ETH · loss 0.001000 ETH · 2 activated
+      reveal     owed · revealed 2026-12-13 06:25:00 UTC  0x3333333333…3333
+      bond       returned · 1.0000 ETH · 2026-12-13 06:44:13 UTC  0xffffffffff…ffff
+    report 2 · 0x22AbC0DA6dd4A6B36c7007eC06FDF8f89552A2E8
+      submitted  2026-12-13 06:10:00 UTC  0x2222222222…2222
+      sums       yield 0.099000 ETH
+      reveal     owed · not revealed
+      disproved  2026-12-13 06:40:00 UTC  0x5555555555…5555 · by deployer · validator 1657045 · claimed 32.100000000 ETH
+      bond       slashed · 1.0000 ETH · 2026-12-13 06:40:00 UTC  0x5555555555…5555
+  resolve calls
+    TIME                     SENDER    FINALIZED  BONDS RETURNED  BONDS SLASHED  TRANSACTION
+    2026-12-13 06:44:13 UTC  deployer  yes                     1              0  0xffffffffff…ffff
+```
+
+| Flag | Meaning |
+|---|---|
+| `--at <time>` | The moment whose round to show (default now). See the spellings below |
+
+**Every time is UTC**, printed with `UTC`, in the view and in `--at`:
+
+- a date-time without a zone (`2026-12-13 06:30`, `2026-12-13 6:30`, `2026-12-13T06:30:10`) is UTC;
+- a clock time alone (`06:30`, `6:30pm`, `06:30:10`) is that time today, UTC;
+- a relative time (`-2h`, `-30m`) counts back from now, and `now` is now;
+- ISO 8601 with `Z` or an offset (`2026-12-13T08:30+02:00`, `2026-12-13T08:30+0200`) is read as written.
+
+Any other spelling (`2026/12/13 06:30`, `Dec 13 2026`) is refused rather than read in the
+computer's own time zone, and an `--at` that is not a time exits 2.
+
+**Which round.** The oracle numbers its rounds per target: a round that ends without a
+winner is reopened for the same target as round 2, 3, …, and a finalized round starts the
+count again at 1. So the view finds a round by time, not by number: it shows the round
+whose first report landed before `--at` and which had not ended by then. A time between
+rounds shows the last round to end before it, and with no `--at` the view shows the round
+open now, or the last one. A round's first report starts it, and the transaction that
+finalized, reopened or expired it ends it; the moment a reopen ends one round and opens the
+next belongs to the round that ended. The chain is still read at the pinned block (`--block`,
+by default 3 below the latest), so a later `--at` shows the round open at that block.
+
+What it shows:
+
+- **The oracle**: its bond and each window's length, and how many rounds it has played.
+- **The round**: its number and target (the slot whose balances it reports), its state —
+  open, finalized, reopened (with why: no report was revealed and left undisproved, or more
+  than one was by the end of the resolution window) or expired — its start and end, any
+  time a pause added to its windows, whether a second report contested it, and a finalized
+  round's winner, the slash pot the winner took (YieldOracleV1 has none) and the yield the
+  winning report gave.
+- **An open round**: the window it is in at the block read, the first second a resolve can
+  finalize it (after its challenge window, or after its resolution window when a report owes a
+  reveal), the first second anyone may expire it (YieldOracleV3), and a pause. When no resolve
+  can finalize it any more — no valid report (revealed and not disproved) once its reveal window
+  is over, or more than one once its resolution window is — it says so, and gives the first
+  second a new report for its target can reopen it instead: the second after that window, or
+  the disproof that left no valid report. YieldOracleV1 takes no report after the challenge
+  window, so for it the view gives no such time: there only a resolve reopens a round, once all
+  its competing reports are disproved.
+- **Its windows**: when the challenge, reveal and resolution windows open and close
+  (YieldOracleV1 has no reveal window: its reports are revealed in the resolution window).
+- **Each report**: its submitter and transaction, the root it committed, its sums (YieldOracleV3:
+  gain, loss and validators activated; V2: the yield), whether it owed a reveal and when it
+  revealed, its disproof (who sent it, the validator and the balance the report claimed), and
+  what became of its bond: still locked, returned or slashed, and when. YieldOracleV1 pays a
+  losing report's bond straight to the winner, so there the bond reads `paid to the winner`,
+  with the winner's name.
+- **Each resolve call**: who sent it, whether it finalized the round, and how many bonds it
+  returned and slashed (a resolve settles the bonds of earlier rounds of the same target too),
+  and, when a YieldOracleV1 call paid any to the winner, how many. The YieldOracleV1 call that
+  reopens a round is listed with the round it closed, with no bond settled.
+
+Not shown yet: calls that reverted (a resolve sent too early, a second report from the same
+submitter) leave no event, so the view cannot see them; and a report's figures are not yet
+checked against the balances `wex staking record` stores at the round's target.
+
 ### `wex staking yield` — total and average yield
 
 ```bash
@@ -986,7 +1092,7 @@ action, decoded), then the hops. Add `--json` to any command to feed another too
 |---|---|
 | 0 | The command finished, including a history that found no transactions. |
 | 1 | The command failed: the node refused, an interface file did not load or describes another chain, the cluster directory holds no cluster, the cluster is not running or a node the command reads does not answer, a contract name is not the cluster's, the transaction was not found, or `staking record` could not record all the finalized epoch's balances. |
-| 2 | The command line is not valid: an unknown command or flag, a missing required flag, or a platform command without `-d` or `$WIRE_CLUSTER_PATH`. |
+| 2 | The command line is not valid: an unknown command or flag, a missing required flag, a flag value `wex` cannot read (such as `--at yesterday`), or a platform command without `-d` or `$WIRE_CLUSTER_PATH`. |
 | 130 | Interrupted with Ctrl-C. |
 
 ## Limits

@@ -1,9 +1,11 @@
 import {
   applyWindowArgs,
+  InstantFlag,
   InstantFlags,
   InstantSpellings,
   joinRelativeInstants,
   toTimeWindowOptions,
+  UtcInstantSpellings,
   WindowFlag
 } from "@wireio/explorer-tool-cli"
 
@@ -15,7 +17,9 @@ describe("WindowArgs", () => {
     expect(applyWindowArgs(argv)).toBe(argv)
     expect([...options.keys()]).toEqual([WindowFlag.From, WindowFlag.To, WindowFlag.For])
     expect([WindowFlag.From, WindowFlag.To, WindowFlag.For]).toEqual(["from", "to", "for"])
-    expect(InstantFlags).toEqual([WindowFlag.From, WindowFlag.To])
+    expect(InstantFlags).toEqual([WindowFlag.From, WindowFlag.To, InstantFlag.At])
+    expect(InstantFlag.At).toBe("at")
+    expect(UtcInstantSpellings).toContain("(UTC)")
     expect(options.get("from").describe).toContain(InstantSpellings)
   })
 
@@ -28,6 +32,7 @@ describe("WindowArgs", () => {
       "/tmp/c"
     ])
     expect(joinRelativeInstants(["history", "--from", "+5m"])).toEqual(["history", "--from=+5m"])
+    expect(joinRelativeInstants(["staking", "submittal", "--at", "-2h"])).toEqual(["staking", "submittal", "--at=-2h"])
   })
 
   it("leaves every other argument alone", () => {

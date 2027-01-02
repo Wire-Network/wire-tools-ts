@@ -13,6 +13,7 @@ import type {
   StakingFlows,
   StakingOperator,
   StakingRound,
+  StakingSubmittal,
   StakingSummary,
   StakingValidator,
   StakingValidatorDetail,
@@ -43,6 +44,12 @@ export interface StakingRoundsOptions {
   last?: number
   /** Every listed round's earnings, not only the latest finalized one's. */
   allEarnings?: boolean
+}
+
+/** Which yield-oracle round a submittal view shows. */
+export interface StakingSubmittalOptions {
+  /** The time: the round open then, else the last to end before it (default now). */
+  at?: Date
 }
 
 /** What a validator detail lists. */
@@ -108,6 +115,15 @@ export interface StakingInspector {
    * @returns The rounds, with where they were read.
    */
   rounds(options?: StakingRoundsOptions): Promise<StakingRound.List>
+  /**
+   * One round of the pool's yield oracle: the round open at a time, else the
+   * last to end before it — its reports and what became of each (reveal,
+   * disproof, bond), the resolve calls, its windows, and how it ended.
+   *
+   * @param options - The time to choose the round by.
+   * @returns The round, with where it was read; no round when the oracle had none by then.
+   */
+  submittal(options?: StakingSubmittalOptions): Promise<StakingSubmittal>
   /**
    * The pool's yield: the validators' yield over every finalized round, and
    * the annual rates over the last round, 7 days, 30 days and since the

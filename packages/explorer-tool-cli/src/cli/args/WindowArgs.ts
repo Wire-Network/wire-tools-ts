@@ -24,8 +24,18 @@ export namespace WindowFlag {
   export const For = "for"
 }
 
+/** The flags that name one moment rather than bound a window. */
+export namespace InstantFlag {
+  /** The moment a view is chosen by (`wex staking submittal --at`). */
+  export const At = "at"
+}
+
+/** How `--at` spells an instant, for its description: every spelling without a zone is UTC. */
+export const UtcInstantSpellings =
+  "2026-12-13 06:30 or 2026-12-13T06:30:00 (UTC), 06:30, 6:30pm or 06:30:10 (today, UTC), -2h (now less 2 hours), now, or ISO 8601 with Z or an offset"
+
 /** The flags that take an instant, which may be a relative spelling such as `-10m`. */
-export const InstantFlags = [WindowFlag.From, WindowFlag.To] as const
+export const InstantFlags = [WindowFlag.From, WindowFlag.To, InstantFlag.At] as const
 
 /** What precedes a long flag on the command line. */
 const LongFlagPrefix = "--"

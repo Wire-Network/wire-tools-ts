@@ -13,7 +13,7 @@ import { createFakeInspector, createTestContext } from "../../common/fixtures.js
 describe("StakingCommand", () => {
   it("names each view by itself", () => {
     expect(Object.entries(StakingCommand).every(([key, value]) => key === value)).toBe(true)
-    expect(Object.values(StakingCommand)).toEqual(["summary", "validators", "validator", "operators", "flows", "rounds", "yield", "capture", "record"])
+    expect(Object.values(StakingCommand)).toEqual(["summary", "validators", "validator", "operators", "flows", "rounds", "submittal", "yield", "capture", "record"])
   })
 
   it("is the staking group, whose default view is the summary, so it demands none", () => {
@@ -40,6 +40,7 @@ describe("StakingCommand", () => {
       StakingCommand.operators,
       StakingCommand.flows,
       StakingCommand.rounds,
+      StakingCommand.submittal,
       StakingCommand.yield,
       StakingCommand.capture,
       StakingCommand.record

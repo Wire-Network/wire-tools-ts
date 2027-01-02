@@ -13,6 +13,7 @@ import {
   type StakingFlows,
   type StakingOperator,
   type StakingRound,
+  type StakingSubmittal,
   type StakingYield,
   type StakingSource,
   type StakingValidator,
@@ -24,6 +25,7 @@ import {
   StakingInspector,
   type StakingOperatorsOptions,
   type StakingRoundsOptions,
+  type StakingSubmittalOptions,
   type StakingValidatorDetailOptions,
   type StakingValidatorsOptions
 } from "../StakingInspector.js"
@@ -38,6 +40,7 @@ import { LiqEthOperators } from "./LiqEthOperators.js"
 import { LiqEthPendingKeys } from "./LiqEthPendingKeys.js"
 import { LiqEthReader } from "./LiqEthReader.js"
 import { LiqEthRounds } from "./LiqEthRounds.js"
+import { LiqEthSubmittal } from "./LiqEthSubmittal.js"
 import { LiqEthValidatorDetail } from "./LiqEthValidatorDetail.js"
 import { LiqEthValidators } from "./LiqEthValidators.js"
 import { LiqEthYield } from "./LiqEthYield.js"
@@ -115,6 +118,26 @@ export class StakingInspectorEVM implements StakingInspector {
   async rounds(options: StakingRoundsOptions = {}): Promise<StakingRound.List> {
     const read = await this.readValidators()
     return { ...read.source, ...(await this.roundsOf(read, options)) }
+  }
+
+  /** {@inheritDoc StakingInspector.submittal} */
+  async submittal(options: StakingSubmittalOptions = {}): Promise<StakingSubmittal> {
+    const { provider } = this.inspector,
+      { block } = this.context.registry,
+      { concurrency = DefaultConcurrency } = this.options,
+      { at = new Date() } = options,
+      pinned = await EthereumProvider.awaitBlock(provider, block),
+      finalized = await EthereumProvider.awaitBlock(provider, StakingInspectorEVM.FinalizedTag),
+      deployment = LiqEthDeployment.create(this.context.registry)
+    StakingInspectorEVM.SubmittalContracts.forEach(contract =>
+      Assert.ok(deployment.has(contract), `${this.context.network.name} has no ${contract} with a known interface at block ${block}`)
+    )
+    log.info(`[explorer] reading ${this.context.network.name}'s yield oracle at block ${block}`)
+    const events = await LiqEthEvents.read(this.context, this.inspector, block, finalized.number),
+      reader = new LiqEthReader(this.inspector, deployment, block, concurrency),
+      time = BeaconTime.toDate(BigInt(pinned.timestamp)),
+      inputs = await LiqEthSubmittal.read(reader, this.inspector, events.decoded, this.context.registry.interfaces.addressBook, at, time)
+    return { chain: ChainKind.EVM, network: this.context.network.name, block, time, ...LiqEthSubmittal.build(inputs) }
   }
 
   /** {@inheritDoc StakingInspector.yield} */
@@ -433,6 +456,8 @@ export class StakingInspectorEVM implements StakingInspector {
 export namespace StakingInspectorEVM {
   /** The contracts the views cannot be read without. */
   export const RequiredContracts = [LiqEthContract.KeyBondManager, LiqEthContract.StakingModule] as const
+  /** The contracts the submittal view cannot be read without: the oracle, and StakingModule's record of the beacon chain's clock. */
+  export const SubmittalContracts = [LiqEthContract.YieldOracle, LiqEthContract.StakingModule] as const
   /** The key statuses of a key that has never been deposited (the beacon chain cannot know it). */
   export const QueuedStatuses: readonly LiqEthKeyStatus[] = [LiqEthKeyStatus.PENDING, LiqEthKeyStatus.UNREGISTERED]
   /** The block tag of the finalized block (the event cache holds logs up to it). */

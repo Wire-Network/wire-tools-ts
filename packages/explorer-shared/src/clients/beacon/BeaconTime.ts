@@ -123,4 +123,14 @@ export namespace BeaconTime {
   export function toDate(seconds: bigint): Date {
     return new Date(Number(seconds) * ProtocolTiming.MsPerSecond)
   }
+
+  /**
+   * A date as a Unix time in whole seconds, the fraction dropped.
+   *
+   * @param time - The date.
+   * @returns The time in seconds.
+   */
+  export function toSeconds(time: Date): bigint {
+    return BigInt(Math.floor(time.getTime() / ProtocolTiming.MsPerSecond))
+  }
 }

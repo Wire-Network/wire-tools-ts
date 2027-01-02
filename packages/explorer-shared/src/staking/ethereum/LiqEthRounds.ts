@@ -1,6 +1,6 @@
 import Assert from "node:assert"
 
-import { mapSeries, ProtocolTiming } from "@wireio/cluster-tool"
+import { mapSeries } from "@wireio/cluster-tool"
 import { ChainKind } from "@wireio/opp-typescript-models"
 import { getLogger } from "@wireio/shared"
 import { ethers } from "ethers"
@@ -339,11 +339,11 @@ export namespace LiqEthRounds {
       { time } = inputs,
       afterSlot = slotOf(inputs, target),
       previousSlot = previous != null ? slotOf(inputs, previous) : undefined,
-      withinRound = (when: Date): boolean => inSeconds(when) <= target && (previous == null || inSeconds(when) > previous),
+      withinRound = (when: Date): boolean => BeaconTime.toSeconds(when) <= target && (previous == null || BeaconTime.toSeconds(when) > previous),
       exitGwei = inputs.exitBalances.get(index),
       afterGwei = inputs.balances.get(afterSlot)?.get(index) ?? (withdrawableBy(inputs, validator, target) && exitGwei != null ? 0n : undefined),
       recordedBefore = previousSlot != null ? inputs.balances.get(previousSlot)?.get(index) : undefined,
-      activatedWithin = !BeaconTime.isSet(validator.activationEpoch) || previous == null || inSeconds(time.epochTime(validator.activationEpoch)) > previous,
+      activatedWithin = !BeaconTime.isSet(validator.activationEpoch) || previous == null || BeaconTime.toSeconds(time.epochTime(validator.activationEpoch)) > previous,
       [beforeGwei, basis] =
         recordedBefore != null
           ? [recordedBefore, StakingEarningsBasis.recorded]
@@ -465,13 +465,13 @@ export namespace LiqEthRounds {
     const { time, balances } = inputs,
       targets = [target, ...(previous != null ? [previous] : [])],
       holds = targets.some(timestamp => (balances.get(slotOf(inputs, timestamp))?.get(String(validator.index)) ?? 0n) > 0n),
-      activated = BeaconTime.isSet(validator.activationEpoch) && inSeconds(time.epochTime(validator.activationEpoch)) <= target
+      activated = BeaconTime.isSet(validator.activationEpoch) && BeaconTime.toSeconds(time.epochTime(validator.activationEpoch)) <= target
     return holds || (activated && (previous == null || !withdrawableBy(inputs, validator, previous)))
   }
 
   /** Whether a validator's balance was withdrawable by a round target. */
   function withdrawableBy(inputs: Inputs, validator: StakingValidator, target: bigint): boolean {
-    return BeaconTime.isSet(validator.withdrawableEpoch) && inSeconds(inputs.time.epochTime(validator.withdrawableEpoch)) <= target
+    return BeaconTime.isSet(validator.withdrawableEpoch) && BeaconTime.toSeconds(inputs.time.epochTime(validator.withdrawableEpoch)) <= target
   }
 
   /** The slot of a round target. */
@@ -512,10 +512,4 @@ export namespace LiqEthRounds {
   function previousTarget(finalizedTargets: bigint[], target: bigint): bigint {
     return finalizedTargets.filter(candidate => candidate < target).at(-1)
   }
-
-  /** A time in whole seconds. */
-  function inSeconds(time: Date): bigint {
-    return BigInt(Math.floor(time.getTime() / ProtocolTiming.MsPerSecond))
-  }
-
 }

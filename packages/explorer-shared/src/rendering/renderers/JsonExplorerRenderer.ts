@@ -8,6 +8,7 @@ import type {
   StakingBalanceRecord,
   StakingFlows,
   StakingRound,
+  StakingSubmittal,
   StakingYield,
   StakingOperator,
   StakingSummary,
@@ -101,6 +102,10 @@ export const JsonExplorerRenderer: ExplorerRendererBackend = {
 
   rounds(list: StakingRound.List, config: RenderConfig): string {
     return stringify({ ...list, chain: ChainKind[list.chain] }, config)
+  },
+
+  submittal(submittal: StakingSubmittal, config: RenderConfig): string {
+    return stringify({ ...submittal, chain: ChainKind[submittal.chain] }, config)
   },
 
   yield(yieldRead: StakingYield, config: RenderConfig): string {

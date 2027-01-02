@@ -23,6 +23,7 @@ import {
   StakingInspectorEVM,
   StakingOperatorVerdict,
   StakingRoundState,
+  StakingSubmittalState,
   StakingYieldWindow,
   StakingValidator,
   StakingValidatorStage,
@@ -461,6 +462,59 @@ describe("StakingInspectorEVM", () => {
       const inspector = new StakingInspectorEVM({ ...context, registry: without.registry })
       await expect(inspector.rounds()).rejects.toThrow(`hoodi-test has no ${LiqEthContract.YieldOracle} with a known interface`)
       await expect(inspector.yield()).rejects.toThrow(`hoodi-test has no ${LiqEthContract.YieldOracle} with a known interface`)
+    })
+  })
+
+  describe("submittal", () => {
+    /** The fake node also answering each transaction's sender and call. */
+    function withSentCalls(): jest.Mock {
+      const sentCall = jest.fn(async (hash: string) => ({
+        sender: Deployer,
+        call:
+          hash === SubmitHash
+            ? { function: "submitDailyYield", arguments: [{ name: LiqEthYieldRounds.RootArgument, type: "bytes32", value: Bdj5Snapshot.yieldRoot }], accounts: [] }
+            : { function: "resolveChallenge", arguments: [], accounts: [] }
+      }))
+      Object.assign(fake, { sentCall })
+      return sentCall
+    }
+
+    it("shows the round open at a time, else the last to end before it, read at the pinned block without the beacon chain", async () => {
+      const sentCall = withSentCalls(),
+        view = await new StakingInspectorEVM(context).submittal({ at: new Date((BlockTimestamp + 60) * 1_000) })
+      expect(view).toMatchObject({ chain: ChainKind.EVM, network: "hoodi-test", block: FixedRegistry.Block, time: new Date(BlockTimestamp * 1_000), rounds: 1 })
+      expect(view).not.toHaveProperty("beacon")
+      expect(view.oracle.address).toBe(contractAddress(LiqEthContract.YieldOracle))
+      expect(view.round).toMatchObject({
+        number: 1n,
+        target: new Date(Number(RoundTarget) * 1_000),
+        state: StakingSubmittalState.finalized,
+        startTransaction: SubmitHash,
+        endTransaction: FinalizeHash,
+        winner: { address: Deployer, label: "deployer" }
+      })
+      expect(view.round.reports.map(report => [report.submitter.label, report.root])).toEqual([["deployer", Bdj5Snapshot.yieldRoot.toLowerCase()]])
+      expect(view.round.resolves.map(resolve => [resolve.transaction, resolve.finalized])).toEqual([[FinalizeHash, true]])
+      expect(sentCall).toHaveBeenCalledTimes(2)
+      expect(context.beacon.genesis).not.toHaveBeenCalled()
+    })
+
+    it("has no round before the oracle's first, and reads now without a time", async () => {
+      withSentCalls()
+      const before = await new StakingInspectorEVM(context).submittal({ at: new Date((BlockTimestamp - 1) * 1_000) }),
+        now = await new StakingInspectorEVM(context).submittal()
+      expect(before.rounds).toBe(1)
+      expect(before.round).toBeUndefined()
+      expect(now.round.state).toBe(StakingSubmittalState.finalized)
+    })
+
+    it("refuses a deployment without a yield oracle it can read", async () => {
+      const abis = { ...LiveAbis }
+      delete abis[LiqEthContract.YieldOracle]
+      const without = createDeployment(abis)
+      await expect(new StakingInspectorEVM({ ...context, registry: without.registry }).submittal()).rejects.toThrow(
+        `hoodi-test has no ${LiqEthContract.YieldOracle} with a known interface`
+      )
     })
   })
 

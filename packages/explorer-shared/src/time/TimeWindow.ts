@@ -53,6 +53,19 @@ export namespace TimeWindow {
     pm = "pm"
   }
 
+  /**
+   * The time zone a spelling without one is read in: a wall-clock time
+   * (`18:35`) and a date-time that names no zone (`2026-12-13 06:30`). A
+   * spelling that names its zone (`Z`, `+02:00`), a relative instant and `now`
+   * mean the same instant in either.
+   */
+  export enum Zone {
+    /** The host's local time zone. */
+    local = "local",
+    /** Coordinated Universal Time. */
+    utc = "utc"
+  }
+
   /** The instant spelling for the current time. */
   export const Now = "now"
   /** Hours on a 12-hour clock face; `12am` is hour 0 and `12pm` hour 12. */
@@ -84,6 +97,22 @@ export namespace TimeWindow {
   export const ClockPattern = new RegExp(
     `^(\\d{1,2})(?::(\\d{2}))?(?::(\\d{2}))?\\s*(${Object.values(Meridiem).join("|")})?$`
   )
+  /**
+   * The only absolute spellings {@link Zone.utc} reads: an ISO 8601 date
+   * `YYYY-MM-DD`, then optionally `T` (either case) or a space, a time
+   * `H[H]:MM[:SS[.fraction]]` and a zone — `Z` (either case) or an offset
+   * `±HH[[:]MM]`. A date-time without a zone is UTC; a fraction beyond the
+   * millisecond is dropped.
+   */
+  export const UtcDateTimePattern = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}(?::?\d{2})?)?)?$/
+  /** An offset from UTC, `±HH[[:]MM]`, as {@link UtcDateTimePattern} captures it. */
+  export const UtcOffsetPattern = /^([+-])(\d{2}):?(\d{2})?$/
+  /** The zone designator of UTC itself, in lower case. */
+  export const UtcDesignator = "z"
+  /** The sign of an offset west of UTC, whose local time is behind it. */
+  export const WestOffsetSign = "-"
+  /** The digits of a millisecond field. */
+  export const MillisecondDigits = 3
   /** The sign of a relative instant that points into the past. */
   export const PastSign = "-"
 
@@ -138,18 +167,20 @@ export namespace TimeWindow {
    *
    * @param text - The spelling.
    * @param now - The current time, which `now`, relative and wall-clock spellings resolve against.
+   * @param zone - The zone a wall-clock time, or a date-time that names no zone, is read in (default {@link Zone.local});
+   *   {@link Zone.utc} reads only {@link UtcDateTimePattern} as an absolute instant.
    * @returns The instant.
-   * @throws When the spelling is none of the accepted forms.
+   * @throws When the spelling is none of the accepted forms, or (in {@link Zone.utc}) an absolute spelling other than {@link UtcDateTimePattern}.
    */
-  export function parseInstant(text: string, now: Date = new Date()): Date {
+  export function parseInstant(text: string, now: Date = new Date(), zone: Zone = Zone.local): Date {
     const spelling = text.trim().toLowerCase()
     return match(spelling)
       .with(Now, () => new Date(now))
       .with(P.string.regex(RelativePattern), relative =>
         parseRelative(relative, now)
       )
-      .with(P.string.regex(ClockPattern), clock => parseClock(clock, now))
-      .otherwise(() => parseAbsolute(text))
+      .with(P.string.regex(ClockPattern), clock => parseClock(clock, now, zone))
+      .otherwise(() => parseAbsolute(text.trim(), zone))
   }
 
   /**
@@ -170,6 +201,28 @@ export namespace TimeWindow {
         total + Number(amount) * DurationUnitMs[unit as DurationUnit],
       0
     )
+  }
+
+  /** The units {@link formatDuration} spells, largest first: changing it changes how every duration prints. */
+  export const FormatUnits: readonly DurationUnit[] = [DurationUnit.d, DurationUnit.h, DurationUnit.m, DurationUnit.s]
+
+  /**
+   * A duration in the spelling {@link parseDuration} reads: each unit of
+   * {@link FormatUnits} it holds, largest first, the fraction of a second
+   * dropped (`1h30m`, `20m`, `1d2h`).
+   *
+   * @param ms - The duration in milliseconds; a negative one counts as none.
+   * @returns The spelling; `0s` under a second.
+   */
+  export function formatDuration(ms: number): string {
+    const { parts } = FormatUnits.reduce(
+      ({ rest, parts }, unit) => {
+        const amount = Math.floor(rest / DurationUnitMs[unit])
+        return { rest: rest - amount * DurationUnitMs[unit], parts: amount > 0 ? [...parts, `${amount}${unit}`] : parts }
+      },
+      { rest: Math.max(0, ms), parts: [] as string[] }
+    )
+    return parts.length === 0 ? `0${DurationUnit.s}` : parts.join("")
   }
 
   /**
@@ -206,8 +259,8 @@ export namespace TimeWindow {
     return new Date(now.getTime() + (sign === PastSign ? -offsetMs : offsetMs))
   }
 
-  /** A wall-clock spelling, today in local time. */
-  function parseClock(spelling: string, now: Date): Date {
+  /** A wall-clock spelling, today in `zone`. */
+  function parseClock(spelling: string, now: Date, zone: Zone): Date {
     const [, hourText, minuteText = "0", secondText = "0", meridiem] =
         ClockPattern.exec(spelling),
       hour = Number(hourText),
@@ -228,17 +281,71 @@ export namespace TimeWindow {
       `TimeWindow: "${spelling}" is not a time of day`
     )
     const instant = new Date(now)
-    instant.setHours(hourOfDay, minute, second, 0)
+    match(zone)
+      .with(Zone.local, () => instant.setHours(hourOfDay, minute, second, 0))
+      .with(Zone.utc, () => instant.setUTCHours(hourOfDay, minute, second, 0))
+      .exhaustive()
     return instant
   }
 
-  /** Any `Date`-parsable spelling (ISO 8601 and friends). */
-  function parseAbsolute(text: string): Date {
-    const instant = new Date(text)
+  /**
+   * An absolute instant. {@link Zone.local} reads any `Date`-parsable spelling
+   * (ISO 8601 and friends). {@link Zone.utc} reads {@link UtcDateTimePattern}
+   * only, so a spelling it cannot place in UTC is refused rather than read in
+   * the host's zone.
+   */
+  function parseAbsolute(text: string, zone: Zone): Date {
+    const instant = match(zone)
+      .with(Zone.local, () => new Date(text))
+      .with(Zone.utc, () => {
+        const fields = UtcDateTimePattern.exec(text)
+        return fields == null ? new Date(Number.NaN) : utcDateTime(fields)
+      })
+      .exhaustive()
     Assert.ok(
       !Number.isNaN(instant.getTime()),
-      `TimeWindow: "${text}" is not an instant (now, -10m, 18:35, 6:35pm or ISO 8601)`
+      match(zone)
+        .with(Zone.local, () => `TimeWindow: "${text}" is not an instant (now, -10m, 18:35, 6:35pm or ISO 8601)`)
+        .with(
+          Zone.utc,
+          () => `TimeWindow: "${text}" is not an instant in UTC (now, -10m, 18:35, 6:35pm, 2026-12-13 06:30 or ISO 8601 with Z or an offset)`
+        )
+        .exhaustive()
     )
     return instant
+  }
+
+  /**
+   * The instant of a {@link UtcDateTimePattern} match: its date and time read
+   * as UTC, less its offset. A date or time that does not exist, or an offset
+   * out of range, reads as not a date.
+   */
+  function utcDateTime(fields: RegExpExecArray): Date {
+    const [, year, month, day, hour = "0", minute = "0", second = "0", fraction = "0", zone] = fields,
+      [yearNumber, monthNumber, dayNumber, hourNumber, minuteNumber, secondNumber] = [year, month, day, hour, minute, second].map(Number),
+      millisecond = Number(fraction.slice(0, MillisecondDigits).padEnd(MillisecondDigits, "0")),
+      wall = new Date(Date.UTC(yearNumber, monthNumber - 1, dayNumber, hourNumber, minuteNumber, secondNumber, millisecond)),
+      exact =
+        wall.getUTCFullYear() === yearNumber &&
+        wall.getUTCMonth() === monthNumber - 1 &&
+        wall.getUTCDate() === dayNumber &&
+        wall.getUTCHours() === hourNumber &&
+        wall.getUTCMinutes() === minuteNumber &&
+        wall.getUTCSeconds() === secondNumber
+    return exact ? new Date(wall.getTime() - offsetMs(zone)) : new Date(Number.NaN)
+  }
+
+  /**
+   * A zone's offset from UTC, in milliseconds: zero without a zone or for `Z`;
+   * not a number for an offset whose hours or minutes are out of range.
+   */
+  function offsetMs(zone: string): number {
+    const offset = zone == null || zone.toLowerCase() === UtcDesignator ? undefined : UtcOffsetPattern.exec(zone)
+    if (offset == null) return 0
+    const [, sign, hours, minutes = "0"] = offset,
+      [hourNumber, minuteNumber] = [hours, minutes].map(Number),
+      inRange = hourNumber < HoursPerDay && minuteNumber < SexagesimalBase,
+      ms = (hourNumber * SexagesimalBase + minuteNumber) * DurationUnitMs[DurationUnit.m]
+    return inRange ? (sign === WestOffsetSign ? -ms : ms) : Number.NaN
   }
 }

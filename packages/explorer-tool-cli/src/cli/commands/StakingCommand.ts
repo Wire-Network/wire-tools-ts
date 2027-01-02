@@ -7,6 +7,7 @@ import { createStakingFlowsCommand } from "./StakingFlowsCommand.js"
 import { createStakingOperatorsCommand } from "./StakingOperatorsCommand.js"
 import { createStakingRecordCommand } from "./StakingRecordCommand.js"
 import { createStakingRoundsCommand } from "./StakingRoundsCommand.js"
+import { createStakingSubmittalCommand } from "./StakingSubmittalCommand.js"
 import { createStakingSummaryCommand } from "./StakingSummaryCommand.js"
 import { createStakingValidatorCommand } from "./StakingValidatorCommand.js"
 import { createStakingValidatorsCommand } from "./StakingValidatorsCommand.js"
@@ -26,6 +27,8 @@ export enum StakingCommand {
   flows = "flows",
   /** A pool's yield rounds and its validators' earnings in them. */
   rounds = "rounds",
+  /** One round of a pool's yield oracle: its reports, reveals, disproofs, bonds, resolves and windows. */
+  submittal = "submittal",
   /** A pool's yield and its annual rates. */
   yield = "yield",
   /** Copy a deployment into a directory. */
@@ -47,7 +50,7 @@ export function createStakingCommand(context: ExplorerContext): CommandModule {
   return {
     command: StakingCommandUsage,
     describe:
-      "Staking views of a network's liqETH deployment (-n <profile>): summary (the default), validators, validator, operators, flows, rounds, yield, capture, record",
+      "Staking views of a network's liqETH deployment (-n <profile>): summary (the default), validators, validator, operators, flows, rounds, submittal, yield, capture, record",
     builder: (builder: Argv) =>
       builder
         .command(createStakingSummaryCommand(context))
@@ -56,6 +59,7 @@ export function createStakingCommand(context: ExplorerContext): CommandModule {
         .command(createStakingOperatorsCommand(context))
         .command(createStakingFlowsCommand(context))
         .command(createStakingRoundsCommand(context))
+        .command(createStakingSubmittalCommand(context))
         .command(createStakingYieldCommand(context))
         .command(createStakingCaptureCommand(context))
         .command(createStakingRecordCommand(context)),
